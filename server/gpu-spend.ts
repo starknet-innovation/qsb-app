@@ -4,7 +4,7 @@ import raw from "./gpu-spend.json";
 /** Single bundled per-job execution-time allowance, reviewed before deployment. */
 export const gpuSpendSchema = z
   .object({
-    /** GPUs one withdrawal may use at once. Size it to the approved GPU-instance quota. */
+    /** GPU budget for one withdrawal; the provider derives its concurrent chunk limit from it. Size it to the approved GPU-instance quota. */
     workersMax: z.number().int().min(1).max(32),
     workersMin: z.literal(0),
     executionTimeoutMs: z.number().int().positive().max(900000),

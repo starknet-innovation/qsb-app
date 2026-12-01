@@ -136,6 +136,6 @@ run "fallback_stays_within_total_vcpu_budget" {
   command = plan
   assert {
     condition     = output.gpu_capacity.maxVcpus == 208 && output.gpu_capacity.vcpuCeiling == 224 && output.gpu_capacity.parallelSlots == 13 && aws_batch_compute_environment.gpu.compute_resources[0].max_vcpus == output.gpu_capacity.maxVcpus
-    error_message = "The fallback pool must leave 16 vCPUs for one-host overshoot and limit queued parallel chunks to six."
+    error_message = "The fallback pool must leave 16 vCPUs for one-host overshoot and limit queued parallel chunks to 13."
   }
 }

@@ -193,7 +193,7 @@ Omit the `capacity.py` and Autopilot commands when using the original pool.
 Call `collect` regularly during each execution; it retains snapshots rather than
 rewriting originals. Each campaign reserves $200 operationally and permits at most 900 + 540,000
 reserved GPU-seconds across the two public jobs. The original and isolated pool
-modes freeze four hours in Europe; Virginia uses its earlier fixed reservation expiry, up to twelve hours. The explicitly bound shared-pool replacement freezes six. The ordinary London provider limits concurrency to six GPU slots; the isolated provider
+modes freeze four hours in Europe; Virginia uses its earlier fixed reservation expiry, up to twelve hours. The explicitly bound shared-pool replacement freezes six. The ordinary London provider limits concurrency to 13 GPU slots; the isolated provider
 keeps four in Europe and two in Virginia. The account quota applies across both pools.
 This is an assessment
 reservation, not a guaranteed billing limit. Current regional pricing must be
@@ -444,7 +444,7 @@ Each campaign reserves $200 with a fixed four-hour deadline. A separate guard
 begins draining at three and a half hours, or on failure, foreign active work, or
 224 observed submissions. This submission threshold is an early stop rather than
 an atomic cap; concurrent coordinator work can already be in flight. The normal
-production spend limits and sixteen-worker pool remain active. Public fixture rows
+production spend limits and worker pool remain active. Public fixture rows
 expire at three hours forty-five minutes. The guard's own registry retains request
 identities and the last public row for reconciliation after TTL deletion.
 
