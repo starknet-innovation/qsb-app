@@ -60,8 +60,8 @@ Nothing live changes in this phase.
      ("always-on") and requires users to register an MFA device.
    - Create the GitHub OIDC provider (`token.actions.githubusercontent.com`), which the deploy role trusts. This must
      exist before `bootstrap.py` runs in step 4.
-   - **GPU capacity.** Check that `g5.xlarge` is offered in the subnets you'll use:
-     `aws ec2 describe-instance-type-offerings --region eu-west-2 --location-type availability-zone --filters Name=instance-type,Values=g5.xlarge`.
+   - **GPU capacity.** Check that `g5.xlarge`, `g5.2xlarge` and `g5.4xlarge` are offered in the subnets you'll use:
+     `aws ec2 describe-instance-type-offerings --region eu-west-2 --location-type availability-zone --filters Name=instance-type,Values=g5.xlarge,g5.2xlarge,g5.4xlarge`.
      Then request the Service Quotas "Running On-Demand G and VT instances" quota, at least the GPU pool's
      total vCPU ceiling, including AWS's one-host overshoot. That's 224 today: `workersMax` 32 in `server/gpu-spend.json`, times the 7-vCPU
      `vcpusPerWorkerBudget` in `server/aws-batch-capacity.json`. A lower quota caps how many GPUs a withdrawal can use.
