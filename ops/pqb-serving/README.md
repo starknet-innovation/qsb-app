@@ -47,7 +47,7 @@ isolated `qsb-gpu-validation` queue and compute environment using `g5.4xlarge`
 NVIDIA A10G hosts. It copies the reviewed host AMI, immutable launch-template version,
 network and instance profile. The pool uses `BEST_FIT_PROGRESSIVE`, minimum zero
 and maximum 64 vCPUs. Its provider limits the coordinator to four single-GPU
-hosts, within the existing global 16-slot ceiling. The production queue and pool
+hosts, within the global `workersMax` ceiling. The production queue and pool
 are never modified. Production work appearing during collection stops the public
 assessment so it can release capacity. The larger host keeps the same A10G GPU and
 enrolled image while requesting a different EC2 size in the existing subnets. It is a capacity option,
