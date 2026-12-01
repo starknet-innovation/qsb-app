@@ -121,8 +121,8 @@ run "baseline" {
     error_message = "NeedsOperatorAttention must stay a Fail state, so the execution fails and the workflow-failures alarm fires."
   }
   assert {
-    condition     = aws_lambda_function.coordinator.environment[0].variables.GPU_WORKERS_MAX == tostring(local.gpu_spend.workersMax) && local.gpu_spend.workersMax >= 1 && local.gpu_spend.workersMax <= 16 && aws_lambda_function.coordinator.environment[0].variables.GPU_WORKERS_MIN == "0" && aws_lambda_function.coordinator.environment[0].variables.GPU_EXECUTION_TIMEOUT_MS == tostring(local.gpu_spend.executionTimeoutMs) && aws_lambda_function.coordinator.environment[0].variables.MAX_JOB_GPU_SECONDS == (tostring(local.gpu_spend.maxJobGpuSeconds)) && output.gpu_limits.workersMax == local.gpu_spend.workersMax && output.gpu_limits.workersMin == 0 && output.gpu_limits.executionTimeoutMs == local.gpu_spend.executionTimeoutMs
-    error_message = "Deployed configuration must show the reviewed workersMax (1-16), workersMin=0, and the execution timeout."
+    condition     = aws_lambda_function.coordinator.environment[0].variables.GPU_WORKERS_MAX == tostring(local.gpu_spend.workersMax) && local.gpu_spend.workersMax >= 1 && local.gpu_spend.workersMax <= 32 && aws_lambda_function.coordinator.environment[0].variables.GPU_WORKERS_MIN == "0" && aws_lambda_function.coordinator.environment[0].variables.GPU_EXECUTION_TIMEOUT_MS == tostring(local.gpu_spend.executionTimeoutMs) && aws_lambda_function.coordinator.environment[0].variables.MAX_JOB_GPU_SECONDS == (tostring(local.gpu_spend.maxJobGpuSeconds)) && output.gpu_limits.workersMax == local.gpu_spend.workersMax && output.gpu_limits.workersMin == 0 && output.gpu_limits.executionTimeoutMs == local.gpu_spend.executionTimeoutMs
+    error_message = "Deployed configuration must show the reviewed workersMax (1-32), workersMin=0, and the execution timeout."
   }
   assert {
     condition = length(aws_cloudfront_distribution.web.ordered_cache_behavior) == 2 && alltrue([
@@ -717,7 +717,7 @@ run "a10g_fallback_matches_runtime_capacity" {
   command = plan
   variables { network = "mainnet" }
   assert {
-    condition     = toset(output.gpu_capacity.instanceTypes) == toset(["g5.xlarge", "g5.2xlarge", "g5.4xlarge"]) && output.gpu_capacity.allocationStrategy == "BEST_FIT_PROGRESSIVE" && output.gpu_capacity.maxVcpus == 96 && output.gpu_capacity.vcpuCeiling == 112 && output.gpu_capacity.parallelSlots == 6
+    condition     = toset(output.gpu_capacity.instanceTypes) == toset(["g5.xlarge", "g5.2xlarge", "g5.4xlarge"]) && output.gpu_capacity.allocationStrategy == "BEST_FIT_PROGRESSIVE" && output.gpu_capacity.maxVcpus == 208 && output.gpu_capacity.vcpuCeiling == 224 && output.gpu_capacity.parallelSlots == 13
     error_message = "App capacity output must preserve the total vCPU ceiling while allowing automatic A10G fallback."
   }
 }

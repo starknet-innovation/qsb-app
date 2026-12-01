@@ -5,7 +5,7 @@ import raw from "./gpu-spend.json";
 export const gpuSpendSchema = z
   .object({
     /** GPUs one withdrawal may use at once. Size it to the approved GPU-instance quota. */
-    workersMax: z.number().int().min(1).max(16),
+    workersMax: z.number().int().min(1).max(32),
     workersMin: z.literal(0),
     executionTimeoutMs: z.number().int().positive().max(900000),
     maxJobGpuSeconds: z.number().int().positive().max(31_536_000),

@@ -1,15 +1,15 @@
 import { afterEach, expect, it, vi } from "vitest";
-const workers = vi.hoisted(() => ({ value: 16 }));
+const workers = vi.hoisted(() => ({ value: 32 }));
 vi.mock("../server/gpu-spend", () => ({ gpuSpendLimits: { get workersMax() { return workers.value; } } }));
 import { productionCapacity } from "../server/aws-batch-capacity";
-afterEach(() => { workers.value = 16; });
+afterEach(() => { workers.value = 32; });
 it("offers all reviewed A10G sizes with one-host overshoot headroom", () => {
   expect(productionCapacity()).toEqual({
     instanceTypes: ["g5.xlarge", "g5.2xlarge", "g5.4xlarge"],
-    allocationStrategy: "BEST_FIT_PROGRESSIVE", maxVcpus: 96, vcpuCeiling: 112, parallelismLimit: 6,
+    allocationStrategy: "BEST_FIT_PROGRESSIVE", maxVcpus: 208, vcpuCeiling: 224, parallelismLimit: 13,
   });
 });
-it.each(Array.from({ length: 16 }, (_, i) => i + 1))("keeps host and chunk bounds within a %i-worker budget", count => {
+it.each(Array.from({ length: 32 }, (_, i) => i + 1))("keeps host and chunk bounds within a %i-worker budget", count => {
   workers.value = count;
   const c = productionCapacity();
   const sizes: Record<string, number> = { "g5.xlarge": 4, "g5.2xlarge": 8, "g5.4xlarge": 16 };
