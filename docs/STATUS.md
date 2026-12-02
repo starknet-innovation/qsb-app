@@ -63,7 +63,7 @@ As of 2 December 2026. The code in this repository searches with upstream's PQB 
 
 - A resume can't use a new solver release: a withdrawal keeps the release it pinned at creation ([changing the pin](GRINDER.md#changing-the-pin-or-the-image)).
 - The USD 100 cap bounds what each submission reserves, not the whole invoice: crash loops and Runpod's own retries are outside it ([runbook](OPERATIONAL-RUNBOOK.md#spend-cap)).
-- Measured GPU usage isn't a cost: nothing reconciles it with the Runpod invoice, and it misses chunks still running when a tick pauses the search, until a resume polls them ([runbook](OPERATIONAL-RUNBOOK.md#measured-gpu-usage)).
+- The coordinator meters already-paid chunks as a standard pause drains them. Chunks paused with mainnet disabled or with their owner disallowed are metered only when polling resumes. Measured GPU usage is not reconciled with the Runpod invoice ([runbook](OPERATIONAL-RUNBOOK.md#measured-gpu-usage)).
 
 ## Removing the AWS GPU stack
 

@@ -1,6 +1,6 @@
 # API
 
-The server is a JSON HTTP API: `createApp` in [`server/app.ts`](../server/app.ts), served on Lambda by [`server/lambda.ts`](../server/lambda.ts). It is non-custodial: keys, passphrases and one-time material stay on the caller's side, except the HORS preimages a signed withdrawal reveals by design. This page covers its prefixes, request headers, OpenAPI document, errors, per-owner limits, vault registration, stray payments, the optional service fee, idempotency, API keys, its event log and webhooks, vault protocols and a withdrawal's GPU fields.
+The server is a JSON HTTP API: `createApp` in [`server/app.ts`](../server/app.ts), served on Lambda by [`server/lambda.ts`](../server/lambda.ts). The API is non-custodial. Private keys, passphrases and unrevealed one-time material stay on the caller's side. Signed withdrawals disclose selected HORS preimages and, for PQB, selected menu signatures and an ECDSA co-signature with its public key. This page covers its prefixes, request headers, OpenAPI document, errors, per-owner limits, vault registration, stray payments, the optional service fee, idempotency, API keys, its event log and webhooks, vault protocols and a withdrawal's GPU fields.
 
 ## Prefixes
 
