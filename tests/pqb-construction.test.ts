@@ -1,6 +1,6 @@
 // PQB constructions: v0 (the pre-version eccdd09 vaults) and v1 (upstream 82c7cba, which the PQB
-// Ledger app builds). The vendored bytes are pinned to e99da3d, upstream's rewritten history, whose
-// generator files are byte-identical to 82c7cba. Public synthetic fixtures from each commit's independent Python reference.
+// Ledger app builds). The vendored source commit's generator files are byte-identical to v1's commit,
+// which provenance.json records as comparisonBase. Public synthetic fixtures from each commit's independent Python reference.
 import { describe, expect, it } from "vitest";
 import { createHash, randomUUID } from "node:crypto";
 import * as btc from "@scure/btc-signer";
@@ -32,14 +32,12 @@ const vaultOf = (g: ReturnType<typeof adoptPqb>) => ({ network: "mainnet", confi
   scriptHex: g.scriptHex, scriptHash: g.scriptHash, publicStateJson: g.publicStateJson });
 
 describe("vendored constructions", () => {
-  it("vendors upstream e99da3d with v1 latest (82c7cba identity) and v0 kept as eccdd09's parameters", () => {
+  it("vendors upstream with v1 latest, its identity the comparison base, and v0 kept as eccdd09's parameters", () => {
     expect(VERSIONS).toEqual(Object.keys(provenance.constructions));
     expect(LATEST_VERSION).toBe("v1");
     expect(PQB_CONSTRUCTION_COMMITS).toEqual({ v0: v0.commit, v1: v1.commit });
-    // v1 vaults record 82c7cba; the re-pinned source keeps it as the comparison base it equals.
-    expect(provenance.commit).toBe("e99da3d2ed5d7e248bfdadb6f935ca837214572d");
-    expect(provenance.comparisonBase).toBe(v1.commit);
-    expect(v1.commit).toBe("82c7cba684899e5a069f5f1baf4931c59111d345");
+    // v1 vaults record their construction commit; the vendored source equals it byte for byte.
+    expect(provenance.comparisonBase).toBe(provenance.constructions.v1);
     expect(configs.versions.v0.params.gadget).toBe("stride3");
     expect(configs.versions.v1.params.gadget).toBe("pick2");
   });

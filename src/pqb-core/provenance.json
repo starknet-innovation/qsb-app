@@ -2,7 +2,8 @@
   "repository": "https://github.com/fireblocks-labs/pqb",
   "commit": "e99da3d2ed5d7e248bfdadb6f935ca837214572d",
   "comparisonBase": "82c7cba684899e5a069f5f1baf4931c59111d345",
-  "historyNote": "Upstream rewrote main to the single commit e99da3d on 2026-12-01; 82c7cba and eccdd09 are no longer on any upstream branch. Every vendored file is byte-identical between 82c7cba and e99da3d except THIRD_PARTY_NOTICES.md, which adds a row and heading for a prebuilt Bitcoin Core checker not vendored here. The construction commits below are vault identities recorded in each vault's configuration.generatorCommit and in solver descriptors, so v1 stays 82c7cba.",
+  "comparisonNote": "Every file listed under files is byte-identical at comparisonBase, the v1 construction commit; only THIRD_PARTY_NOTICES.md differs. The construction commits are vault identities recorded in each vault's configuration.generatorCommit and in solver descriptors.",
+  "noticesScope": "THIRD_PARTY_NOTICES.md is upstream's notice for the fireblocks-labs/pqb repository, kept byte for byte. Its 'Vendored in this repository' table lists upstream paths; only the files listed under files are included here. The Bitcoin Core test framework, the prebuilt sxlab/t03lab checker, explorer data and the other paths in that table are not.",
   "files": [
     "js/src/address.ts",
     "js/src/lock.ts",
