@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { legacySearchControls } from "../src/lib/jobControls";
+import { UNKNOWN_SUBMISSION } from "../src/lib/withdrawal-machine";
 
 describe("legacy search controls", () => {
   it("hides pause and resume for a supervised job", () => {
@@ -47,5 +48,11 @@ describe("legacy search controls", () => {
       pause: false,
       resume: true,
     });
+  });
+
+  it("hides resume when the pause is an unknown submission or an operator hold", () => {
+    expect(legacySearchControls({ status: "paused", error: UNKNOWN_SUBMISSION }).resume).toBe(false);
+    expect(legacySearchControls({ status: "paused", reviewHeld: true }).resume).toBe(false);
+    expect(legacySearchControls({ status: "awaiting_authorization", reviewHeld: true }).authorize).toBe(false);
   });
 });

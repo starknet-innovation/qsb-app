@@ -1,4 +1,5 @@
 import type { Job } from "../src/lib/model";
+import { applyWithdrawal } from "../src/lib/withdrawal-machine";
 import { attachedApiErrorCode } from "./api-errors";
 import { chain, ChainError } from "./chain";
 
@@ -37,15 +38,8 @@ export async function checkSearchNetwork(
         waitSeconds: 15,
       };
 
-    job.status = "paused";
-    const reason = "Chain provider unavailable. Resume after checking the provider.";
     // Keep the unknown-outcome fence even when the outage precedes reconciliation.
-    if (hasUnknownSubmission) {
-      job.error = `Submission outcome unknown. Reconcile compute provider before resuming. ${reason}`;
-      delete job.oneSubmissionAllowed;
-    } else {
-      job.error = `${reason}${job.error ? ` ${job.error}` : ""}`;
-    }
+    applyWithdrawal(job, { type: "chain_unavailable", unknownNow: hasUnknownSubmission });
     job.updatedAt = new Date().toISOString();
     await save();
     // The next paused tick cancels and drains existing IDs without a chain read.

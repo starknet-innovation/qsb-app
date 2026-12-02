@@ -888,7 +888,16 @@ describe("retired provider state", () => {
     expect(await handler(event)).toEqual({ ...event, chainReadFailures: 0, done: true });
     const { oneSubmissionAllowed, ...kept } = before;
     // Every slot and provider ID is kept exactly as it was recorded.
-    expect(await saved()).toEqual({ ...kept, status: "paused", error: RETIRED_PROVIDER, retiredProviderWork: true });
+    expect(await saved()).toEqual({
+      ...kept,
+      status: "paused",
+      error: RETIRED_PROVIDER,
+      retiredProviderWork: true,
+      phase: {
+        status: "paused",
+        cause: { kind: "retired_provider", unknownSubmission: false, operatorReview: true },
+      },
+    });
     for (const call of [...providerCalls(), mocks.cpu]) expect(call).not.toHaveBeenCalled();
     // Later ticks change nothing more.
     const row = await store.get(pk, sk);

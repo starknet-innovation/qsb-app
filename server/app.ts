@@ -86,7 +86,8 @@ import {
   type OwnerLimits,
 } from "./owner-limits";
 import { nextGpuReservation } from "./gpu-spend";
-import { GRINDER_IMAGE_CHANGED, retiredProviderWork } from "./parallel-search";
+import { retiredProviderWork } from "./parallel-search";
+import { applyWithdrawal, canPause, resumeRefusal } from "../src/lib/withdrawal-machine";
 import {
   MinerInclusionError,
   judgeInclusionEvidence,
@@ -1261,6 +1262,7 @@ export function createApp(
       createdAt: now,
       updatedAt: now,
       status: "queued",
+      phase: { status: "queued" },
       stage: "pinning",
       attempt: 0,
       computeSeconds: 0,
@@ -1336,7 +1338,7 @@ export function createApp(
         "job_unsupported",
         "Supervised jobs are not controlled by this route.",
       );
-    if (!["searching", "queued"].includes(job.status))
+    if (!canPause(job))
       return apiError(
         c,
         409,
@@ -1346,10 +1348,7 @@ export function createApp(
     const unknownPost = job.parallelSlots
       ? job.parallelSlots.some((s) => !s.runpodId)
       : !job.runpodId;
-    if (job.status === "searching" && unknownPost)
-      job.error =
-        "Submission outcome unknown. Reconcile compute provider before resuming.";
-    job.status = "paused";
+    applyWithdrawal(job, { type: "owner_pause", unknownNow: job.status === "searching" && unknownPost });
     job.updatedAt = new Date().toISOString();
     await store.put({ ...r, version: r.version + 1, job }, r.version);
     return c.json({ job });
@@ -1384,28 +1383,15 @@ export function createApp(
         "job_state_invalid",
         "Only a paused job can be resumed.",
       );
-    if (
-      job.error?.includes("Submission outcome unknown") &&
-      !(
-        job.oneSubmissionAllowed === true &&
-        job.submissionReconciliation?.kind === "not-submitted" &&
-        job.submissionReconciliation.revision === job.revision
-      )
-    )
+    const refusal = resumeRefusal(job, { retiredWork: retiredProviderWork(job) });
+    if (refusal === "reconcile_required")
       return apiError(
         c,
         409,
         "reconcile_required",
         "Reconcile the unknown compute provider submission before retrying.",
       );
-    if (
-      retiredProviderWork(job) ||
-      job.reviewHeld ||
-      job.grinderImageChanged ||
-      job.error?.includes("range exhausted") ||
-      job.error?.includes("failed independent") ||
-      job.error?.includes(GRINDER_IMAGE_CHANGED)
-    )
+    if (refusal === "operator_review_required")
       return apiError(
         c,
         409,
@@ -1418,12 +1404,9 @@ export function createApp(
         ? undefined
         : await claimWithdrawalSlot(store, c.get("owner"), job.id, maxActiveJobs, row.version + 1);
     if (maxActiveJobs !== null && !slot) return apiError(c, 429, "owner_active_withdrawal_limit", activeWithdrawalLimitMessage(maxActiveJobs));
-    job.status = "queued";
-    job.retryRequested = true;
+    applyWithdrawal(job, { type: "resume" });
     job.revision++;
     job.updatedAt = new Date().toISOString();
-    delete job.error;
-    delete job.oneSubmissionAllowed;
     const resumed = { ...row, job, version: row.version + 1 };
     if (slot) await store.atomicPut([{ row: resumed, expected: row.version }, slot]);
     else await store.put(resumed, row.version);
@@ -1493,10 +1476,8 @@ export function createApp(
         },
         intent.version,
       );
-      if (job.status === "confirmed") {
-        job.status = "submitted";
+      if (applyWithdrawal(job, { type: "demote_confirmed" }))
         await store.put({ ...row, job, version: row.version + 1 }, row.version);
-      }
       return c.json({
         job,
         status: observation.chain,
@@ -1515,7 +1496,7 @@ export function createApp(
     if (!vaultRow)
       return apiError(c, 404, "vault_not_found", "Vault not found");
     const vault = vaultRow.vault as PublicVault;
-    job.status = status.confirmed ? "confirmed" : "submitted";
+    applyWithdrawal(job, { type: status.confirmed ? "confirmed" : "submitted" });
     vault.status = status.confirmed ? "spent" : "confirmed";
     job.updatedAt = new Date().toISOString();
     await store.atomicPut([

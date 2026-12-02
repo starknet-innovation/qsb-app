@@ -9,7 +9,8 @@ import { assertSolverPin } from "../src/lib/provenance";
 import { transactionsEnabled } from "./network";
 import { configuredCompute } from "./compute-provider";
 import { workRange } from "./pqb-search";
-import { GRINDER_IMAGE_CHANGED, REVIEW, retiredProviderWork } from "./parallel-search";
+import { applyWithdrawal, pausedForUnknownSubmission } from "../src/lib/withdrawal-machine";
+import { retiredProviderWork } from "./parallel-search";
 import { runpodSettledAfterMs } from "./runpod";
 import { store as defaultStore, type AtomicWrite, type Store } from "./store";
 import { recordOwnerEvents } from "./owner-events";
@@ -154,7 +155,7 @@ export async function reconcileUnknownSubmission(input: {
   if (recorded) target = recordedSlot;
   if (
     !recorded &&
-    !(job.status === "paused" && target && job.error?.includes("Submission outcome unknown"))
+    !(job.status === "paused" && target && pausedForUnknownSubmission(job))
   )
     throw new ReconciliationError("UnknownSubmissionRequired");
   if (job.oneSubmissionAllowed)
@@ -231,13 +232,11 @@ export async function reconcileUnknownSubmission(input: {
     if (!recorded) {
       target.runpodId = decision.providerId;
     }
-    if (job.grinderImageChanged || restartHeldDrain) {
-      job.status = "paused";
-      job.error = job.reviewHeld ? REVIEW : GRINDER_IMAGE_CHANGED;
-    } else if (!recorded) {
-      job.status = "searching";
-      delete job.error;
-    }
+    applyWithdrawal(job, {
+      type: "reconcile_provider",
+      recorded,
+      hold: job.grinderImageChanged === true || restartHeldDrain,
+    });
   } else {
     // "ttl-expired": the provider deletes a job, in any state, once its TTL has passed, and a
     // worker that took it just before runs at most one execution timeout, both as this request
@@ -254,8 +253,7 @@ export async function reconcileUnknownSubmission(input: {
     const health = await lookup.health();
     if (health.jobs.inQueue !== 0 || health.jobs.inProgress !== 0)
       throw new ReconciliationError("EndpointNotDrained");
-    if (job.grinderImageChanged) job.error = job.reviewHeld ? REVIEW : GRINDER_IMAGE_CHANGED;
-    else job.oneSubmissionAllowed = true;
+    applyWithdrawal(job, { type: "reconcile_absent" });
     // Drop the resolved unknown. A withdrawal without an image hold can resume the
     // chunk once more with a new intent.
     slots.splice(slots.indexOf(target), 1);

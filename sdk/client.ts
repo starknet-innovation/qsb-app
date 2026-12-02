@@ -7,6 +7,7 @@ import { z } from "zod";
 import { ApiRequestError, CREDENTIAL_HEADER, createSessionClient } from "../src/lib/session";
 import { NETWORK_ID } from "../src/lib/network";
 import { operationsAllowed } from "../src/lib/readiness";
+import { awaitingAuthorization } from "../src/lib/withdrawal-machine";
 import { canonical, assertVaultConfiguration, withVaultConfiguration } from "../src/lib/provenance";
 import {
   canonicalManifest,
@@ -916,7 +917,7 @@ export class QsbClient {
     const { job } = await this.withdrawals.status(signed.jobId);
     if (job.txid) throw new Error(`This withdrawal was already submitted as ${job.txid}. Check its status; do not submit again.`);
     if (
-      job.status !== "awaiting_authorization" ||
+      !awaitingAuthorization(job) ||
       !job.solution ||
       job.vaultId !== signed.vaultId ||
       job.manifestHash !== signed.manifestHash

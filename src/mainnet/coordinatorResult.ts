@@ -3,6 +3,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { hex } from "@scure/base";
 import { z } from "zod";
 import { canonicalManifest, withdrawalSchema, type Job } from "../lib/model";
+import { awaitingAuthorization } from "../lib/withdrawal-machine";
 
 /** Public coordinator output only. Recovery state, passphrases and keys are not fields. */
 export const coordinatorSolvedResultSchema = z
@@ -55,7 +56,7 @@ export function coordinatorPublicSolvedResult(
   job: Job,
 ): CoordinatorSolvedResult {
   // A held GPU-candidate review withholds the result whatever the status says.
-  if (job.status !== "awaiting_authorization" || job.stage !== "verification" || job.reviewHeld)
+  if (!awaitingAuthorization(job) || job.stage !== "verification")
     throw new Error("Coordinator has not published a solved result.");
   if (!job.solution) throw new Error("Coordinator solved result is incomplete.");
   const manifest = canonicalManifest(job.manifest);

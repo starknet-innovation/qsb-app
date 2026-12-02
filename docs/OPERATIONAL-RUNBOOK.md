@@ -100,7 +100,7 @@ The coordinator runs chunks of one stage side by side:
 - **A verified hit moves the whole withdrawal to the next stage.** Chunks still running for the old stage are cancelled in the same tick and never credited; their reservations are not refunded.
 - **Any interrupted or incomplete chunk pauses the withdrawal.** The other chunks are drained (below); resume repeats the interrupted chunk once.
 - **A failed CPU check outranks everything.** It pauses the withdrawal and records `reviewHeld`, and nothing in the app clears it: not a verified hit, in the same tick or a later one, and not a resume (see [Stopped work units](#stopped-work-units)).
-- **A slot without a provider ID is an unknown outcome** and pauses the withdrawal.
+- **A slot without a provider ID is an unknown outcome** and pauses the withdrawal. The pause is recorded as `phase.cause.unknownSubmission`. Resume and reconciliation read that flag. `error` is the sentence for the pause. A job with no `phase` is read from its status, its holds, and that sentence.
 
 #### Draining a pause
 
