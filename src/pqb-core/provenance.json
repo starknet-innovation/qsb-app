@@ -1,6 +1,8 @@
 {
   "repository": "https://github.com/fireblocks-labs/pqb",
-  "commit": "82c7cba684899e5a069f5f1baf4931c59111d345",
+  "commit": "e99da3d2ed5d7e248bfdadb6f935ca837214572d",
+  "comparisonBase": "82c7cba684899e5a069f5f1baf4931c59111d345",
+  "historyNote": "Upstream rewrote main to the single commit e99da3d on 2026-12-01; 82c7cba and eccdd09 are no longer on any upstream branch. Every vendored file is byte-identical between 82c7cba and e99da3d except THIRD_PARTY_NOTICES.md, which adds a row and heading for a prebuilt Bitcoin Core checker not vendored here. The construction commits below are vault identities recorded in each vault's configuration.generatorCommit and in solver descriptors, so v1 stays 82c7cba.",
   "files": [
     "js/src/address.ts",
     "js/src/lock.ts",
