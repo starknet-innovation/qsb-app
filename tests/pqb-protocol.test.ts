@@ -15,6 +15,7 @@ vi.mock("../server/compute-provider", () => ({ computeConfigured: () => true,
   configuredCompute: async () => ({
     confirm: async () => ({ parallelism: mocks.parallelism, usdPerHour: 1.34,
       image: `ghcr.io/starknet-innovation/qsb-app-grinder@sha256:${"e".repeat(64)}` }),
+    health: async () => ({ jobs: { inQueue: 0, inProgress: 0 } }),
     prepareRun: mocks.prepare, status: mocks.status, cancel: mocks.cancel }) }));
 import { createHash } from "node:crypto";
 import { servedFixture, retiredFixture } from "./solver-fixture";

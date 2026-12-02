@@ -47,6 +47,20 @@ export class ProviderRateLimited extends Error {
   }
 }
 /**
+ * The provider no longer knows a job that may still be queued, running or holding its result: its
+ * request hasn't settled (server/runpod.ts). It decides nothing about the job: the caller reads it
+ * again later, and a read once the request has settled reports it expired. The message is
+ * "ProviderJobUnknown", as for a job the provider doesn't know at an unusable submission time.
+ */
+export class ProviderJobPending extends Error {
+  constructor() {
+    super("ProviderJobUnknown");
+    this.name = "ProviderJobPending";
+  }
+}
+/** The endpoint's queued and running jobs, as its health read reports them. */
+export type ProviderHealth = { jobs: { inQueue: number; inProgress: number } };
+/**
  * The provider's configuration as one read confirmed it. A tick reads it at most once and uses
  * it for its price check and every submission it prepares.
  */
@@ -64,7 +78,11 @@ export interface ComputeProvider {
    * asks the caller to wait, and any other error when the configuration is unconfirmed.
    */
   confirm(): Promise<ProviderConfirmation>;
-  health(): Promise<unknown>;
+  /**
+   * The endpoint's job counts now, over every withdrawal it serves. Throws ProviderRateLimited
+   * when the provider asks the caller to wait.
+   */
+  health(): Promise<ProviderHealth>;
   /** Returns the request ready to send under a confirmation this provider made. Sends and reads nothing. */
   prepareRun(request: WorkerRequest, confirmation: ProviderConfirmation): Promise<PreparedRun>;
   /** `submittedAt` is when the request's intent was saved; it decides whether a missing job has expired. */

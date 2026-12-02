@@ -35,7 +35,7 @@ export type SearchSlot = {
   retryOnStop?: true;
   /** Its provider time is already in the job's `usage` (server/gpu-usage.ts). */
   metered?: true;
-  /** Finished with candidates the CPU didn't accept: kept for operator review, not polled while paused. */
+  /** Finished with candidates the CPU didn't accept: kept for operator review, never polled or dropped. */
   heldForReview?: true;
 };
 /**
@@ -236,6 +236,17 @@ export type Job = {
   grinderSha256?: string;
   /** Set once the job is found holding GPU work of a retired compute provider. Never cleared. */
   retiredProviderWork?: true;
+  /**
+   * Set with the pause when a chunk's GPU candidates fail the CPU check (its slot is `heldForReview`).
+   * The app never clears it: resume, the solved result, authorization and submission refuse while
+   * it is set, and only a reviewed operator decision moves the withdrawal on.
+   */
+  reviewHeld?: true;
+  /**
+   * Set with the pause when the endpoint's grinder image differs from `grinderImage`. Never cleared:
+   * a chunk drained after it is credited only on a binary `grinderSha256` recorded before.
+   */
+  grinderImageChanged?: true;
   txid?: string;
   retryRequested?: boolean;
   /** Audited operator decision allows one replacement, consumed atomically by resume. */

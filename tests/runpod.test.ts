@@ -19,7 +19,7 @@ import {
   RunpodServerless,
   runpodSettledAfterMs,
 } from "../server/runpod";
-import { ProviderRateLimited, UnreadableOutput, type WorkerRequest } from "../server/compute";
+import { ProviderJobPending, ProviderRateLimited, UnreadableOutput, type WorkerRequest } from "../server/compute";
 import { computeConfigured, configuredCompute } from "../server/compute-provider";
 import { assertGpuPrice, gpuSpendLimits } from "../server/gpu-spend";
 
@@ -864,6 +864,13 @@ describe("a job the provider no longer knows", () => {
     w.clock.now -= 1;
     await expect(w.provider.status("job-1", identity, submittedAt)).rejects.toThrow("ProviderJobUnknown");
   });
+  it("is pending, to be read again, from its submission until it has expired", async () => {
+    const w = gone();
+    for (const at of [0, RUNPOD_JOB_TTL_MS, runpodSettledAfterMs(identity) + RUNPOD_RESULT_RETENTION_MS - 1]) {
+      w.clock.now = Date.parse(submittedAt) + at;
+      expect(await failure(w.provider.status("job-1", identity, submittedAt))).toBeInstanceOf(ProviderJobPending);
+    }
+  });
   it("counts from the time limits the request was sent with", async () => {
     // A job may still be queued until its TTL, then run one execution timeout, and its result is
     // kept for the retention after that: 30 minutes after submission is far too early.
@@ -885,7 +892,10 @@ describe("a job the provider no longer knows", () => {
     "is an error without a usable past submission time: %j",
     async (startedAt) => {
       const w = gone();
-      await expect(w.provider.status("job-1", identity, startedAt)).rejects.toThrow("ProviderJobUnknown");
+      const error = await failure(w.provider.status("job-1", identity, startedAt));
+      expect(error.message).toBe("ProviderJobUnknown");
+      // Never pending: no later read could decide it.
+      expect(error).not.toBeInstanceOf(ProviderJobPending);
     },
   );
   it("is an error just after its submission", async () => {
@@ -993,6 +1003,41 @@ describe("health", () => {
   ];
   it.each(failing)("is unavailable on %s", async (_name, reply) => {
     await expect(checking(reply).provider.health()).rejects.toThrow("ProviderHealthUnavailable");
+  });
+  it("is rate limited, not unavailable, on HTTP 429", async () => {
+    const error = await failure(checking(json({ title: "Too Many Requests" }, 429)).provider.health());
+    expect(error).toBeInstanceOf(ProviderRateLimited);
+  });
+});
+
+describe("request time", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  it("counts the API key's first read: a request whose time runs out first sends nothing", async () => {
+    vi.useFakeTimers();
+    const w = world({ [`GET ${JOBS}/health`]: json({ jobs: { inQueue: 0, inProgress: 0 } }) });
+    let release: (key: string) => void = () => undefined;
+    w.readKey.mockImplementation(() => new Promise((resolve) => { release = resolve; }));
+    const read = failure(w.provider.health());
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect((await read).message).toBe("ProviderCredentialUnavailable");
+    expect(w.calls).toHaveLength(0);
+    // The read goes on: a later request, with its own time, uses the key once it arrives.
+    const later = w.provider.health();
+    release(KEY);
+    await expect(later).resolves.toMatchObject({ jobs: { inQueue: 0, inProgress: 0 } });
+    expect(w.readKey).toHaveBeenCalledTimes(1);
+    expect(w.calls).toHaveLength(1);
+  });
+  it("bounds the configuration read, its requests sent at once, by one request's time", async () => {
+    vi.useFakeTimers();
+    const w = world();
+    w.readKey.mockImplementation(() => new Promise(() => undefined));
+    const confirming = failure(w.provider.confirm());
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect((await confirming).message).toBe("ProviderCredentialUnavailable");
+    expect(w.calls).toHaveLength(0);
   });
 });
 

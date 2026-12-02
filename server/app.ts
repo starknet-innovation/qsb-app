@@ -1400,6 +1400,8 @@ export function createApp(
       );
     if (
       retiredProviderWork(job) ||
+      job.reviewHeld ||
+      job.grinderImageChanged ||
       job.error?.includes("range exhausted") ||
       job.error?.includes("failed independent") ||
       job.error?.includes(GRINDER_IMAGE_CHANGED)

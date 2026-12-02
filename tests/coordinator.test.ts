@@ -174,6 +174,7 @@ beforeEach(() => {
     const parallelism = await mocks.parallelismLimit();
     return { parallelism, image: mocks.image, get usdPerHour() { return mocks.gpuUsdPerHour(); } };
   });
+  mocks.health.mockImplementation(async () => ({ jobs: { inQueue: 0, inProgress: 0 } }));
   mocks.status.mockImplementation(async (id: string) => ({ id, status: "IN_PROGRESS" }));
   mocks.cpu.mockImplementation((input: { action: string }) => (input.action === "export" ? exported : { valid: false }));
   mocks.run.mockImplementation(async () => ({ id: "compute-1" }));

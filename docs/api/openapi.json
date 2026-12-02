@@ -6854,6 +6854,11 @@
             "description": "The sha256 of the grinder binary the withdrawal's first finished GPU unit reported. Every later unit must report the same.",
             "type": "string"
           },
+          "reviewHeld": {
+            "description": "Set when a GPU unit returned candidates the CPU check didn't accept. The withdrawal stays paused, and resume, the solved result and submission are refused, until an operator has reviewed it; the app never clears it.",
+            "type": "boolean",
+            "const": true
+          },
           "revision": {
             "type": "integer",
             "minimum": -9007199254740991,

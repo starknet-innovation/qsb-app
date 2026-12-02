@@ -197,6 +197,9 @@ const decided = {
   },
 };
 it.each([
+  // Whatever the pause reason says now: the flags, not the message, hold the review.
+  ["a held GPU-candidate review", { error: "Paused by owner.", reviewHeld: true }],
+  ["a changed grinder image", { error: "Paused by owner.", grinderImageChanged: true }],
   ["chunks an AWS Batch deployment submitted", {
     error: RETIRED_PROVIDER,
     computeProvider: "aws-batch",

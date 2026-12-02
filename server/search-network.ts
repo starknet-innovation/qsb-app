@@ -10,16 +10,20 @@ export type SearchEvent = {
   chainReadFailures?: number;
 };
 
-/** Retry only this read-only checkpoint, never a coordinator tick or a paid POST. */
+/**
+ * Retry only this read-only checkpoint, never a coordinator tick or a paid POST. `signal` can end
+ * the check sooner than the chain read's own timeout; a check it ends counts as a failed read.
+ */
 export async function checkSearchNetwork(
   event: SearchEvent,
   job: Job,
   save: () => Promise<unknown>,
   hasProviderJobs: boolean,
   hasUnknownSubmission: boolean,
+  signal?: AbortSignal,
 ) {
   try {
-    await chain.assertNetwork();
+    await chain.assertNetwork(signal);
   } catch (error) {
     const code = error instanceof ChainError ? error.code : attachedApiErrorCode(error);
     if (code !== "chain_unavailable") throw error;

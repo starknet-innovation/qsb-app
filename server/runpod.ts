@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { COMPUTE_PROVIDER, type ProviderSubmissionIdentity } from "../src/lib/model";
 import {
+  ProviderJobPending,
   ProviderRateLimited,
   UnreadableOutput,
   type ChunkTiming,
@@ -143,6 +144,8 @@ function timing(job: z.infer<typeof jobSchema>): ChunkTiming {
  * A Runpod serverless queue endpoint running the grinder worker image. The API key is read
  * through `readKey` when a request first needs it and is held only by this instance: it is
  * sent as the Authorization header and never appears in an error, a log line or a job row.
+ * Reading it counts towards each waiting request's RUNPOD_REQUEST_TIMEOUT_MS: a request whose time
+ * runs out first is refused (ProviderCredentialUnavailable) with nothing sent.
  */
 export class RunpodServerless implements ComputeProvider {
   private key?: Promise<string>;
@@ -159,8 +162,12 @@ export class RunpodServerless implements ComputeProvider {
       throw new Error("ComputeConfigurationRequired");
   }
 
-  private authorization(): Promise<string> {
-    return (this.key ??= (async () => {
+  /**
+   * The bearer header, read once. A caller whose `signal` ends before the read does is refused
+   * (ProviderCredentialUnavailable) before anything is sent; the read goes on for later callers.
+   */
+  private async authorization(signal: AbortSignal): Promise<string> {
+    const read = (this.key ??= (async () => {
       let key: string | undefined;
       try {
         key = (await this.readKey())?.trim();
@@ -171,18 +178,43 @@ export class RunpodServerless implements ComputeProvider {
       if (!key || !API_KEY.test(key)) throw new Error("ProviderCredentialUnavailable");
       return `Bearer ${key}`;
     })());
+    if (signal.aborted) throw new Error("ProviderCredentialUnavailable");
+    let ended: () => void = () => undefined;
+    const timedOut = new Promise<never>((_, reject) => {
+      ended = () => reject(new Error("ProviderCredentialUnavailable"));
+      signal.addEventListener("abort", ended, { once: true });
+    });
+    try {
+      return await Promise.race([read, timedOut]);
+    } finally {
+      signal.removeEventListener("abort", ended);
+    }
   }
 
-  /** One HTTP exchange, never retried. `failure` names any outcome that isn't a JSON reply. */
+  /**
+   * One HTTP exchange, never retried, within RUNPOD_REQUEST_TIMEOUT_MS including the API key's
+   * first read. `failure` names any outcome after the request is sent that isn't a JSON reply.
+   */
   private async exchange(method: "GET" | "POST", url: string, failure: string, body?: string): Promise<Reply> {
-    const authorization = await this.authorization();
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(new Error("RunpodRequestTimeout")), RUNPOD_REQUEST_TIMEOUT_MS);
+    try {
+      return await this.timedExchange(method, url, failure, deadline.signal, body);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async timedExchange(method: "GET" | "POST", url: string, failure: string, signal: AbortSignal, body?: string): Promise<Reply> {
+    // Nothing is sent without the key.
+    const authorization = await this.authorization(signal);
     try {
       const response = await this.fetcher(url, {
         method,
         headers: { authorization, accept: "application/json", ...(body === undefined ? {} : { "content-type": "application/json" }) },
         ...(body === undefined ? {} : { body }),
         redirect: "error",
-        signal: AbortSignal.timeout(RUNPOD_REQUEST_TIMEOUT_MS),
+        signal,
       });
       const text = await readCapped(response, MAX_RESPONSE_BYTES);
       let parsed: unknown;
@@ -248,6 +280,7 @@ export class RunpodServerless implements ComputeProvider {
 
   async health() {
     const reply = await this.exchange("GET", `${JOBS}/${this.endpointId}/health`, "ProviderHealthUnavailable");
+    if (reply.status === 429) throw new ProviderRateLimited();
     const health = healthSchema.safeParse(reply.body);
     if (reply.status !== 200 || !health.success) throw new Error("ProviderHealthUnavailable");
     return { provider: COMPUTE_PROVIDER, endpointId: this.endpointId, ...health.data };
@@ -288,8 +321,9 @@ export class RunpodServerless implements ComputeProvider {
    * A job's state. A completed job's output must echo the request token and input digest saved
    * before its POST. A job Runpod no longer knows is expired only once it can no longer be queued
    * or running (`runpodSettledAfterMs` of its recorded identity) and the result retention after
-   * that has run out, and the endpoint itself still answers; before that it is an error, never a
-   * stop.
+   * that has run out, and the endpoint itself still answers. Before that, from its submission on,
+   * it is ProviderJobPending: never a stop, read again later. Without a usable past submission
+   * time it is an error.
    */
   async status(id: string, identity: ProviderSubmissionIdentity | undefined, submittedAt?: string): Promise<ComputeStatus> {
     // A missing ID must not read as the job named "undefined": that job is unknown, and would expire.
@@ -300,8 +334,8 @@ export class RunpodServerless implements ComputeProvider {
     if (reply.status === 404) {
       await this.health();
       const age = this.now() - Date.parse(submittedAt ?? "");
-      if (!Number.isFinite(age) || age < runpodSettledAfterMs(identity) + RUNPOD_RESULT_RETENTION_MS)
-        throw new Error("ProviderJobUnknown");
+      if (!Number.isFinite(age) || age < 0) throw new Error("ProviderJobUnknown");
+      if (age < runpodSettledAfterMs(identity) + RUNPOD_RESULT_RETENTION_MS) throw new ProviderJobPending();
       return { id, status: "TIMED_OUT", expired: true };
     }
     const job = jobSchema.safeParse(reply.body);

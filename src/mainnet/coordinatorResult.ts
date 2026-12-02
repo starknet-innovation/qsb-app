@@ -54,7 +54,8 @@ const digest = (value: string) =>
 export function coordinatorPublicSolvedResult(
   job: Job,
 ): CoordinatorSolvedResult {
-  if (job.status !== "awaiting_authorization" || job.stage !== "verification")
+  // A held GPU-candidate review withholds the result whatever the status says.
+  if (job.status !== "awaiting_authorization" || job.stage !== "verification" || job.reviewHeld)
     throw new Error("Coordinator has not published a solved result.");
   if (!job.solution) throw new Error("Coordinator solved result is incomplete.");
   const manifest = canonicalManifest(job.manifest);

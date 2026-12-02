@@ -270,6 +270,7 @@ const jobFields = {
   gpuCapSeconds: describe(z.number().int().nonnegative().optional(), "The most GPU seconds this withdrawal may reserve: the deployment's per-withdrawal USD cap divided by `gpuUsdPerHour`, frozen with the price. Each paid submission reserves a worker start-up, its execution timeout and the worker's idle wait after it, and none is refunded."),
   grinderImage: describe(z.string().optional(), "The grinder image, by digest, the withdrawal's first paid GPU submission ran on. Every later submission needs the deployment to serve the same image; otherwise the withdrawal pauses with nothing submitted."),
   grinderSha256: describe(z.string().optional(), "The sha256 of the grinder binary the withdrawal's first finished GPU unit reported. Every later unit must report the same."),
+  reviewHeld: describe(z.literal(true).optional(), "Set when a GPU unit returned candidates the CPU check didn't accept. The withdrawal stays paused, and resume, the solved result and submission are refused, until an operator has reviewed it; the app never clears it."),
   revision: z.number().int(),
   txid: z.string().optional(),
   error: z.string().optional(),

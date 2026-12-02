@@ -212,7 +212,8 @@ export async function checkWithdrawal(
   job: Job,
   chain: Esplora,
 ) {
-  if (!job.solution || job.status !== "awaiting_authorization")
+  // A held GPU-candidate review blocks authorization whatever the status says.
+  if (!job.solution || job.status !== "awaiting_authorization" || job.reviewHeld)
     throw new ChainError(
       "Withdrawal is not ready for authorization.",
       "job_state_invalid",
