@@ -96,10 +96,10 @@ export function pollingStartAllowed(_owner: string): boolean {
   return transactionsEnabled;
 }
 /**
- * Operator-only reconciliation of the one chunk whose paid POST has no recorded outcome. Never
- * submits or cancels work. The provider has no lookup of a job by the request that made it, so a
- * provider ID is the operator's evidence: the job must exist now, and its output is accepted
- * later only if it echoes the saved request token and input digest.
+ * Operator-only reconciliation of the one chunk whose paid POST has no recorded outcome, or
+ * restart of polling for paid work. Never submits or cancels work. The provider has no lookup
+ * by request, so an operator attaching a new ID must show the job exists now. Its output is
+ * accepted later only if it echoes the saved request token and input digest.
  */
 export async function reconcileUnknownSubmission(input: {
   store: Store;
@@ -149,8 +149,11 @@ export async function reconcileUnknownSubmission(input: {
   const drainRetry = job.status === "paused" && job.grinderImageChanged &&
     decision.kind === "provider-id" && prior?.kind === "provider-id" &&
     prior.providerId === decision.providerId && prior.revision === job.revision;
+  const reviewDrain = job.status === "paused" && job.reviewHeld === true;
   const recorded = recordedSlot !== undefined && !recordedSlot.heldForReview &&
-    (job.status === "searching" || drainRetry);
+    (job.status === "searching" || drainRetry || reviewDrain);
+  if (job.reviewHeld && !(reviewDrain && recorded))
+    throw new ReconciliationError("ReviewHeldDrainRequiresKnownId");
   if (recorded) target = recordedSlot;
   if (
     !recorded &&
@@ -181,7 +184,9 @@ export async function reconcileUnknownSubmission(input: {
   const now = input.now ?? new Date().toISOString();
   if (!Number.isFinite(Date.parse(now)))
     throw new ReconciliationError("InvalidTime");
-  if (decision.kind === "provider-id") {
+  // For a held drain restart the ID is already bound to the slot. The coordinator can
+  // poll it even when Runpod has deleted the result and the slot must be drained as expired.
+  if (decision.kind === "provider-id" && !reviewDrain) {
     const result = await lookup.status(decision.providerId, identity, target.submissionStartedAt);
     if (result.id !== decision.providerId)
       throw new ReconciliationError("ProviderIdMismatch");
@@ -221,13 +226,15 @@ export async function reconcileUnknownSubmission(input: {
       )
         throw new ReconciliationError("ProviderContextMismatch");
     }
+  }
+  if (decision.kind === "provider-id") {
     // Even an already-recorded provider ID needs a fresh polling revision:
     // STANDARD execution names cannot be reused after the execution closes.
     // Commit that revision and audit row atomically before starting the workflow.
     if (!recorded) {
       target.runpodId = decision.providerId;
     }
-    if (job.grinderImageChanged) {
+    if (job.grinderImageChanged || reviewDrain) {
       job.status = "paused";
       job.error = job.reviewHeld ? REVIEW : GRINDER_IMAGE_CHANGED;
     } else if (!recorded) {

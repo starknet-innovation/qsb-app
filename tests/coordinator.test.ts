@@ -857,7 +857,7 @@ describe("owner events and webhooks", () => {
     const admission = "SYSTEM#RUNPOD#endpoint";
     expect(new Set(keys)).toEqual(new Set([pk, webhooks, admission]));
     expect(atomicPut).toHaveBeenCalledOnce();
-    expect(atomicPut.mock.calls[0][0].map(({ row }) => row.pk)).toEqual([pk, admission]);
+    expect(atomicPut.mock.calls[0][0].map(({ row }) => row.pk)).toEqual([pk, admission, pk]);
     for (const key of [pk, webhooks, admission]) {
       expect(decideAppRoleAccess("dynamodb:PutItem", [key], "coordinator")).toBe("allow");
       expect(decideAppRoleAccess("dynamodb:GetItem", [key], "coordinator")).toBe("allow");
@@ -886,23 +886,22 @@ describe("owner events and webhooks", () => {
     20_000,
   );
 
-  it("writes no event row between the paid intent and its POST", async () => {
+  it("commits the searching event with the paid intent without a separate event write", async () => {
     await seed();
     const order: string[] = [];
     const memory = store as MemoryStore;
-    const append = (row: Parameters<MemoryStore["put"]>[0]) => {
-      if (row.sk.startsWith("EVENT#")) order.push("event");
-      if (row.sk.startsWith("JOB#")) order.push(`JOB:${(row.job as Job | undefined)?.status}`);
-    };
     const put = MemoryStore.prototype.put.bind(memory);
     const puts = vi.spyOn(memory, "put").mockImplementation(async (row, expected, options) => {
       await put(row, expected, options);
-      append(row);
+      if (row.sk.startsWith("EVENT#")) order.push("separate event");
     });
     const atomicPut = MemoryStore.prototype.atomicPut.bind(memory);
     const writes = vi.spyOn(memory, "atomicPut").mockImplementation(async (rows) => {
       await atomicPut(rows);
-      for (const { row } of rows) append(row);
+      if (rows.some(({ row }) => row.sk.startsWith("JOB#"))) {
+        expect(rows.some(({ row }) => row.sk.startsWith("EVENT#"))).toBe(true);
+        order.push("intent and event");
+      }
     });
     mocks.run.mockImplementationOnce(async () => {
       order.push("POST");
@@ -911,10 +910,7 @@ describe("owner events and webhooks", () => {
     await handler(event);
     puts.mockRestore();
     writes.mockRestore();
-    const post = order.indexOf("POST");
-    expect(order[post - 1]).toBe("JOB:searching");
-    expect(order.slice(0, post)).not.toContain("event");
-    expect(order.slice(post)).toContain("event");
+    expect(order).toEqual(["intent and event", "POST"]);
   });
 
   it("queues webhooks when there's no time to send them, and the next tick sends them", async () => {
@@ -982,6 +978,7 @@ describe("owner limits", () => {
       [sk, 0],
       [GPU_SECONDS_SK, undefined],
       ["ADMISSION", undefined],
+      [expect.stringMatching(/^EVENT#/), undefined],
     ]);
     expect(atomicPut.mock.invocationCallOrder[0]).toBeLessThan(mocks.run.mock.invocationCallOrder[0]);
     expect(await saved()).toMatchObject({ parallelSlots: [{ runpodId: "compute-1" }], gpuSubmissions: 1, ownerGpuChargedSeconds: UNIT });

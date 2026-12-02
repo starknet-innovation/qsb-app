@@ -789,6 +789,11 @@ describe("status", () => {
     ["a string output", "done", "ComputeOutputMissing"],
     ["an array output", [output()], "ComputeOutputMissing"],
     ["an empty output", {}, "ComputeOutputMissing"],
+    ["a failed worker output with no echoes", { status: "failed" }, "ComputeOutputMissing"],
+    ["a failed worker output with no token", output({ status: "failed", requestToken: undefined }), "ComputeOutputMissing"],
+    ["a failed worker output with no digest", output({ status: "failed", inputSha256: undefined }), "ComputeOutputMissing"],
+    ["a failed worker output echoing another token", output({ status: "failed", requestToken: "00000000-0000-4000-8000-000000000002" }), "ProviderRequestIdentityMismatch"],
+    ["a failed worker output echoing another digest", output({ status: "failed", inputSha256: "c".repeat(64) }), "ComputeOutputIdentityMismatch"],
   ];
   it.each(unreadable)("a COMPLETED job with %s is unreadable, and keeps its times for metering", async (_name, out, message) => {
     const w = polling(job({ status: "COMPLETED", delayTime: 1200, executionTime: 3400, output: out }));
@@ -802,12 +807,8 @@ describe("status", () => {
     });
     expect((error as UnreadableOutput).finished).not.toHaveProperty("output");
   });
-  it.each([
-    output({ status: "failed" }),
-    { status: "failed" },
-    { status: "failed", requestToken: "00000000-0000-4000-8000-000000000002", inputSha256: "c".repeat(64) },
-    { status: "failed", failure: "refused", candidates: [{ nonce: 1 }] },
-  ])("a COMPLETED job whose worker reports a failed unit is a stopped chunk, whatever it echoes: %j", async (out) => {
+  it("maps a failed worker output bound to the saved request to a stopped chunk", async () => {
+    const out = output({ status: "failed", failure: "refused", candidates: [{ nonce: 1 }] });
     const w = polling(job({ status: "COMPLETED", delayTime: 1200, executionTime: 3400, output: out }));
     const result = await w.provider.status("job-1", identity);
     expect(result).toEqual({ id: "job-1", status: "FAILED", timing: { delayMs: 1200, executionMs: 3400 } });

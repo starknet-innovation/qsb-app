@@ -35,9 +35,9 @@ export async function handler(
     const provider = await configuredCompute();
     return provider.health();
   }
-  // Status changes become owner events. Their rows and webhooks are written after the tick's
-  // work and POSTs, bounded, and can't change its result or error.
-  const store = recordOwnerEvents(records, undefined, { deferAtomicEvents: true });
+  // Transactional status changes commit their event rows with the change. Deferred events and
+  // webhook delivery run only after the tick's work and POSTs, within their own budget.
+  const store = recordOwnerEvents(records);
   const started = Date.now();
   // Paid POSTs and status reads are started only with time left for them (server/parallel-search.ts).
   const clock = {

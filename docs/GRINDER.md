@@ -51,13 +51,15 @@ The release serves `v0` and `v1` PQB vaults: the grinder at this commit searches
 
 A withdrawal pins the served release when it is created. A request that omits `solverReleaseId` gets the served release; a different ID is refused (`solver_not_served`) before any reservation. At its first paid submission the withdrawal also records the deployed image, `grinderImage`, in the same conditional write as that submission's reservation. A later submission goes ahead only while the deployed image is that one; otherwise the withdrawal pauses and nothing is submitted, and records `grinderImageChanged`. Chunks it had in flight are drained, and one may have run on the new image: its range is credited only if the withdrawal had recorded a grinder binary (`grinderSha256`) and the chunk reports the same one ([grinder image](OPERATIONAL-RUNBOOK.md#endpoint-check)). A vault binds only its protocol and generator, so a deposit can be made whatever is served.
 
+The Runpod `/run` API routes by endpoint ID and offers no conditional image pin. The coordinator checks the configured image before sending and before settling results. Operators must drain the endpoint and fence new work before editing its image, since a concurrent change could take effect between a configuration read and a paid request. [Runpod request options](https://docs.runpod.io/serverless/endpoints/send-requests#advanced-options)
+
 ## Search contract
 
 `contracts/pqb-grinder-v1.json` is the contract between the coordinator (`server/pqb-search.ts`, `server/search-protocol.ts`) and the worker:
 
 - **Rounds** (`round0`: 8 picks from 109 slots; `round1`: 9 picks from 101) are partitioned by prefix rank: unit `attempt` covers prefix ranks `[attempt × prefixChunk, …)` (`prefixChunk` 402,653,184 and 1,073,741,824). `round0` has 70 units and `round1` 174. The grinder searches them deterministically through its `--queue`.
 - **Pinning** is a random search: the grinder draws pinning nonces at random, so a unit is a time budget (`seconds`, 300), not a nonce range. Its `workRange` is a unit counter. Pinning never runs out of units. A pinning hit is bound to no range; it is accepted only through the full CPU re-check.
-- **Input digest.** The worker echoes `inputSha256`: the SHA-256 of the fields `inputDigest` names, joined with `"\n"`. The coordinator accepts an output only when it echoes the request token and digest it saved before the paid submission.
+- **Input digest.** The worker echoes `inputSha256`: the SHA-256 of the fields `inputDigest` names, joined with `"\n"`. The coordinator accepts an output only when it echoes the request token and digest it saved before the paid submission. This check also applies before a worker-reported failure counts as evidence that the unit stopped.
 
 `tests/pqb-grinder-contract.test.ts` checks the contract's vectors against the partitioner and input digest. A changed partition needs a new `searchVersion`.
 

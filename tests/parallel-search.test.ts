@@ -1282,7 +1282,7 @@ it.each(["throws", "hangs"])("a WEBHOOKS row that %s changes nothing in a parall
   vi.restoreAllMocks();
 }, 15_000);
 
-it("writes no event row before the tick's last paid POST", async () => {
+it("writes the searching event with the first paid intent and no separate events while filling", async () => {
   await seed();
   const order: string[] = [];
   const memory = store as MemoryStore;
@@ -1294,7 +1294,10 @@ it("writes no event row before the tick's last paid POST", async () => {
   const atomicPut = MemoryStore.prototype.atomicPut.bind(memory);
   const writes = vi.spyOn(memory, "atomicPut").mockImplementation(async (rows) => {
     await atomicPut(rows);
-    for (const { row } of rows) if (row.sk.startsWith("EVENT#")) order.push("event");
+    if (rows.some(({ row }) => row.sk.startsWith("EVENT#"))) {
+      expect(rows.some(({ row }) => row.sk.startsWith("JOB#"))).toBe(true);
+      order.push("intent and event");
+    }
   });
   mocks.run.mockImplementation(async () => {
     order.push("POST");
@@ -1303,9 +1306,7 @@ it("writes no event row before the tick's last paid POST", async () => {
   await handler(event);
   puts.mockRestore();
   writes.mockRestore();
-  expect(order.filter((step) => step === "POST")).toHaveLength(4);
-  expect(order.slice(0, order.lastIndexOf("POST"))).not.toContain("event");
-  expect(order.at(-1)).toBe("event");
+  expect(order).toEqual(["intent and event", "POST", "POST", "POST", "POST"]);
 });
 
 describe("owner GPU budget", () => {

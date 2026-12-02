@@ -9,7 +9,7 @@ import { MemoryStore } from "../server/store";
 import { ACTIVE_JOBS_SK, claimWithdrawalSlot } from "../server/owner-limits";
 import { workRange } from "../server/pqb-search";
 import { runpodSettledAfterMs } from "../server/runpod";
-import { GRINDER_IMAGE_CHANGED } from "../server/parallel-search";
+import { GRINDER_IMAGE_CHANGED, REVIEW, UNKNOWN_SUBMISSION } from "../server/parallel-search";
 // The settle time of the test requests, from the time limits their identities record.
 const RUNPOD_SETTLED_AFTER_MS = runpodSettledAfterMs({ executionTimeoutMs: 420_000, ttlMs: 2_220_000 });
 import {
@@ -207,6 +207,45 @@ it("records a non-acceptance under the image hold without allowing a replacement
     grinderImageChanged: true, parallelSlots: [] });
   expect((await job()).oneSubmissionAllowed).toBeUndefined();
   expect(await store.list(pk, "RECONCILIATION#")).toHaveLength(1);
+  expect(resumePolling).not.toHaveBeenCalled();
+});
+it("restarts a review-held drain using an already recorded unheld ID without a provider lookup", async () => {
+  const pending = await slot();
+  const held = { ...pending, runpodId: "held-id", heldForReview: true as const };
+  const draining = { ...pending, runpodId: "provider-1", attempt: 1, providerSubmission: identity(2) };
+  await change({ reviewHeld: true, error: REVIEW, parallelSlots: [held, draining] });
+  const row = (await store.get(pk, sk))!;
+  const gpuReviewEvidence = [{ runpodId: "held-id", candidates: ["2147483648 500000000 0 0 0 1"] }];
+  await store.put({ ...row, version: row.version + 1, gpuReviewEvidence }, row.version);
+  resumePolling.mockResolvedValueOnce({ started: true });
+
+  expect(await run()).toMatchObject({ pollingStarted: true, resubmitted: false });
+  expect(await job()).toMatchObject({ status: "paused", reviewHeld: true, error: REVIEW, revision: 4,
+    parallelSlots: [held, draining] });
+  expect((await store.get(pk, sk))?.gpuReviewEvidence).toEqual(gpuReviewEvidence);
+  expect(await store.list(pk, "RECONCILIATION#")).toHaveLength(1);
+  expect(await store.get(pk, ACTIVE_JOBS_SK)).toBeUndefined();
+  expect(resumePolling).toHaveBeenCalledWith(expect.objectContaining({ status: "paused", reviewHeld: true, revision: 4 }));
+  expect(lookup.status).not.toHaveBeenCalled();
+  expect(lookup.health).not.toHaveBeenCalled();
+  expect(lookup.prepareRun).not.toHaveBeenCalled();
+});
+it("refuses held or unrelated IDs and refuses an unknown attachment or replacement under a review hold", async () => {
+  const pending = await slot();
+  const held = { ...pending, runpodId: "held-id", heldForReview: true as const };
+  await change({ reviewHeld: true, error: REVIEW, parallelSlots: [held] });
+  const saved = rows();
+  for (const id of ["held-id", "provider-1"])
+    await expect(run({ ...decision, providerId: id })).rejects.toThrow("ReviewHeldDrainRequiresKnownId");
+  expect(rows()).toEqual(saved);
+
+  await change({ error: UNKNOWN_SUBMISSION, parallelSlots: [held, { ...pending, attempt: 1, providerSubmission: identity(2) }] });
+  const unknown = rows();
+  for (const input of [decision, replacement()])
+    await expect(run(input)).rejects.toThrow("ReviewHeldDrainRequiresKnownId");
+  expect(rows()).toEqual(unknown);
+  expect(lookup.status).not.toHaveBeenCalled();
+  expect(lookup.health).not.toHaveBeenCalled();
   expect(resumePolling).not.toHaveBeenCalled();
 });
 it.each(["IN_QUEUE", "FAILED", "CANCELLED", "TIMED_OUT"])(

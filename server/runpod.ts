@@ -355,14 +355,14 @@ export class RunpodServerless implements ComputeProvider {
     if (state === "IN_QUEUE" || state === "IN_PROGRESS") return { id, status: state };
     const finished: ComputeStatus = { id, status: state, timing: timing(job.data) };
     if (state !== "COMPLETED") return finished;
-    // A unit the worker refused or could not finish found nothing: it stopped, like a failed job.
-    if (z.object({ status: z.literal("failed") }).safeParse(job.data.output).success)
-      return { ...finished, status: "FAILED" };
     try {
-      const bound = z.object({ requestToken: z.string(), inputSha256: z.string() }).safeParse(job.data.output);
+      const bound = z.object({ requestToken: z.string(), inputSha256: z.string(), status: z.unknown() })
+        .safeParse(job.data.output);
       if (!bound.success) throw new Error("ComputeOutputMissing");
       if (bound.data.requestToken !== identity.requestToken) throw new Error("ProviderRequestIdentityMismatch");
       if (bound.data.inputSha256 !== identity.inputSha256) throw new Error("ComputeOutputIdentityMismatch");
+      // A failure is stop evidence only after binding the worker output to this request.
+      if (bound.data.status === "failed") return { ...finished, status: "FAILED" };
     } catch (error) {
       throw new UnreadableOutput(finished, error);
     }
