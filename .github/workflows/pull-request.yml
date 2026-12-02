@@ -9,8 +9,8 @@ concurrency:
   # A newer push to the same PR supersedes the run in progress.
   group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
   cancel-in-progress: true
-# The jobs are independent and run in parallel. Each one checks out the PR,
-# installs with npm ci and ends with a clean tree, so none relies on another.
+# Independent jobs run in parallel. The selected-solver check consumes only
+# the build and plan identities from the Terraform job.
 jobs:
   typecheck:
     runs-on: ubuntu-24.04-arm
@@ -113,6 +113,9 @@ jobs:
   terraform:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
+    outputs:
+      build_identity: ${{ steps.solver.outputs.build_identity }}
+      planned_solver: ${{ steps.solver.outputs.planned_solver }}
     env:
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
@@ -146,10 +149,65 @@ jobs:
           python3 ops/github-aws/test_bootstrap_access.py
           python3 ops/github-aws/test_update_installed.py
           python3 ops/iam-sandbox/test_run.py
+      - name: Record the build and configured mock plan's solver bindings
+        id: solver
+        run: |
+          build_identity="$(jq -ce '{commit, clean, network, solver: .identities.solver}' terraform/.build/manifest.json)"
+          planned_solver="$(jq -ces '
+            map(select(.type == "test_plan" and .["@testrun"] == "configured_single_pipeline"))
+            | if length == 1 then .[0].test_plan.resource_changes else error("Expected one configured Runpod plan") end
+            | map(select(.mode == "managed" and .type == "aws_lambda_function"
+                         and (.name == "api" or .name == "coordinator")))
+            | map({key: .name, value: (.change.after.environment[0].variables
+                   | {release: .SOLVER_RELEASE_ID, grinderCommit: .QSB_GRINDER_COMMIT})})
+            | from_entries
+          ' /tmp/qsb-terraform-test.jsonl)"
+          printf 'build_identity=%s\nplanned_solver=%s\n' "$build_identity" "$planned_solver" >> "$GITHUB_OUTPUT"
       - name: Fail if the build or Terraform tests changed the tree
         run: |
           git status --porcelain
           test -z "$(git status --porcelain)"
+
+  terraform-selected-solver:
+    needs: terraform
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22.23.2
+      - run: npm ci --ignore-scripts
+      - name: Match the configured Runpod plan to the exact build and served release
+        env:
+          BUILD_IDENTITY: ${{ needs.terraform.outputs.build_identity }}
+          PLANNED_SOLVER: ${{ needs.terraform.outputs.planned_solver }}
+        run: |
+          node --import tsx --input-type=module <<'JS'
+          import assert from "node:assert/strict";
+          import { execFileSync } from "node:child_process";
+          import { buildIdentities } from "./server/build-identities.ts";
+          import { grinderRelease } from "./src/lib/releases/registry.generated.ts";
+
+          const build = JSON.parse(process.env.BUILD_IDENTITY);
+          const plan = JSON.parse(process.env.PLANNED_SOLVER);
+          assert.equal(build.commit, execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim());
+          assert.equal(build.clean, true);
+          assert.equal(build.network, "mainnet");
+          assert.deepEqual(build.solver, buildIdentities(grinderRelease.id).solver);
+          assert.deepEqual(plan, {
+            api: { release: grinderRelease.id, grinderCommit: null },
+            coordinator: { release: grinderRelease.id, grinderCommit: grinderRelease.grinderCommit },
+          });
+          JS
+      - name: Check the release digest and withdrawal admission without network calls
+        run: |
+          QSB_NETWORK=mainnet npx --no-install vitest run tests/provenance.test.ts tests/build-identities.test.ts
+          QSB_NETWORK=mainnet npx --no-install vitest run tests/api-errors.test.ts -t 'creates no withdrawal for a PQB vault when|on the served grinder release|reports the served solver'
+      - name: Fail if a step changed the tree
+        run: test -z "$(git status --porcelain)"
 
   # Builds the GPU worker image exactly as .github/workflows/grinder-image.yml does, without pushing it,
   # when the PR changes the worker, that workflow or the pqb pin.

@@ -193,6 +193,8 @@ For rollback, rebuild an approved prior clean pushed commit and review its plan 
 
 ## Validation without AWS changes
 
+PR CI's `terraform-selected-solver` check compares the selected release and upstream commit in the configured Runpod mock plan with the app's build manifest and generated registry. It also checks that a contract change at the same upstream pin changes the release ID, that the API admits the served release and that it refuses retired releases before reserving inputs.
+
 ```sh
 terraform -chdir=terraform fmt -check -recursive
 terraform -chdir=terraform init -backend=false
