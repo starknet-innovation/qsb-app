@@ -85,7 +85,9 @@ import {
   ownerLimits,
   type OwnerLimits,
 } from "./owner-limits";
-import { gpuSpendLimits, nextGpuReservation } from "./gpu-spend";
+import { nextGpuReservation } from "./gpu-spend";
+import { retiredProviderWork } from "./parallel-search";
+import { applyWithdrawal, canPause, resumeRefusal } from "../src/lib/withdrawal-machine";
 import {
   MinerInclusionError,
   judgeInclusionEvidence,
@@ -614,6 +616,10 @@ export function createApp(
     const held = await store.get(pk, sk);
     return held !== undefined && (held.owner !== owner || held.vaultId !== vault.id);
   }
+  const vaultNotServed = async (owner: string, vaultId: string) => {
+    const vault = (await store.get(`OWNER#${owner}`, `VAULT#${vaultId}`))?.vault as PublicVault | undefined;
+    return vault !== undefined && vault.config !== "PQB";
+  };
   const vaultScriptHeldElsewhere = async (owner: string, vaultId: string) =>
     scriptHeldElsewhere(owner, (await store.get(`OWNER#${owner}`, `VAULT#${vaultId}`))?.vault as PublicVault | undefined);
   /**
@@ -656,13 +662,15 @@ export function createApp(
     return c.json({
       vaults: rows.map((r) => r.vault),
       // Vaults whose unconfirmed deposit the server can resend: stored Slipstream bytes only, and
-      // not for a vault that takes no deposit, which the resend would refuse.
+      // not for a vault that takes no deposit (a Config A vault, or one whose script another vault
+      // holds), which the resend would refuse.
       resendable: rows
         .filter(
           (r) =>
             typeof r.fundingRawTxHex === "string" &&
             r.fundingRawTxHex !== "" &&
             (r.vault as PublicVault).status === "submitted" &&
+            (r.vault as PublicVault).config === "PQB" &&
             !noDeposit.includes((r.vault as PublicVault).id),
         )
         .map((r) => (r.vault as PublicVault).id),
@@ -684,6 +692,8 @@ export function createApp(
     // A vault only its owner's withdrawal can spend: refuse it before a deposit could strand funds.
     if (!allowlisted(c.get("owner"))) return apiError(c, 403, "owner_not_allowlisted", "This wallet is not on this deployment's allowlist.");
     const vault = publicVaultSchema.parse(await jsonBody(c));
+    // A deposit to a vault no solver here can search could never be withdrawn.
+    if (vault.config !== "PQB") return apiError(c, 409, "vault_not_served", "This deployment serves PQB vaults only: a Config A vault takes no deposit and its withdrawals are not searched.");
     if (
       vault.network !== NETWORK_ID ||
       vault.paymentAddress !== c.get("owner") ||
@@ -778,6 +788,7 @@ export function createApp(
         { checks: release.checks },
       );
     if (!allowlisted(c.get("owner"))) return apiError(c, 403, "owner_not_allowlisted", "This wallet is not on this deployment's allowlist.");
+    if (await vaultNotServed(c.get("owner"), c.req.param("id"))) return apiError(c, 409, "vault_not_served", "This deployment serves PQB vaults only: a Config A vault takes no deposit and its withdrawals are not searched.");
     if (await vaultScriptHeldElsewhere(c.get("owner"), c.req.param("id")))
       return apiError(c, 409, "vault_script_registered", "Another vault on this deployment holds this vault's script, so this vault takes no deposit.");
     const body = fundRequest.parse(await jsonBody(c));
@@ -843,6 +854,7 @@ export function createApp(
         "Deposit submission to the miner is disabled.",
       );
     if (!allowlisted(c.get("owner"))) return apiError(c, 403, "owner_not_allowlisted", "This wallet is not on this deployment's allowlist.");
+    if (await vaultNotServed(c.get("owner"), c.req.param("id"))) return apiError(c, 409, "vault_not_served", "This deployment serves PQB vaults only: a Config A vault takes no deposit and its withdrawals are not searched.");
     if (await vaultScriptHeldElsewhere(c.get("owner"), c.req.param("id")))
       return apiError(c, 409, "vault_script_registered", "Another vault on this deployment holds this vault's script, so this vault takes no deposit.");
     const body = fundSubmitRequest.parse(await jsonBody(c));
@@ -867,6 +879,8 @@ export function createApp(
         "Deposit submission is switched off.",
       );
     if (!allowlisted(c.get("owner"))) return apiError(c, 403, "owner_not_allowlisted", "This wallet is not on this deployment's allowlist.");
+    // These bytes are for submitting the deposit by hand: never for a vault that takes no deposit.
+    if (await vaultNotServed(c.get("owner"), c.req.param("id"))) return apiError(c, 409, "vault_not_served", "This deployment serves PQB vaults only: a Config A vault takes no deposit and its withdrawals are not searched.");
     if (await vaultScriptHeldElsewhere(c.get("owner"), c.req.param("id")))
       return apiError(c, 409, "vault_script_registered", "Another vault on this deployment holds this vault's script, so this vault takes no deposit.");
     const row = await exportFunding(store, c.get("owner"), c.req.param("id"));
@@ -903,6 +917,7 @@ export function createApp(
         "Deposit submission to the miner is disabled.",
       );
     if (!allowlisted(c.get("owner"))) return apiError(c, 403, "owner_not_allowlisted", "This wallet is not on this deployment's allowlist.");
+    if (await vaultNotServed(c.get("owner"), c.req.param("id"))) return apiError(c, 409, "vault_not_served", "This deployment serves PQB vaults only: a Config A vault takes no deposit and its withdrawals are not searched.");
     if (await vaultScriptHeldElsewhere(c.get("owner"), c.req.param("id")))
       return apiError(c, 409, "vault_script_registered", "Another vault on this deployment holds this vault's script, so this vault takes no deposit.");
     fundResubmitRequest.parse(await c.req.json().catch(() => ({})));
@@ -1027,10 +1042,12 @@ export function createApp(
     if (!vault.funding)
       return apiError(c, 409, "vault_not_funded", "Vault is not funded");
     // A Slipstream deposit isn't visible to the public chain API until it is mined. The
-    // stored signed bytes stand in until then; they never count as confirmation. A vault whose
-    // script another vault holds takes no deposit, so its bytes aren't offered: only the chain answers.
+    // stored signed bytes stand in until then; they never count as confirmation. A vault that
+    // takes no deposit (a Config A vault, or one whose script another vault holds) isn't offered
+    // its bytes: only the chain answers.
     const stored =
-      typeof row.fundingRawTxHex === "string" && row.fundingRawTxHex && !(await scriptHeldElsewhere(c.get("owner"), vault))
+      typeof row.fundingRawTxHex === "string" && row.fundingRawTxHex && vault.config === "PQB"
+      && !(await scriptHeldElsewhere(c.get("owner"), vault))
         ? row.fundingRawTxHex
         : undefined;
     // Only a definitive 404 falls back; provider failures (429, 5xx, network) propagate.
@@ -1192,13 +1209,12 @@ export function createApp(
         "withdrawal_invalid",
         "Output and fee must be positive.",
       );
-    // Only a PQB vault's co-signature fixes the outputs and fee; Config A relies on the helper's.
-    if (!manifest.helper && v.config !== "PQB")
+    if (v.config !== "PQB")
       return apiError(
         c,
-        400,
-        "withdrawal_invalid",
-        "A Config A withdrawal needs a helper input.",
+        503,
+        "solver_not_served",
+        "This deployment serves PQB vaults only: no solver here searches a Config A withdrawal. No withdrawal was reserved.",
       );
     if (helperIsFunding(manifest))
       return apiError(
@@ -1246,6 +1262,7 @@ export function createApp(
       createdAt: now,
       updatedAt: now,
       status: "queued",
+      phase: { status: "queued" },
       stage: "pinning",
       attempt: 0,
       computeSeconds: 0,
@@ -1260,7 +1277,7 @@ export function createApp(
     if (maxActiveJobs !== null && !slot) return apiError(c, 429, "owner_active_withdrawal_limit", activeWithdrawalLimitMessage(maxActiveJobs));
     // Its first paid submission would pause at once, with its inputs already reserved to it.
     const budget = await OwnerGpuBudget.open(store, owner, maxGpuSeconds);
-    if (budget?.exceeds(job, nextGpuReservation(job, gpuSpendLimits.executionTimeoutMs)))
+    if (budget?.exceeds(job, nextGpuReservation(job)))
       return apiError(
         c,
         429,
@@ -1321,7 +1338,7 @@ export function createApp(
         "job_unsupported",
         "Supervised jobs are not controlled by this route.",
       );
-    if (!["searching", "queued"].includes(job.status))
+    if (!canPause(job))
       return apiError(
         c,
         409,
@@ -1331,10 +1348,7 @@ export function createApp(
     const unknownPost = job.parallelSlots
       ? job.parallelSlots.some((s) => !s.runpodId)
       : !job.runpodId;
-    if (job.status === "searching" && unknownPost)
-      job.error =
-        "Submission outcome unknown. Reconcile compute provider before resuming.";
-    job.status = "paused";
+    applyWithdrawal(job, { type: "owner_pause", unknownNow: job.status === "searching" && unknownPost });
     job.updatedAt = new Date().toISOString();
     await store.put({ ...r, version: r.version + 1, job }, r.version);
     return c.json({ job });
@@ -1369,24 +1383,15 @@ export function createApp(
         "job_state_invalid",
         "Only a paused job can be resumed.",
       );
-    if (
-      job.error?.includes("Submission outcome unknown") &&
-      !(
-        job.oneSubmissionAllowed === true &&
-        job.submissionReconciliation?.kind === "not-submitted" &&
-        job.submissionReconciliation.revision === job.revision
-      )
-    )
+    const refusal = resumeRefusal(job, { retiredWork: retiredProviderWork(job) });
+    if (refusal === "reconcile_required")
       return apiError(
         c,
         409,
         "reconcile_required",
         "Reconcile the unknown compute provider submission before retrying.",
       );
-    if (
-      job.error?.includes("range exhausted") ||
-      job.error?.includes("failed independent")
-    )
+    if (refusal === "operator_review_required")
       return apiError(
         c,
         409,
@@ -1399,12 +1404,9 @@ export function createApp(
         ? undefined
         : await claimWithdrawalSlot(store, c.get("owner"), job.id, maxActiveJobs, row.version + 1);
     if (maxActiveJobs !== null && !slot) return apiError(c, 429, "owner_active_withdrawal_limit", activeWithdrawalLimitMessage(maxActiveJobs));
-    job.status = "queued";
-    job.retryRequested = true;
+    applyWithdrawal(job, { type: "resume" });
     job.revision++;
     job.updatedAt = new Date().toISOString();
-    delete job.error;
-    delete job.oneSubmissionAllowed;
     const resumed = { ...row, job, version: row.version + 1 };
     if (slot) await store.atomicPut([{ row: resumed, expected: row.version }, slot]);
     else await store.put(resumed, row.version);
@@ -1474,10 +1476,8 @@ export function createApp(
         },
         intent.version,
       );
-      if (job.status === "confirmed") {
-        job.status = "submitted";
+      if (applyWithdrawal(job, { type: "demote_confirmed" }))
         await store.put({ ...row, job, version: row.version + 1 }, row.version);
-      }
       return c.json({
         job,
         status: observation.chain,
@@ -1496,7 +1496,7 @@ export function createApp(
     if (!vaultRow)
       return apiError(c, 404, "vault_not_found", "Vault not found");
     const vault = vaultRow.vault as PublicVault;
-    job.status = status.confirmed ? "confirmed" : "submitted";
+    applyWithdrawal(job, { type: status.confirmed ? "confirmed" : "submitted" });
     vault.status = status.confirmed ? "spent" : "confirmed";
     job.updatedAt = new Date().toISOString();
     await store.atomicPut([

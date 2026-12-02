@@ -13,11 +13,13 @@ import { Conflict, MemoryStore, type AtomicWrite } from "../server/store";
 import {
   ACTIVE_JOBS_SK,
   GPU_SECONDS_SK,
+  MIN_OWNER_GPU_SECONDS,
   OwnerLimitsInvalid,
   claimWithdrawalSlot,
   ownerLimits,
   type OwnerLimits,
 } from "../server/owner-limits";
+import { gpuSpendLimits } from "../server/gpu-spend";
 import { fixtureVault, servedFixture } from "./solver-fixture";
 import type { Job } from "../src/lib/model";
 
@@ -103,13 +105,19 @@ describe("configuration", () => {
       ownerLimits({
         QSB_OWNER_ALLOWLIST: ` ${owner} ,${outsider}`,
         QSB_OWNER_MAX_ACTIVE_JOBS: "2",
-        QSB_OWNER_MAX_GPU_SECONDS: " 3600 ",
+        QSB_OWNER_MAX_GPU_SECONDS: " 36000 ",
       }),
-    ).toEqual({ allowlist: new Set([owner, outsider]), maxActiveJobs: 2, maxGpuSeconds: 3600 });
+    ).toEqual({ allowlist: new Set([owner, outsider]), maxActiveJobs: 2, maxGpuSeconds: 36000 });
   });
   it("refuses an owner GPU budget smaller than one submission's reservation", () => {
-    expect(() => ownerLimits({ QSB_OWNER_MAX_GPU_SECONDS: "899" })).toThrow(/at least 900/);
-    expect(ownerLimits({ QSB_OWNER_MAX_GPU_SECONDS: "900" }).maxGpuSeconds).toBe(900);
+    // One submission reserves a worker start-up, its execution timeout and the idle wait after it.
+    expect(MIN_OWNER_GPU_SECONDS).toBe(545);
+    expect(MIN_OWNER_GPU_SECONDS).toBe(
+      gpuSpendLimits.maxInitSeconds + Math.ceil(gpuSpendLimits.executionTimeoutMs / 1000) + gpuSpendLimits.maxIdleSeconds,
+    );
+    expect(() => ownerLimits({ QSB_OWNER_MAX_GPU_SECONDS: "544" })).toThrow(OwnerLimitsInvalid);
+    expect(() => ownerLimits({ QSB_OWNER_MAX_GPU_SECONDS: "544" })).toThrow(/at least 545/);
+    expect(ownerLimits({ QSB_OWNER_MAX_GPU_SECONDS: "545" }).maxGpuSeconds).toBe(545);
     expect(ownerLimits({ QSB_OWNER_MAX_ACTIVE_JOBS: "1" }).maxActiveJobs).toBe(1);
   });
   it.each(["0", "-1", "1.5", "1e3", "abc", "9007199254740993"])("refuses a malformed limit %s", (value) => {
@@ -466,11 +474,13 @@ describe("active withdrawals per owner", () => {
 });
 
 describe("owner GPU budget at creation", () => {
+  // A budget of two submissions' reservations.
+  const twoReservations = 2 * MIN_OWNER_GPU_SECONDS;
   it.each([
-    [900, 201],
-    [901, 429],
-  ])("with %s seconds already reserved of 1800", async (reservedSeconds, status) => {
-    const f = await fixture({ ...off(), maxGpuSeconds: 1800 });
+    [MIN_OWNER_GPU_SECONDS, 201],
+    [MIN_OWNER_GPU_SECONDS + 1, 429],
+  ])("with %s seconds already reserved of two reservations' budget", async (reservedSeconds, status) => {
+    const f = await fixture({ ...off(), maxGpuSeconds: twoReservations });
     await f.store.put({ pk, sk: GPU_SECONDS_SK, version: 0, reservedSeconds });
     const before = f.written();
     const response = await f.post("/api/jobs", await f.withdrawal());
@@ -485,7 +495,7 @@ describe("owner GPU budget at creation", () => {
   });
 
   it("creates the owner's budget row at zero with the first withdrawal", async () => {
-    const f = await fixture({ ...off(), maxGpuSeconds: 1800 });
+    const f = await fixture({ ...off(), maxGpuSeconds: twoReservations });
     expect((await f.post("/api/jobs", await f.withdrawal())).status).toBe(201);
     expect(await f.store.get(pk, GPU_SECONDS_SK)).toMatchObject({ version: 0, reservedSeconds: 0 });
   });
@@ -494,15 +504,15 @@ describe("owner GPU budget at creation", () => {
     "fails the creation when another withdrawal charges the budget after the check (row existed: %s)",
     async (existed) => {
       const store = new MemoryStore();
-      const f = await fixture({ ...off(), maxGpuSeconds: 1800 }, store);
+      const f = await fixture({ ...off(), maxGpuSeconds: twoReservations }, store);
       if (existed) await store.put({ pk, sk: GPU_SECONDS_SK, version: 0, reservedSeconds: 0 });
       const manifest = await f.withdrawal();
       const commit = store.atomicPut.bind(store);
       vi.spyOn(store, "atomicPut").mockImplementationOnce(async (writes: AtomicWrite[]) => {
-        // The coordinator charges the last 900 seconds for another withdrawal.
+        // The coordinator charges the rest of the budget for another withdrawal.
         const row = await store.get(pk, GPU_SECONDS_SK);
         await store.put(
-          { pk, sk: GPU_SECONDS_SK, version: (row?.version ?? -1) + 1, reservedSeconds: 1800 },
+          { pk, sk: GPU_SECONDS_SK, version: (row?.version ?? -1) + 1, reservedSeconds: twoReservations },
           row?.version,
         );
         return commit(writes);
@@ -517,12 +527,12 @@ describe("owner GPU budget at creation", () => {
   );
 
   it("reports the effective limits", async () => {
-    const f = await fixture({ ...off(), maxActiveJobs: 2, maxGpuSeconds: 3600 });
+    const f = await fixture({ ...off(), maxActiveJobs: 2, maxGpuSeconds: 36000 });
     expect((await (await f.get("/api/config")).json()).ownerLimits).toEqual({
       allowlist: false,
       allowlisted: null,
       maxActiveJobs: 2,
-      maxGpuSeconds: 3600,
+      maxGpuSeconds: 36000,
     });
   });
 });

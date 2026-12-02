@@ -3,8 +3,8 @@ import { test, expect, type Page } from "@playwright/test";
 async function mount(page: Page, switches: { operationsEnabled: boolean; exactSubmitEnabled: boolean }) {
   await page.addInitScript((switches) => {
     const address = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
-    const vault = (id: string, name: string, status: string, value?: string) => ({
-      id, name, status, createdAt: "2026-09-30T09:00:00.000Z", network: "mainnet", config: "A",
+    const vault = (id: string, name: string, status: string, value?: string, config = "PQB") => ({
+      id, name, status, createdAt: "2026-09-30T09:00:00.000Z", network: "mainnet", config,
       scriptHex: "51".repeat(100), scriptHash: "aa".repeat(32), publicStateJson: "{}", paymentAddress: address,
       ...(value ? { funding: { txid: "1a".repeat(32), vout: 0, value } } : {}),
     });
@@ -12,6 +12,8 @@ async function mount(page: Page, switches: { operationsEnabled: boolean; exactSu
       vault("aaaaaaaa-1111-4111-8111-111111111111", "Savings", "confirmed", "100000"),
       vault("bbbbbbbb-2222-4222-8222-222222222222", "Travel fund", "submitted", "50000"),
       vault("cccccccc-3333-4333-8333-333333333333", "Emergency", "unfunded"),
+      // This server serves PQB vaults only: a Config A vault takes no deposit.
+      vault("dddddddd-4444-4444-8444-444444444444", "Legacy", "unfunded", undefined, "A"),
     ];
     const jobs = [{
       id: "e1e1e1e1-5555-4555-8555-555555555555", vaultId: vaults[0].id, owner: address, status: "awaiting_authorization",
@@ -70,6 +72,10 @@ test("status follows the server switches and vault rows only offer what can happ
   await expect(pending.getByRole("button", { name: "Waiting for confirmation" })).toBeDisabled();
   await expect(pending.getByRole("button", { name: /Withdraw/ })).toHaveCount(0);
   await expect(page.locator(".vault-row", { hasText: "Emergency" }).getByRole("button", { name: /Deposit/ })).toBeEnabled();
+  const legacy = page.locator(".vault-row", { hasText: "Legacy" });
+  await expect(legacy.getByRole("button", { name: "Takes no deposit" })).toBeDisabled();
+  await expect(legacy.getByRole("button", { name: /Deposit/ })).toHaveCount(0);
+  await expect(legacy).toContainText("This server serves PQB vaults only, so a Config A vault takes no deposit");
   // A funded vault is checked too: that's where the server flags a payment outside its deposit.
   await expect(page.locator(".vault-row", { hasText: "Savings" })).toContainText("reached this vault outside its one deposit");
   // A funded vault can also be checked by hand.

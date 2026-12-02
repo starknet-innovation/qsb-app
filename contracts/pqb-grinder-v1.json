@@ -1,0 +1,263 @@
+{
+ "searchVersion": "pqb-grinder-v1",
+ "shapes": {
+  "pinning": {
+   "seconds": 300,
+   "trialsPerNonce": 72
+  },
+  "round0": {
+   "slots": 109,
+   "picks": 8,
+   "prefixChunk": 402653184,
+   "trialsPerNonce": 192
+  },
+  "round1": {
+   "slots": 101,
+   "picks": 9,
+   "prefixChunk": 1073741824,
+   "trialsPerNonce": 64
+  }
+ },
+ "inputDigest": {
+  "algorithm": "sha256",
+  "join": "\n",
+  "fields": [
+   "requestToken",
+   "manifestHash",
+   "stage",
+   "attempt",
+   "problemSha256",
+   "workRange.start",
+   "workRange.count",
+   "grindSeconds"
+  ]
+ },
+ "cases": [
+  {
+   "stage": "pinning",
+   "attempt": 0,
+   "range": {
+    "version": "pqb-grinder-v1",
+    "start": "0",
+    "count": 1
+   }
+  },
+  {
+   "stage": "pinning",
+   "attempt": 1,
+   "range": {
+    "version": "pqb-grinder-v1",
+    "start": "1",
+    "count": 1
+   }
+  },
+  {
+   "stage": "pinning",
+   "attempt": 7,
+   "range": {
+    "version": "pqb-grinder-v1",
+    "start": "7",
+    "count": 1
+   }
+  },
+  {
+   "stage": "pinning",
+   "attempt": 123456,
+   "range": {
+    "version": "pqb-grinder-v1",
+    "start": "123456",
+    "count": 1
+   }
+  },
+  {
+   "stage": "round0",
+   "attempt": 0,
+   "range": {
+    "version": "pqb-grinder-v1",
+    "start": "0",
+    "count": 7141805239,
+    "prefixStart": "0",
+    "prefixCount": 402653184
+   }
+  },
+  {
+   "stage": "round0",
+   "attempt": 1,
+   "range": {
+    "version": "pqb-grinder-v1",
+    "start": "7141805239",
+    "count": 6740735874,
+    "prefixStart": "402653184",
+    "prefixCount": 402653184
+   }
+  },
+  {
+   "stage": "round0",
+   "attempt": 2,
+   "range": {
+    "version": "pqb-grinder-v1",
+    "start": "13882541113",
+    "count": 6297643738,
+    "prefixStart": "805306368",
+    "prefixCount": 402653184
+   }
+  },
+  {
+   "stage": "round0",
+   "attempt": 35,
+   "range": {
+    "version": "pqb-grinder-v1",
+    "start": "209481097899",
+    "count": 6180930075,
+    "prefixStart": "14092861440",
+    "prefixCount": 402653184
+   }
+  },
+  {
+   "stage": "round0",
+   "attempt": 68,
+   "range": {
+    "version": "pqb-grinder-v1",
+    "start": "375960786378",
+    "count": 3310275086,
+    "prefixStart": "27380416512",
+    "prefixCount": 402653184
+   }
+  },
+  {
+   "stage": "round0",
+   "attempt": 69,
+   "range": {
+    "version": "pqb-grinder-v1",
+    "start": "379271061464",
+    "count": 637786075,
+    "prefixStart": "27783069696",
+    "prefixCount": 100148472
+   }
+  },
+  {
+   "stage": "round1",
+   "attempt": 0,
+   "range": {
+    "version": "pqb-grinder-v1",
+    "start": "0",
+    "count": 15282749791,
+    "prefixStart": "0",
+    "prefixCount": 1073741824
+   }
+  },
+  {
+   "stage": "round1",
+   "attempt": 1,
+   "range": {
+    "version": "pqb-grinder-v1",
+    "start": "15282749791",
+    "count": 15171547203,
+    "prefixStart": "1073741824",
+    "prefixCount": 1073741824
+   }
+  },
+  {
+   "stage": "round1",
+   "attempt": 2,
+   "range": {
+    "version": "pqb-grinder-v1",
+    "start": "30454296994",
+    "count": 15060834241,
+    "prefixStart": "2147483648",
+    "prefixCount": 1073741824
+   }
+  },
+  {
+   "stage": "round1",
+   "attempt": 87,
+   "range": {
+    "version": "pqb-grinder-v1",
+    "start": "1132240484617",
+    "count": 13731905965,
+    "prefixStart": "93415538688",
+    "prefixCount": 1073741824
+   }
+  },
+  {
+   "stage": "round1",
+   "attempt": 172,
+   "range": {
+    "version": "pqb-grinder-v1",
+    "start": "2079461748622",
+    "count": 7100683898,
+    "prefixStart": "184683593728",
+    "prefixCount": 1073741824
+   }
+  },
+  {
+   "stage": "round1",
+   "attempt": 173,
+   "range": {
+    "version": "pqb-grinder-v1",
+    "start": "2086562432520",
+    "count": 1757270180,
+    "prefixStart": "185757335552",
+    "prefixCount": 330558748
+   }
+  }
+ ],
+ "invalid": [
+  {
+   "stage": "pinning",
+   "attempt": -1
+  },
+  {
+   "stage": "pinning",
+   "attempt": 1.5
+  },
+  {
+   "stage": "pinning",
+   "attempt": true
+  },
+  {
+   "stage": "round0",
+   "attempt": 70
+  },
+  {
+   "stage": "round1",
+   "attempt": 174
+  },
+  {
+   "stage": "round2",
+   "attempt": 0
+  },
+  {
+   "stage": "round0",
+   "attempt": "0"
+  },
+  {
+   "stage": "round1",
+   "attempt": 1.5
+  }
+ ],
+ "inputDigestCases": [
+  {
+   "requestToken": "00000000-0000-4000-8000-000000000000",
+   "manifestHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "stage": "pinning",
+   "attempt": 0,
+   "problemSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+   "workRangeStart": "0",
+   "workRangeCount": 1,
+   "grindSeconds": 300,
+   "inputSha256": "e4e04203f0bab3e87cf9be801c57624c661d5fc4c5a3c6a721f9f3815ff8a915"
+  },
+  {
+   "requestToken": "11111111-1111-4111-8111-111111111111",
+   "manifestHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+   "stage": "round0",
+   "attempt": 3,
+   "problemSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+   "workRangeStart": "0",
+   "workRangeCount": 7141805239,
+   "grindSeconds": 360,
+   "inputSha256": "8481a8634ce2d06d104ff9c364a76b9be99fd16cd829073977f7f10d3ea247a6"
+  }
+ ]
+}

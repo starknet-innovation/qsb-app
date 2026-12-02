@@ -15,15 +15,10 @@ output "gpu_limits" {
     workersMax         = local.gpu_spend.workersMax
     workersMin         = local.gpu_spend.workersMin
     executionTimeoutMs = local.gpu_spend.executionTimeoutMs
-  }
-}
-output "gpu_capacity" {
-  value = {
-    instanceTypes      = local.gpu_instance_types
-    allocationStrategy = local.gpu_allocation_strategy
-    maxVcpus           = local.gpu_max_vcpus
-    vcpuCeiling        = local.gpu_vcpu_ceiling
-    parallelSlots      = local.gpu_parallel_slots
+    maxIdleSeconds     = local.gpu_spend.maxIdleSeconds
+    maxInitSeconds     = local.gpu_spend.maxInitSeconds
+    maxJobUsd          = local.gpu_spend.maxJobUsd
+    minUsdPerGpuHour   = local.gpu_spend.minUsdPerGpuHour
   }
 }
 output "operator_reconcile_role_arn" { value = aws_iam_role.operator_reconcile.arn }

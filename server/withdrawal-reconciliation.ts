@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import type { Job } from "../src/lib/model";
+import { applyWithdrawal } from "../src/lib/withdrawal-machine";
 import type { Esplora } from "./chain";
 import type { Slipstream } from "./providers";
 import type { Store } from "./store";
@@ -18,6 +19,12 @@ const text = z
   .max(500)
   .regex(/^[\x20-\x7e]+$/);
 export class WithdrawalReconciliationError extends Error {}
+
+function observedJob(job: Job, confirmed: boolean, now: string): Job {
+  const next = { ...job, updatedAt: now };
+  applyWithdrawal(next, { type: confirmed ? "confirmed" : "submitted" });
+  return next;
+}
 /** Observe the original intent only. No POST, new signature, reservation release or paid work. */
 export async function reconcileWithdrawal(input: {
   store: Store;
@@ -101,12 +108,7 @@ export async function reconcileWithdrawal(input: {
           row: {
             ...jobRow,
             version: jobRow.version + 1,
-            job: {
-              ...job,
-              status:
-                observation.status === "confirmed" ? "confirmed" : "submitted",
-              updatedAt: now,
-            },
+            job: observedJob(job, observation.status === "confirmed", now),
           },
           expected: jobRow.version,
         }

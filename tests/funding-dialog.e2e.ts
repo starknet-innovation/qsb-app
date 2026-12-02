@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-for (const scenario of ["success", "uncertain-submission", "miner-rejected", "server-submitted", "server-confirmed", "server-funding", "server-missing", "server-read-failure", "local-guard", "local-guard-during-fetch", "unknown-guard", "malformed-guard", "below-floor", "below-current-rate", "submit-disabled", "unrecorded-failure", "miner-unavailable", "disabled-after-sign", "different-bytes", "no-deposit", "held-at-submit", "held-at-record"]) {
+for (const scenario of ["success", "uncertain-submission", "miner-rejected", "server-submitted", "server-confirmed", "server-funding", "server-missing", "server-read-failure", "local-guard", "local-guard-during-fetch", "unknown-guard", "malformed-guard", "below-floor", "below-current-rate", "submit-disabled", "unrecorded-failure", "miner-unavailable", "disabled-after-sign", "different-bytes", "no-deposit", "held-at-submit", "held-at-record", "config-a", "server-config-a"]) {
   const uncertain = scenario === "uncertain-submission";
   test(`deposit dialog preserves one-deposit guard (${scenario})`, async ({
     page,
@@ -65,10 +65,11 @@ for (const scenario of ["success", "uncertain-submission", "miner-rejected", "se
     await page.goto("/");
     // A fractional minimum is suggested as is, not rounded up to a whole sat/vB.
     if (scenario === "success") await page.evaluate(() => { (window as any).minerRates = { submit_fee_rate: 1.5 }; });
-    const data = await page.evaluate(async () => {
+    // This server serves PQB vaults only: a Config A vault takes no deposit.
+    const data = await page.evaluate(async (config) => {
       const p = "/tests/funding-dialog-harness.tsx";
-      return (await import(p)).mount();
-    });
+      return (await import(p)).mount(config);
+    }, scenario === "config-a" ? "A" : "PQB");
     const dialog = page.getByRole("dialog");
     await dialog
       .getByLabel("Recovery backup", { exact: true })
@@ -84,15 +85,26 @@ for (const scenario of ["success", "uncertain-submission", "miner-rejected", "se
     await dialog.locator("fieldset").getByRole("checkbox").check();
     await dialog.getByLabel("Deposit amount (BTC)").fill("0.0005");
     await dialog.getByLabel("Miner fee rate (sat/vB)").fill("2");
-    await expect(dialog).toContainText(/Estimated size \d+ vB · miner fee \d+ sats/);
+    await expect(dialog).toContainText(/Estimated size [\d,]+ vB · miner fee [\d,]+ sats/);
     await dialog.getByRole("button", { name: "Review deposit", exact: true }).click();
     await expect(dialog).toContainText("Leaves your wallet");
     await dialog.getByLabel("I have read these statements and accept them").check();
+    if (scenario === "config-a") {
+      // Nothing to sign: the primary action stays off and says why.
+      await expect(dialog.getByRole("button", { name: "Review deposit in Xverse" })).toBeDisabled();
+      await expect(dialog).toContainText("This server serves PQB vaults only, so a Config A vault takes no deposit");
+      expect(await page.evaluate(() => (window as any).walletCalls)).toBe(0);
+      expect(await page.evaluate(() => (window as any).recordCalls)).toBe(0);
+      expect(await page.evaluate(() => (window as any).submitCalls ?? 0)).toBe(0);
+      return;
+    }
     // Change another device/tab's state only after this dialog has opened.
     await page.evaluate((scenario) => {
       const w = window as any, vault = w.fundingFixture.vault;
       if (scenario === "server-read-failure") w.serverReadFailure = true;
-      if (scenario.startsWith("server-")) w.serverVaults = scenario === "server-missing" ? [] : [{
+      // The server's record of this vault says it's Config A.
+      if (scenario === "server-config-a") w.serverVaults = [{ ...vault, config: "A" }];
+      else if (scenario.startsWith("server-")) w.serverVaults = scenario === "server-missing" ? [] : [{
         ...vault,
         status: scenario === "server-funding" ? "unfunded" : scenario.slice(7),
         funding: { txid: "ab".repeat(32), vout: 0, value: "50000" },
@@ -133,6 +145,15 @@ for (const scenario of ["success", "uncertain-submission", "miner-rejected", "se
     }
     const guard = () =>
       page.evaluate(() => localStorage.getItem("qsb-funding:11111111-1111-4111-8111-111111111111"));
+    if (scenario === "server-config-a") {
+      await expect(dialog).toContainText("so a Config A vault takes no deposit");
+      await expect(dialog).toContainText("Nothing was signed.");
+      expect(await guard()).toBeNull();
+      expect(await page.evaluate(() => (window as any).walletCalls)).toBe(0);
+      expect(await page.evaluate(() => (window as any).recordCalls)).toBe(0);
+      expect(await page.evaluate(() => (window as any).submitCalls ?? 0)).toBe(0);
+      return;
+    }
     if (scenario === "held-at-record") {
       // A deposit Xverse broadcast, which the server won't record: the guard keeps its txid.
       await expect(dialog).toContainText("do not deposit again.");

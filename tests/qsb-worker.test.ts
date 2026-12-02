@@ -14,7 +14,7 @@ it("routes PQB creation, recovery and assembly through the browser worker and lo
   }
   vi.stubGlobal("Worker", FakeWorker);
   const qsb = await import("../src/lib/qsb");
-  const created = qsb.generateQsb("PQB");
+  const created = qsb.generateQsb();
   expect(instances).toHaveLength(1);
   const worker = instances[0];
   expect(worker.requests.at(-1)?.method).toBe("pqb_generate");
@@ -30,7 +30,7 @@ it("routes PQB creation, recovery and assembly through the browser worker and lo
   expect(worker.requests.at(-1)?.method).toBe("pqb_assemble");
   worker.reply("synthetic-transaction");
   await expect(assembled).resolves.toBe("synthetic-transaction");
-  const pending = qsb.generateQsb("PQB");
+  const pending = qsb.generateQsb();
   qsb.lockQsb();
   await expect(pending).rejects.toThrow("Vault locked");
   expect(worker.terminate).toHaveBeenCalledOnce();

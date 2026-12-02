@@ -1,0 +1,77 @@
+name: Publish the GPU worker image
+# Publishes the image from main after an operator confirms legal clearance.
+# Use the digest reference and PQB commit in the job summary for grinder_image and grinder_commit.
+on:
+  workflow_dispatch:
+    inputs:
+      legal_clearance_confirmed:
+        description: Legal has cleared redistribution of this image
+        type: boolean
+        required: true
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  IMAGE: ghcr.io/starknet-innovation/qsb-app-grinder
+jobs:
+  image:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.legal_clearance_confirmed
+    # The grinder binary is linux/amd64, and the build runs upstream Python on it.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      # The runner's own Docker Engine builds the image (the default docker builder), so no BuildKit
+      # image is pulled. Its containerd image store lets that builder push by digest.
+      - name: Use Docker's containerd image store
+        run: |
+          current="$(sudo cat /etc/docker/daemon.json 2>/dev/null || true)"
+          [[ -n "$current" ]] || current='{}'
+          printf '%s' "$current" | jq '.features["containerd-snapshotter"] = true' | sudo tee /etc/docker/daemon.json >/dev/null
+          sudo systemctl restart docker
+          docker info --format '{{json .DriverStatus}}' | jq -e 'any(.[]; .[0] == "driver-type" and .[1] == "io.containerd.snapshotter.v1")'
+          docker buildx use default
+      - name: Log in to GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      # worker/gpu/build-image.sh reads the pqb commit from provenance.json, resolves both base images to
+      # digests, builds from them by digest and records the commit and bases in the image's labels.
+      - name: Build and push by digest
+        id: push
+        run: |
+          worker/gpu/build-image.sh "type=image,name=$IMAGE,push-by-digest=true,name-canonical=true,push=true" "$RUNNER_TEMP/image.json"
+          digest="$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/image.json")"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+      - name: Report the image reference
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+          PQB_COMMIT: ${{ steps.push.outputs.commit }}
+          BUILD_BASE: ${{ steps.push.outputs.build-base }}
+          RUNTIME_BASE: ${{ steps.push.outputs.runtime-base }}
+        run: |
+          {
+            echo "QSB_GRINDER_IMAGE (Terraform \`grinder_image\`): \`$IMAGE@$DIGEST\`"
+            echo
+            echo "pqb commit (Terraform \`grinder_commit\`): \`$PQB_COMMIT\`"
+            echo
+            echo "build base: \`$BUILD_BASE\`"
+            echo
+            echo "runtime base: \`$RUNTIME_BASE\`"
+          } >> "$GITHUB_STEP_SUMMARY"

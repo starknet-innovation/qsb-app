@@ -49,14 +49,12 @@ jobs:
       - name: Fail if vendoring changed tracked files
         run: git diff --exit-code
       - name: Build the deployment artifacts
-        env:
-          SOLVER_RELEASE_ID: ${{ vars.QSB_SOLVER_RELEASE_ID }}
-        run: node terraform/scripts/build.mjs --network=mainnet ${SOLVER_RELEASE_ID:+--solver-release="$SOLVER_RELEASE_ID"}
+        run: node terraform/scripts/build.mjs --network=mainnet
       - id: pack
         run: |
           tar -C terraform -cf "$RUNNER_TEMP/build.tar" .build
           echo "digest=$(sha256sum "$RUNNER_TEMP/build.tar" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      # The build is public source, network and solver ID only, so a public artifact is fine.
+      # The build is public source and the network name only, so a public artifact is fine.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: app-build

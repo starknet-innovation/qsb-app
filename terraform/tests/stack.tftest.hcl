@@ -17,9 +17,6 @@ override_resource {
   values          = { arn = "arn:aws:cloudfront::123456789012:distribution/E1EXAMPLE12345" }
 }
 variables {
-  # Use the actual clean build selection. The same suite supports a null or an
-  # enrolled solver without changing artifacts or performing another native build.
-  solver_release_id       = try(jsondecode(file(".build/manifest.json")).identities.solver.id, "")
   operator_principal_arns = ["arn:aws:iam::123456789012:user/reconcile-test"]
   aws_account_id          = "123456789012"
   region                  = "eu-west-2"
@@ -50,7 +47,7 @@ run "coordinator_least_privilege" {
   command = plan
   variables { network = "mainnet" }
   assert {
-    condition     = jsondecode(aws_iam_role_policy.coordinator_records.policy).Statement[0].Action == ["dynamodb:GetItem"] && jsondecode(aws_iam_role_policy.coordinator_records.policy).Statement[1].Action == ["dynamodb:PutItem"] && jsondecode(aws_iam_role_policy.coordinator_records.policy).Statement[1].Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"] == ["OWNER#*", "WEBHOOK#*"] && jsondecode(aws_iam_role_policy.coordinator_records.policy).Statement[1].Condition.Null["dynamodb:LeadingKeys"] == "false" && length(jsondecode(aws_iam_role_policy.coordinator_records.policy).Statement) == 2 && !contains(keys(aws_iam_role_policy.records), "coordinator")
+    condition     = jsondecode(aws_iam_role_policy.coordinator_records.policy).Statement[0].Action == ["dynamodb:GetItem"] && jsondecode(aws_iam_role_policy.coordinator_records.policy).Statement[1].Action == ["dynamodb:PutItem"] && jsondecode(aws_iam_role_policy.coordinator_records.policy).Statement[1].Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"] == ["OWNER#*", "WEBHOOK#*", "SYSTEM#RUNPOD#*"] && jsondecode(aws_iam_role_policy.coordinator_records.policy).Statement[1].Condition.Null["dynamodb:LeadingKeys"] == "false" && length(jsondecode(aws_iam_role_policy.coordinator_records.policy).Statement) == 2 && !contains(keys(aws_iam_role_policy.records), "coordinator")
     error_message = "Coordinator may only GetItem, and PutItem on present OWNER and WEBHOOK keys (the owner's webhook row)."
   }
 }
@@ -87,8 +84,8 @@ run "baseline" {
     error_message = "Durable records require deletion protection and PITR."
   }
   assert {
-    condition     = !contains(keys(aws_lambda_function.api.environment[0].variables), "RUNPOD_SECRET_ARN") && !contains(keys(aws_lambda_function.api.environment[0].variables), "QSB_REHEARSAL_ENABLED")
-    error_message = "The API must not receive the provider secret or enable rehearsal."
+    condition     = length([for key in concat(keys(aws_lambda_function.api.environment[0].variables), keys(aws_lambda_function.coordinator.environment[0].variables)) : key if startswith(key, "RUNPOD_") || startswith(key, "QSB_GRINDER_")]) == 0 && length(aws_iam_role_policy.runpod_credential) == 0 && !contains(keys(aws_lambda_function.api.environment[0].variables), "QSB_REHEARSAL_ENABLED") && aws_lambda_function.api.environment[0].variables.SOLVER_RELEASE_ID == "" && aws_lambda_function.coordinator.environment[0].variables.SOLVER_RELEASE_ID == ""
+    error_message = "Without a configured provider no Lambda receives a provider binding, no role reads the Runpod key, rehearsal stays off and no solver release is served."
   }
   assert {
     condition     = !contains(keys(aws_lambda_function.api.environment[0].variables), "SUPERVISED_EXECUTION_ENABLED") && !contains(keys(aws_lambda_function.api.environment[0].variables), "SUPERVISED_DISPATCH_QUEUE_URL")
@@ -121,8 +118,8 @@ run "baseline" {
     error_message = "NeedsOperatorAttention must stay a Fail state, so the execution fails and the workflow-failures alarm fires."
   }
   assert {
-    condition     = aws_lambda_function.coordinator.environment[0].variables.GPU_WORKERS_MAX == tostring(local.gpu_spend.workersMax) && local.gpu_spend.workersMax >= 1 && local.gpu_spend.workersMax <= 16 && aws_lambda_function.coordinator.environment[0].variables.GPU_WORKERS_MIN == "0" && aws_lambda_function.coordinator.environment[0].variables.GPU_EXECUTION_TIMEOUT_MS == tostring(local.gpu_spend.executionTimeoutMs) && aws_lambda_function.coordinator.environment[0].variables.MAX_JOB_GPU_SECONDS == (tostring(local.gpu_spend.maxJobGpuSeconds)) && output.gpu_limits.workersMax == local.gpu_spend.workersMax && output.gpu_limits.workersMin == 0 && output.gpu_limits.executionTimeoutMs == local.gpu_spend.executionTimeoutMs
-    error_message = "Deployed configuration must show the reviewed workersMax (1-16), workersMin=0, and the execution timeout."
+    condition     = aws_lambda_function.coordinator.environment[0].variables.GPU_WORKERS_MAX == tostring(local.gpu_spend.workersMax) && local.gpu_spend.workersMax >= 1 && local.gpu_spend.workersMax <= 30 && aws_lambda_function.coordinator.environment[0].variables.GPU_MAX_IDLE_SECONDS == tostring(local.gpu_spend.maxIdleSeconds) && aws_lambda_function.coordinator.environment[0].variables.GPU_MAX_INIT_SECONDS == tostring(local.gpu_spend.maxInitSeconds) && output.gpu_limits.maxIdleSeconds == local.gpu_spend.maxIdleSeconds && output.gpu_limits.maxInitSeconds == local.gpu_spend.maxInitSeconds && aws_lambda_function.coordinator.environment[0].variables.GPU_WORKERS_MIN == "0" && aws_lambda_function.coordinator.environment[0].variables.GPU_EXECUTION_TIMEOUT_MS == tostring(local.gpu_spend.executionTimeoutMs) && aws_lambda_function.coordinator.environment[0].variables.MAX_JOB_USD == tostring(local.gpu_spend.maxJobUsd) && local.gpu_spend.maxJobUsd > 0 && local.gpu_spend.maxJobUsd <= 100 && output.gpu_limits.maxJobUsd == local.gpu_spend.maxJobUsd && aws_lambda_function.coordinator.environment[0].variables.MIN_USD_PER_GPU_HOUR == tostring(local.gpu_spend.minUsdPerGpuHour) && local.gpu_spend.minUsdPerGpuHour > 0 && output.gpu_limits.minUsdPerGpuHour == local.gpu_spend.minUsdPerGpuHour && !contains(keys(local.gpu_spend), "maxJobGpuSeconds") && !contains(keys(local.gpu_spend), "usdPerGpuHour") && output.gpu_limits.workersMax == local.gpu_spend.workersMax && output.gpu_limits.workersMin == 0 && output.gpu_limits.executionTimeoutMs == local.gpu_spend.executionTimeoutMs
+    error_message = "Deployed configuration must show the reviewed workersMax (1-30), workersMin=0, the execution timeout, the idle and start-up limits and the per-withdrawal USD cap (at most 100); the GPU-seconds cap is derived per withdrawal from Runpod's price, never a static value."
   }
   assert {
     condition = length(aws_cloudfront_distribution.web.ordered_cache_behavior) == 2 && alltrue([
@@ -164,8 +161,8 @@ run "reject_network_mismatch" {
 run "reject_partial_compute_config" {
   command = plan
   variables {
-    network         = "mainnet"
-    batch_job_queue = "arn:aws:batch:eu-west-2:123456789012:job-queue/qsb-gpu"
+    network            = "mainnet"
+    runpod_endpoint_id = "abcdefghij1234"
   }
   expect_failures = [terraform_data.release]
 }
@@ -193,43 +190,47 @@ run "ci_runtime_roles_are_bounded" {
 run "configured_single_pipeline" {
   command = plan
   variables {
-    network              = "mainnet"
-    batch_job_queue      = "arn:aws:batch:eu-west-2:123456789012:job-queue/qsb-gpu"
-    batch_job_definition = "arn:aws:batch:eu-west-2:123456789012:job-definition/qsb-gpu-solver:1"
-    batch_job_bucket     = "qsb-gpu-123456789012-eu-west-2-jobs"
+    network                   = "mainnet"
+    runpod_endpoint_id        = "abcdefghij1234"
+    runpod_api_key_secret_arn = "arn:aws:secretsmanager:eu-west-2:123456789012:secret:qsb/runpod-AbC123"
+    grinder_image             = "ghcr.io/starknet-innovation/qsb-app-grinder@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+    grinder_commit            = jsondecode(file("../src/pqb-core/provenance.json")).commit
   }
   assert {
-    condition     = output.compute_configured && !output.transactions_enabled && length(aws_iam_role_policy.batch) == 1 && aws_lambda_function.coordinator.environment[0].variables.AWS_BATCH_JOB_QUEUE == var.batch_job_queue && !contains(keys(aws_lambda_function.api.environment[0].variables), "AWS_BATCH_JOB_QUEUE") && length(aws_lambda_function.reference.environment) == 0
-    error_message = "Only the coordinator receives paid compute bindings; configuration cannot activate mainnet."
+    condition     = output.compute_configured && !output.transactions_enabled && !output.exact_submit_enabled && length(aws_iam_role_policy.runpod_credential) == 1 && aws_lambda_function.coordinator.environment[0].variables.RUNPOD_ENDPOINT_ID == var.runpod_endpoint_id && aws_lambda_function.coordinator.environment[0].variables.RUNPOD_API_KEY_SECRET_ARN == var.runpod_api_key_secret_arn && aws_lambda_function.coordinator.environment[0].variables.QSB_GRINDER_IMAGE == var.grinder_image && aws_lambda_function.coordinator.environment[0].variables.QSB_GRINDER_COMMIT == var.grinder_commit && length([for key in keys(aws_lambda_function.api.environment[0].variables) : key if startswith(key, "RUNPOD_") || startswith(key, "QSB_GRINDER_")]) == 0
+    error_message = "Only the coordinator receives the paid compute bindings; configuration cannot activate mainnet."
   }
   assert {
-    condition     = length(aws_iam_role.lambda) == 3 && toset(keys(aws_iam_role.lambda)) == toset(["api", "coordinator", "reference"]) && aws_lambda_function.coordinator.environment[0].variables.TABLE_NAME == aws_lambda_function.api.environment[0].variables.TABLE_NAME && aws_lambda_function.api.environment[0].variables.WORKFLOW_ARN == local.workflow_arn && aws_lambda_function.coordinator.environment[0].variables.REFERENCE_FUNCTION == aws_lambda_function.reference.function_name
-    error_message = "Keep one coordinator pipeline, shared records and independent CPU verification."
+    condition     = length(aws_iam_role.lambda) == 2 && toset(keys(aws_iam_role.lambda)) == toset(["api", "coordinator"]) && aws_lambda_function.coordinator.environment[0].variables.TABLE_NAME == aws_lambda_function.api.environment[0].variables.TABLE_NAME && aws_lambda_function.api.environment[0].variables.WORKFLOW_ARN == local.workflow_arn
+    error_message = "Keep one coordinator pipeline and shared records."
   }
   assert {
     condition     = jsondecode(aws_sfn_state_machine.withdrawal.definition).StartAt == "CoordinateSearch" && aws_lambda_function.api.environment[0].variables.TABLE_NAME == aws_dynamodb_table.records.name
     error_message = "Keep the entry state and exact shared records table."
   }
   assert {
-    condition = jsonencode(jsondecode(aws_iam_role_policy.batch[0].policy).Statement) == jsonencode([
-      { Effect = "Allow", Action = ["batch:DescribeJobs", "batch:DescribeJobDefinitions", "batch:DescribeJobQueues", "batch:DescribeComputeEnvironments", "batch:ListJobs"], Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = var.region } } },
-      { Effect = "Allow", Action = "batch:SubmitJob", Resource = [var.batch_job_queue, var.batch_job_definition] },
-      { Effect = "Allow", Action = "batch:TagResource", Resource = ["arn:aws:batch:${var.region}:${var.aws_account_id}:job/*", var.batch_job_queue, var.batch_job_definition], Condition = { StringEquals = { "aws:RequestTag/Project" = "qsb-gpu" }, "ForAllValues:StringEquals" = { "aws:TagKeys" = ["Project", "QsbRequest", "InputSha256"] } } },
-      { Effect = "Allow", Action = ["batch:CancelJob", "batch:TerminateJob"], Resource = "arn:aws:batch:${var.region}:${var.aws_account_id}:job/*", Condition = { StringEquals = { "aws:ResourceTag/Project" = "qsb-gpu" } } },
-      { Effect = "Allow", Action = "s3:PutObject", Resource = "arn:aws:s3:::${var.batch_job_bucket}/inputs/*" },
-      { Effect = "Allow", Action = "s3:GetObject", Resource = "arn:aws:s3:::${var.batch_job_bucket}/outputs/*" }
+    condition = jsonencode(jsondecode(aws_iam_role_policy.runpod_credential[0].policy).Statement) == jsonencode([
+      { Effect = "Allow", Action = "secretsmanager:GetSecretValue", Resource = var.runpod_api_key_secret_arn, Condition = { ArnLike = { "lambda:SourceFunctionArn" = "arn:aws:lambda:${var.region}:${var.aws_account_id}:function:${aws_lambda_function.coordinator.function_name}" } } }
     ])
-    error_message = "Paid submission, tag/cancel and input/output permissions must remain exactly scoped."
+    error_message = "The Runpod key grant must be exactly GetSecretValue on the configured secret, from the coordinator function only."
   }
-
+  assert {
+    condition     = !strcontains(join(" ", [aws_iam_role_policy.records["api"].policy, aws_iam_role_policy.start.policy, aws_iam_role_policy.coordinator_records.policy, aws_iam_role_policy.operator_reconcile.policy]), "secretsmanager") && alltrue([for service in ["batch:", "s3:"] : !strcontains(join(" ", [aws_iam_role_policy.coordinator_records.policy, aws_iam_role_policy.runpod_credential[0].policy, aws_iam_role_policy.operator_reconcile.policy]), service)])
+    error_message = "Neither the API's nor the operator's grants read the Runpod key, and no coordinator or operator grant reaches AWS Batch or S3."
+  }
+  assert {
+    condition     = aws_lambda_function.api.environment[0].variables.SOLVER_RELEASE_ID == local.grinder_release_id && aws_lambda_function.coordinator.environment[0].variables.SOLVER_RELEASE_ID == local.grinder_release_id && can(regex("^pqb-grinder-v1-[a-f0-9]{64}$", local.grinder_release_id)) && local.build.identities.solver.id == local.grinder_release_id
+    error_message = "With a provider configured, API admission and the coordinator serve the same release: the grinder at the commit src/pqb-core/provenance.json pins, as the build recorded it."
+  }
 }
 run "operator_reconcile_scope" {
   command = plan
   variables {
     network                      = "mainnet"
-    batch_job_queue              = "arn:aws:batch:eu-west-2:123456789012:job-queue/qsb-gpu"
-    batch_job_definition         = "arn:aws:batch:eu-west-2:123456789012:job-definition/qsb-gpu-solver:1"
-    batch_job_bucket             = "qsb-gpu-123456789012-eu-west-2-jobs"
+    runpod_endpoint_id           = "abcdefghij1234"
+    runpod_api_key_secret_arn    = "arn:aws:secretsmanager:eu-west-2:123456789012:secret:qsb/runpod-AbC123"
+    grinder_image                = "ghcr.io/starknet-innovation/qsb-app-grinder@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+    grinder_commit               = jsondecode(file("../src/pqb-core/provenance.json")).commit
     operator_principal_arns      = ["arn:aws:iam::123456789012:user/alice", "arn:aws:iam::123456789012:role/operators"]
     iam_role_path                = "/qsb/runtime/"
     iam_permissions_boundary_arn = "arn:aws:iam::123456789012:policy/qsb/bootstrap/qsb-runtime-boundary"
@@ -239,8 +240,8 @@ run "operator_reconcile_scope" {
     error_message = "Human MFA and the administrator boundary remain required."
   }
   assert {
-    condition     = toset(flatten([for s in jsondecode(aws_iam_role_policy.operator_reconcile.policy).Statement : s.Action])) == toset(["dynamodb:GetItem", "dynamodb:PutItem", "states:StartExecution", "batch:DescribeJobs", "batch:ListJobs", "batch:DescribeJobQueues", "s3:GetObject"]) && alltrue([for s in slice(jsondecode(aws_iam_role_policy.operator_reconcile.policy).Statement, 0, 2) : s.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"] == ["OWNER#*"] && s.Condition.Null["dynamodb:LeadingKeys"] == "false"])
-    error_message = "The operator can reconcile OWNER records and read results, never submit paid jobs or write system/outpoint rows."
+    condition     = toset(flatten([for s in jsondecode(aws_iam_role_policy.operator_reconcile.policy).Statement : s.Action])) == toset(["dynamodb:GetItem", "dynamodb:PutItem", "states:StartExecution"]) && alltrue([for s in slice(jsondecode(aws_iam_role_policy.operator_reconcile.policy).Statement, 0, 2) : s.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"] == ["OWNER#*"] && s.Condition.Null["dynamodb:LeadingKeys"] == "false"])
+    error_message = "The operator can reconcile OWNER records and restart the coordinator, never read the provider key, submit paid jobs or write system/outpoint rows."
   }
   assert {
     condition = jsonencode(jsondecode(aws_iam_role.operator_reconcile.assume_role_policy).Statement) == jsonencode([{
@@ -252,11 +253,9 @@ run "operator_reconcile_scope" {
     condition = jsonencode(jsondecode(aws_iam_role_policy.operator_reconcile.policy).Statement) == jsonencode([
       { Sid = "ReadOwnedRecords", Effect = "Allow", Action = ["dynamodb:GetItem"], Resource = "arn:aws:dynamodb:${var.region}:${var.aws_account_id}:table/${aws_dynamodb_table.records.name}", Condition = { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["OWNER#*"] }, Null = { "dynamodb:LeadingKeys" = "false" } } },
       { Sid = "ReconcileOwnedJobAndAudit", Effect = "Allow", Action = ["dynamodb:PutItem"], Resource = "arn:aws:dynamodb:${var.region}:${var.aws_account_id}:table/${aws_dynamodb_table.records.name}", Condition = { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["OWNER#*"] }, Null = { "dynamodb:LeadingKeys" = "false" } } },
-      { Sid = "StartCoordinator", Effect = "Allow", Action = ["states:StartExecution"], Resource = local.workflow_arn },
-      { Effect = "Allow", Action = ["batch:DescribeJobs", "batch:ListJobs", "batch:DescribeJobQueues"], Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = var.region } } },
-      { Effect = "Allow", Action = "s3:GetObject", Resource = "arn:aws:s3:::${var.batch_job_bucket}/outputs/*" }
+      { Sid = "StartCoordinator", Effect = "Allow", Action = ["states:StartExecution"], Resource = local.workflow_arn }
     ])
-    error_message = "Operator statements must retain exact actions, effects, resources and conditions; never SubmitJob."
+    error_message = "Operator statements must retain exact actions, effects, resources and conditions, with or without a provider."
   }
 
 }
@@ -265,7 +264,7 @@ run "operator_without_provider" {
   variables { network = "mainnet" }
   assert {
     condition     = length(jsondecode(aws_iam_role_policy.operator_reconcile.policy).Statement) == 3
-    error_message = "No provider permissions without complete configuration."
+    error_message = "The operator role holds the same three statements without a provider."
   }
 }
 run "reject_operator_wildcard" {
@@ -285,14 +284,6 @@ run "reject_operator_empty" {
   expect_failures = [var.operator_principal_arns]
 }
 
-run "reject_provider_definition_wildcard" {
-  command = plan
-  variables {
-    network              = "mainnet"
-    batch_job_definition = "arn:aws:batch:eu-west-2:123456789012:job-definition/qsb-*"
-  }
-  expect_failures = [var.batch_job_definition]
-}
 run "service_fee_default_off" {
   command = plan
   variables { network = "mainnet" }
@@ -316,7 +307,7 @@ run "miner_credential_default_off" {
   command = plan
   variables { network = "mainnet" }
   assert {
-    condition     = length(aws_iam_role_policy.miner_credential) == 0 && !contains(keys(aws_lambda_function.api.environment[0].variables), "SLIPSTREAM_SECRET_ARN") && !contains(keys(aws_lambda_function.coordinator.environment[0].variables), "SLIPSTREAM_SECRET_ARN") && length(aws_lambda_function.reference.environment) == 0
+    condition     = length(aws_iam_role_policy.miner_credential) == 0 && !contains(keys(aws_lambda_function.api.environment[0].variables), "SLIPSTREAM_SECRET_ARN") && !contains(keys(aws_lambda_function.coordinator.environment[0].variables), "SLIPSTREAM_SECRET_ARN")
     error_message = "Without a configured secret, no role may read a miner credential and no Lambda receives one."
   }
 }
@@ -333,7 +324,7 @@ run "miner_credential_api_only" {
     error_message = "The miner credential grant must be exactly GetSecretValue on the configured secret, from the API function only."
   }
   assert {
-    condition     = aws_lambda_function.api.environment[0].variables.SLIPSTREAM_SECRET_ARN == var.slipstream_secret_arn && !contains(keys(aws_lambda_function.coordinator.environment[0].variables), "SLIPSTREAM_SECRET_ARN") && length(aws_lambda_function.reference.environment) == 0 && !output.transactions_enabled && !output.exact_submit_enabled
+    condition     = aws_lambda_function.api.environment[0].variables.SLIPSTREAM_SECRET_ARN == var.slipstream_secret_arn && !contains(keys(aws_lambda_function.coordinator.environment[0].variables), "SLIPSTREAM_SECRET_ARN") && !output.transactions_enabled && !output.exact_submit_enabled
     error_message = "Only the API receives the miner credential reference, and configuring it activates nothing."
   }
 }
@@ -369,25 +360,89 @@ run "reject_miner_credential_legacy_region" {
   }
   expect_failures = [var.slipstream_secret_arn]
 }
-run "reject_batch_binding_other_region" {
+run "reject_runpod_secret_other_secret" {
   command = plan
   variables {
-    network              = "mainnet"
-    batch_job_queue      = "arn:aws:batch:eu-west-1:123456789012:job-queue/qsb-gpu"
-    batch_job_definition = "arn:aws:batch:eu-west-1:123456789012:job-definition/qsb-gpu-solver:1"
-    batch_job_bucket     = "qsb-gpu-123456789012-eu-west-1-jobs"
+    network                   = "mainnet"
+    runpod_api_key_secret_arn = "arn:aws:secretsmanager:eu-west-2:123456789012:secret:qsb/slipstream-AbC123"
   }
-  expect_failures = [var.batch_job_queue, var.batch_job_definition, var.batch_job_bucket]
+  expect_failures = [var.runpod_api_key_secret_arn]
 }
-run "reject_batch_binding_other_account" {
+run "reject_runpod_secret_wildcard" {
   command = plan
   variables {
-    network              = "mainnet"
-    batch_job_queue      = "arn:aws:batch:eu-west-2:210987654321:job-queue/qsb-gpu"
-    batch_job_definition = "arn:aws:batch:eu-west-2:210987654321:job-definition/qsb-gpu-solver:1"
-    batch_job_bucket     = "qsb-gpu-210987654321-eu-west-2-jobs"
+    network                   = "mainnet"
+    runpod_api_key_secret_arn = "arn:aws:secretsmanager:eu-west-2:123456789012:secret:qsb/runpod-*"
   }
-  expect_failures = [var.batch_job_queue, var.batch_job_definition, var.batch_job_bucket]
+  expect_failures = [var.runpod_api_key_secret_arn]
+}
+run "reject_runpod_secret_other_account" {
+  command = plan
+  variables {
+    network                   = "mainnet"
+    runpod_api_key_secret_arn = "arn:aws:secretsmanager:eu-west-2:210987654321:secret:qsb/runpod-AbC123"
+  }
+  expect_failures = [var.runpod_api_key_secret_arn]
+}
+run "reject_runpod_secret_other_region" {
+  command = plan
+  variables {
+    network                   = "mainnet"
+    runpod_api_key_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:qsb/runpod-AbC123"
+  }
+  expect_failures = [var.runpod_api_key_secret_arn]
+}
+run "reject_runpod_endpoint_url" {
+  command = plan
+  variables {
+    network            = "mainnet"
+    runpod_endpoint_id = "https://api.runpod.ai/v2/abcdefghij1234"
+  }
+  expect_failures = [var.runpod_endpoint_id]
+}
+run "reject_grinder_image_tag" {
+  command = plan
+  variables {
+    network       = "mainnet"
+    grinder_image = "ghcr.io/starknet-innovation/qsb-app-grinder:latest"
+  }
+  expect_failures = [var.grinder_image]
+}
+run "reject_grinder_image_other_repository" {
+  command = plan
+  variables {
+    network       = "mainnet"
+    grinder_image = "ghcr.io/starknet-innovation/qsb-solver@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+  }
+  expect_failures = [var.grinder_image]
+}
+run "reject_grinder_commit_other_than_the_pin" {
+  command = plan
+  variables {
+    network        = "mainnet"
+    grinder_commit = "0000000000000000000000000000000000000000"
+  }
+  expect_failures = [var.grinder_commit]
+}
+run "reject_partial_compute_without_grinder_commit" {
+  command = plan
+  variables {
+    network                   = "mainnet"
+    runpod_endpoint_id        = "abcdefghij1234"
+    runpod_api_key_secret_arn = "arn:aws:secretsmanager:eu-west-2:123456789012:secret:qsb/runpod-AbC123"
+    grinder_image             = "ghcr.io/starknet-innovation/qsb-app-grinder@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+  }
+  expect_failures = [terraform_data.release]
+}
+run "reject_partial_compute_without_endpoint" {
+  command = plan
+  variables {
+    network                   = "mainnet"
+    runpod_api_key_secret_arn = "arn:aws:secretsmanager:eu-west-2:123456789012:secret:qsb/runpod-AbC123"
+    grinder_image             = "ghcr.io/starknet-innovation/qsb-app-grinder@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+    grinder_commit            = jsondecode(file("../src/pqb-core/provenance.json")).commit
+  }
+  expect_failures = [terraform_data.release]
 }
 run "freeze_throttles_every_function" {
   command = plan
@@ -396,7 +451,7 @@ run "freeze_throttles_every_function" {
     lambda_concurrency = 0
   }
   assert {
-    condition     = aws_lambda_function.api.reserved_concurrent_executions == 0 && aws_lambda_function.coordinator.reserved_concurrent_executions == 0 && aws_lambda_function.reference.reserved_concurrent_executions == 0
+    condition     = aws_lambda_function.api.reserved_concurrent_executions == 0 && aws_lambda_function.coordinator.reserved_concurrent_executions == 0
     error_message = "A freeze must throttle every application function, so nothing writes the records table."
   }
 }
@@ -447,7 +502,7 @@ run "api_keys_default_off" {
   command = plan
   variables { network = "mainnet" }
   assert {
-    condition     = aws_lambda_function.api.environment[0].variables.QSB_API_KEYS_ENABLED == "false" && !contains(keys(aws_lambda_function.coordinator.environment[0].variables), "QSB_API_KEYS_ENABLED") && length(aws_lambda_function.reference.environment) == 0
+    condition     = aws_lambda_function.api.environment[0].variables.QSB_API_KEYS_ENABLED == "false" && !contains(keys(aws_lambda_function.coordinator.environment[0].variables), "QSB_API_KEYS_ENABLED")
     error_message = "API keys must default off, on the API Lambda only."
   }
 }
@@ -462,32 +517,6 @@ run "api_keys_explicit_switch" {
     error_message = "The API key switch reaches only the API Lambda and changes no mainnet switch."
   }
 }
-run "reject_solver_release_not_selected_by_build" {
-  command = plan
-  variables {
-    solver_release_id = "qsb-reviewed-release"
-    network           = "mainnet"
-  }
-  expect_failures = [terraform_data.release]
-}
-run "solver_release_shared_from_build" {
-  command = plan
-  variables { network = "mainnet" }
-  assert {
-    condition     = aws_lambda_function.api.environment[0].variables.SOLVER_RELEASE_ID == local.solver_release_id && aws_lambda_function.coordinator.environment[0].variables.SOLVER_RELEASE_ID == local.solver_release_id
-    error_message = "API admission and coordinator must consume the same generated build identity."
-  }
-}
-
-run "solver_release_preserves_generated_selection_or_null" {
-  command = plan
-  variables { network = "mainnet" }
-  assert {
-    condition     = aws_lambda_function.api.environment[0].variables.SOLVER_RELEASE_ID == try(local.build.identities.solver.id, "") && aws_lambda_function.coordinator.environment[0].variables.SOLVER_RELEASE_ID == try(local.build.identities.solver.id, "")
-    error_message = "The build selection must remain exact, including an empty value for a null solver."
-  }
-}
-
 run "mainnet_defaults_off" {
   command = plan
   variables { network = "mainnet" }
@@ -533,13 +562,13 @@ run "owner_limits_api_and_coordinator_only" {
     network               = "mainnet"
     owner_allowlist       = ["bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", "bc1qexamplepartner0000000000"]
     owner_max_active_jobs = 2
-    owner_max_gpu_seconds = 1474560
+    owner_max_gpu_seconds = 26880
   }
   assert {
     condition = alltrue([
       for env in [aws_lambda_function.api.environment[0].variables, aws_lambda_function.coordinator.environment[0].variables] :
-      env.QSB_OWNER_ALLOWLIST == "bc1qexamplepartner0000000000,bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4" && env.QSB_OWNER_MAX_ACTIVE_JOBS == "2" && env.QSB_OWNER_MAX_GPU_SECONDS == "1474560"
-    ]) && length(aws_lambda_function.reference.environment) == 0 && !output.transactions_enabled && !output.exact_submit_enabled
+      env.QSB_OWNER_ALLOWLIST == "bc1qexamplepartner0000000000,bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4" && env.QSB_OWNER_MAX_ACTIVE_JOBS == "2" && env.QSB_OWNER_MAX_GPU_SECONDS == "26880"
+    ]) && !output.transactions_enabled && !output.exact_submit_enabled
     error_message = "Owner limits reach the API and coordinator only, and setting them activates nothing."
   }
   assert {
@@ -575,7 +604,7 @@ run "reject_owner_gpu_seconds_below_one_submission" {
   command = plan
   variables {
     network               = "mainnet"
-    owner_max_gpu_seconds = 899
+    owner_max_gpu_seconds = jsondecode(file("../server/gpu-spend.json")).maxInitSeconds + ceil(jsondecode(file("../server/gpu-spend.json")).executionTimeoutMs / 1000) + jsondecode(file("../server/gpu-spend.json")).maxIdleSeconds - 1
   }
   expect_failures = [var.owner_max_gpu_seconds]
 }
@@ -583,10 +612,10 @@ run "owner_gpu_seconds_one_submission" {
   command = plan
   variables {
     network               = "mainnet"
-    owner_max_gpu_seconds = 900
+    owner_max_gpu_seconds = jsondecode(file("../server/gpu-spend.json")).maxInitSeconds + ceil(jsondecode(file("../server/gpu-spend.json")).executionTimeoutMs / 1000) + jsondecode(file("../server/gpu-spend.json")).maxIdleSeconds
   }
   assert {
-    condition     = aws_lambda_function.coordinator.environment[0].variables.QSB_OWNER_MAX_GPU_SECONDS == "900"
+    condition     = aws_lambda_function.coordinator.environment[0].variables.QSB_OWNER_MAX_GPU_SECONDS == tostring(local.submission_reservation_seconds)
     error_message = "One submission's reservation is the smallest owner budget."
   }
 }
@@ -610,41 +639,6 @@ run "owner_allowlist_within_environment_room" {
   }
 }
 
-run "reject_provider_queue_wildcard" {
-  command = plan
-  variables {
-    network         = "mainnet"
-    batch_job_queue = "arn:aws:batch:eu-west-2:123456789012:job-queue/qsb-*"
-  }
-  expect_failures = [var.batch_job_queue]
-}
-run "reject_provider_bucket_wildcard" {
-  command = plan
-  variables {
-    network          = "mainnet"
-    batch_job_bucket = "qsb-*"
-  }
-  expect_failures = [var.batch_job_bucket]
-}
-
-run "reject_changed_solver_selection_including_omission" {
-  command = plan
-  variables {
-    network           = "mainnet"
-    solver_release_id = try(jsondecode(file(".build/manifest.json")).identities.solver.id, "") == "" ? "not-selected-by-build" : ""
-  }
-  expect_failures = [terraform_data.release]
-}
-
-run "reject_reference_identity_mismatch" {
-  command = plan
-  variables {
-    network             = "mainnet"
-    build_manifest_path = ".build/test-bad-reference.json"
-  }
-  expect_failures = [terraform_data.release]
-}
-
 run "reject_manifest_solver_override" {
   command = plan
   variables {
@@ -658,7 +652,7 @@ run "webhook_dispatcher_default_off" {
   command = plan
   variables { network = "mainnet" }
   assert {
-    condition     = length(aws_lambda_function.webhooks) == 0 && length(aws_lambda_function_event_invoke_config.webhooks) == 0 && length(aws_scheduler_schedule.webhooks) == 0 && length(aws_iam_role.webhook_schedule) == 0 && length(aws_iam_role_policy.webhook_schedule) == 0 && length(aws_iam_role_policy.webhook_records) == 0 && toset(keys(aws_iam_role.lambda)) == toset(["api", "coordinator", "reference"])
+    condition     = length(aws_lambda_function.webhooks) == 0 && length(aws_lambda_function_event_invoke_config.webhooks) == 0 && length(aws_scheduler_schedule.webhooks) == 0 && length(aws_iam_role.webhook_schedule) == 0 && length(aws_iam_role_policy.webhook_schedule) == 0 && length(aws_iam_role_policy.webhook_records) == 0 && toset(keys(aws_iam_role.lambda)) == toset(["api", "coordinator"])
     error_message = "With the switch off, no dispatcher, invoke setting, schedule or role is planned."
   }
   assert {
@@ -700,7 +694,7 @@ run "webhook_dispatcher_enabled" {
     error_message = "The dispatcher may only query the due-delivery index and read and write WEBHOOK# rows: no job, vault, intent, event or reservation row."
   }
   assert {
-    condition     = toset(keys(aws_iam_role.lambda)) == toset(["api", "coordinator", "reference", "webhooks"]) && alltrue([for role in concat(values(aws_iam_role.lambda), aws_iam_role.webhook_schedule) : role.path == "/qsb/runtime/" && role.permissions_boundary == var.iam_permissions_boundary_arn]) && contains(keys(aws_iam_role_policy.logs), "webhooks") && contains(keys(aws_cloudwatch_metric_alarm.lambda_errors), "webhooks") && contains(keys(aws_cloudwatch_log_group.lambda), "webhooks") && !contains(keys(aws_iam_role_policy.records), "webhooks")
+    condition     = toset(keys(aws_iam_role.lambda)) == toset(["api", "coordinator", "webhooks"]) && alltrue([for role in concat(values(aws_iam_role.lambda), aws_iam_role.webhook_schedule) : role.path == "/qsb/runtime/" && role.permissions_boundary == var.iam_permissions_boundary_arn]) && contains(keys(aws_iam_role_policy.logs), "webhooks") && contains(keys(aws_cloudwatch_metric_alarm.lambda_errors), "webhooks") && contains(keys(aws_cloudwatch_log_group.lambda), "webhooks") && !contains(keys(aws_iam_role_policy.records), "webhooks")
     error_message = "Both new roles keep the runtime path and boundary; the dispatcher gets logs and an error alarm, and not the API's record grant."
   }
   assert {
@@ -710,14 +704,5 @@ run "webhook_dispatcher_enabled" {
   assert {
     condition     = length(aws_dynamodb_table.records.global_secondary_index) == 1 && jsonencode(jsondecode(aws_iam_role_policy.coordinator_records.policy).Statement) == jsonencode([for s in jsondecode(file("policies/coordinator-records.json")) : merge(s, { Resource = "arn:aws:dynamodb:eu-west-2:123456789012:table/qsb-test-records" })]) && jsonencode(jsondecode(aws_iam_role_policy.records["api"].policy).Statement) == jsonencode([for s in jsondecode(file("policies/app-records.json")) : merge(s, { Resource = "arn:aws:dynamodb:eu-west-2:123456789012:table/qsb-test-records" })]) && !output.transactions_enabled && !output.exact_submit_enabled && aws_lambda_function.api.environment[0].variables.QSB_MAINNET_ENABLED == "false" && aws_lambda_function.coordinator.environment[0].variables.QSB_MAINNET_ENABLED == "false"
     error_message = "Enabling the dispatcher adds no index and changes no API or coordinator grant and no mainnet switch."
-  }
-}
-
-run "a10g_fallback_matches_runtime_capacity" {
-  command = plan
-  variables { network = "mainnet" }
-  assert {
-    condition     = toset(output.gpu_capacity.instanceTypes) == toset(["g5.xlarge", "g5.2xlarge", "g5.4xlarge"]) && output.gpu_capacity.allocationStrategy == "BEST_FIT_PROGRESSIVE" && output.gpu_capacity.maxVcpus == 96 && output.gpu_capacity.vcpuCeiling == 112 && output.gpu_capacity.parallelSlots == 6
-    error_message = "App capacity output must preserve the total vCPU ceiling while allowing automatic A10G fallback."
   }
 }

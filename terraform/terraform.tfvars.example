@@ -20,12 +20,15 @@ exact_submit_enabled = false
 # Scoped API keys (#85). Requires the maintainer's explicit approval of third-party access.
 api_keys_enabled = false
 
-# Set only after publishing/enrolling a schema-v3 release and configuring its exact image.
-# solver_release_id = "enrolled-release-id"
-# Bind the independently deployed AWS GPU backend; no provider API key.
-# batch_job_queue = "arn:aws:batch:eu-west-2:123456789012:job-queue/qsb-gpu"
-# batch_job_definition = "arn:aws:batch:eu-west-2:123456789012:job-definition/qsb-gpu-solver:1"
-# batch_job_bucket = "qsb-gpu-123456789012-eu-west-2-jobs"
+# The GPU provider: a Runpod serverless endpoint an operator created (README.md, "Runpod endpoint"), the
+# administrator-created qsb/runpod secret holding its API key, the grinder image the endpoint runs, by digest, and
+# the pqb commit that image was built from (the commit src/pqb-core/provenance.json pins). Set all four or none;
+# without them the stack serves no solver release and refuses new withdrawals. Set the secret only after the
+# runtime boundary allows it (ops/github-aws/update_installed.py).
+# runpod_endpoint_id        = "abcdefghij1234"
+# runpod_api_key_secret_arn = "arn:aws:secretsmanager:eu-west-2:123456789012:secret:qsb/runpod-AbC123"
+# grinder_image             = "ghcr.io/starknet-innovation/qsb-app-grinder@sha256:<64 hex digest>"
+# grinder_commit            = "<the 40-hex commit in src/pqb-core/provenance.json>"
 
 # Optional MARA Slipstream credential: the ARN of the administrator-created qsb/slipstream secret.
 # Set it only after the runtime boundary allows that secret (ops/github-aws/update_installed.py).
@@ -34,4 +37,4 @@ api_keys_enabled = false
 # Optional partner-phase per-owner limits, all off by default (docs/OPERATIONAL-RUNBOOK.md#per-owner-limits).
 # owner_allowlist       = ["<partner address, exactly as it signs in>"]
 # owner_max_active_jobs = 2
-# owner_max_gpu_seconds = 1474560
+# owner_max_gpu_seconds = 26880

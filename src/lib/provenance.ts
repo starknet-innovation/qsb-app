@@ -1,5 +1,5 @@
 import { solverSearchContracts } from "./search-contracts.generated";
-import { PQB_CONSTRUCTION_COMMITS, isPqbGeneratorCommit, pqbConstructionOf } from "./pqb-identity";
+import { PQB_CONSTRUCTION_COMMITS, PQB_PROTOCOL, PQB_SEARCH_VERSION, isPqbGeneratorCommit, pqbConstructionOf } from "./pqb-identity";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import publishedV2 from "./releases/qsb-solver-v0-1-0.json";
@@ -9,22 +9,24 @@ import { z } from "zod";
 import externalDescriptors from "./releases/registry.generated";
 import type { PublicVault } from "./model";
 
+const commit = z.string().regex(/^[a-f0-9]{40}$/);
+const releaseId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,127}$/);
+const contractHash = z.string().regex(/^[a-f0-9]{64}$/);
+/** A qsb-solver release. Registered so the jobs that pinned one stay readable; none is served. */
 export const externalSolverDescriptorSchema = z
   .object({
     schemaVersion: z.literal(3),
-    searchContract: z.string().regex(/^[a-f0-9]{64}$/),
-    id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,127}$/),
+    searchContract: contractHash,
+    id: releaseId,
     protocol: z.enum(["qsb-config-a-v1", "pqb-v1"]),
-    generatorCommit: z.string().regex(/^[a-f0-9]{40}$/),
+    generatorCommit: commit,
     searchVersion: z.enum(["ranked-v2", "pqb-ranked-v2"]),
     solverRepository: z.literal(
       "https://github.com/starknet-innovation/qsb-solver",
     ),
-    solverCommit: z.string().regex(/^[a-f0-9]{40}$/),
+    solverCommit: commit,
     // Wire identity is separate from the external repository's release commit.
-    kernelCommit: z.string().regex(/^[a-f0-9]{40}$/),
-    // The attested image qsb-solver published. A stack's ECR copy of it is a deployment
-    // detail, checked against the queue's own account and region (server/aws-batch.ts).
+    kernelCommit: commit,
     image: z
       .string()
       .regex(/^ghcr\.io\/starknet-innovation\/qsb-solver@sha256:[a-f0-9]{64}$/),
@@ -34,10 +36,33 @@ export const externalSolverDescriptorSchema = z
       || d.searchVersion !== (d.protocol === "pqb-v1" ? "pqb-ranked-v2" : "ranked-v2"))
       ctx.addIssue({ code: "custom", message: "Incompatible solver protocol, generator or search version" });
   });
+/**
+ * The upstream PQB grinder at one commit, searched under the pqb-grinder-v1 contract. It names no
+ * image: the worker image is a deployment setting the compute provider checks (server/runpod.ts).
+ */
+export const grinderDescriptorSchema = z
+  .object({
+    schemaVersion: z.literal(4),
+    id: releaseId,
+    protocol: z.literal(PQB_PROTOCOL),
+    generatorCommit: commit,
+    searchVersion: z.literal(PQB_SEARCH_VERSION),
+    searchContract: contractHash,
+    grinderRepository: z.literal("https://github.com/fireblocks-labs/pqb"),
+    grinderCommit: commit,
+    kernelCommit: commit,
+  })
+  .strict().superRefine((d, ctx) => {
+    if (!isPqbGeneratorCommit(d.generatorCommit) || d.kernelCommit !== d.grinderCommit)
+      ctx.addIssue({ code: "custom", message: "Incompatible grinder generator or kernel commit" });
+  });
+export type GrinderDescriptor = z.infer<typeof grinderDescriptorSchema>;
 export type SolverDescriptor =
   | typeof archived
   | typeof publishedV2
-  | z.infer<typeof externalSolverDescriptorSchema>;
+  | z.infer<typeof externalSolverDescriptorSchema>
+  | GrinderDescriptor;
+const versioned = z.discriminatedUnion("schemaVersion", [externalSolverDescriptorSchema, grinderDescriptorSchema]);
 export function solverRegistry(descriptors: unknown[]) {
   const registry = new Map<string, string>([
     [archived.id, canonical(archived)],
@@ -47,10 +72,10 @@ export function solverRegistry(descriptors: unknown[]) {
     const descriptor =
       canonical(input) === canonical(publishedV2)
         ? publishedV2
-        : externalSolverDescriptorSchema.parse(input);
+        : versioned.parse(input);
     if (
       "searchContract" in descriptor &&
-      descriptor.searchContract !== solverSearchContracts[descriptor.protocol as keyof typeof solverSearchContracts]
+      descriptor.searchContract !== solverSearchContracts[descriptor.searchVersion as keyof typeof solverSearchContracts]
     )
       throw new Error("SolverSearchContractMismatch");
     if (registry.has(descriptor.id)) throw new Error("DuplicateSolverRelease");
@@ -78,7 +103,7 @@ export function assertPaidSolverContract(descriptor: SolverDescriptor): void {
   if (
     "schemaVersion" in descriptor &&
     (!("searchContract" in descriptor) ||
-      descriptor.searchContract !== solverSearchContracts[descriptor.protocol as keyof typeof solverSearchContracts])
+      descriptor.searchContract !== solverSearchContracts[descriptor.searchVersion as keyof typeof solverSearchContracts])
   )
     throw new Error("SolverSearchContractRequired");
 }
@@ -140,7 +165,8 @@ export function assertVaultConfiguration(
 /**
  * PQB kernels that search the v1 pick2 table, whose deletion boundaries are 21 bytes apart. The
  * kernel of an eccdd09-only release assumes at least 22 and would skip work on a v1 vault. A
- * release naming v1's generator qualifies too. The v0.2.0 release carries the 82c7cba CUDA import.
+ * release naming v1's generator qualifies too, as the grinder descriptor does: it serves v0 and
+ * v1 vaults. The v0.2.0 qsb-solver release carries the 82c7cba CUDA import.
  */
 const PICK2_KERNELS: ReadonlySet<string> = new Set([pqbPick2Release.kernelCommit]);
 /**

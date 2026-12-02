@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as btc from "@scure/btc-signer";
 import { base64 } from "@scure/base";
-import awsRelease from "../src/lib/releases/qsb-solver-aws-v0-1-0.json";
+import { grinderRelease } from "../src/lib/releases/registry.generated";
 import type { Job } from "../src/lib/model";
 import type { PendingDeposit } from "../sdk/index";
 import { createdVault, solvedWithdrawal, world } from "./sdk-fixture";
@@ -12,7 +12,7 @@ vi.mock("../sdk/public-runtime", async importOriginal => {
   const { publicPlannerDouble } = await import("./sdk-planner-double");
   return { publicRuntime: () => publicPlannerDouble(actual.publicRuntime()) };
 });
-beforeEach(() => vi.stubEnv("SOLVER_RELEASE_ID", awsRelease.id));
+beforeEach(() => vi.stubEnv("SOLVER_RELEASE_ID", grinderRelease.id));
 afterEach(() => vi.unstubAllEnvs());
 const passphrase = "unused compatibility argument";
 const opts = { allowUnknownInputs: true, allowUnknownOutputs: true };

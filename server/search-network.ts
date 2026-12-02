@@ -1,4 +1,5 @@
 import type { Job } from "../src/lib/model";
+import { applyWithdrawal } from "../src/lib/withdrawal-machine";
 import { attachedApiErrorCode } from "./api-errors";
 import { chain, ChainError } from "./chain";
 
@@ -10,16 +11,20 @@ export type SearchEvent = {
   chainReadFailures?: number;
 };
 
-/** Retry only this read-only checkpoint, never a coordinator tick or a paid POST. */
+/**
+ * Retry only this read-only checkpoint, never a coordinator tick or a paid POST. `signal` can end
+ * the check sooner than the chain read's own timeout; a check it ends counts as a failed read.
+ */
 export async function checkSearchNetwork(
   event: SearchEvent,
   job: Job,
   save: () => Promise<unknown>,
   hasProviderJobs: boolean,
   hasUnknownSubmission: boolean,
+  signal?: AbortSignal,
 ) {
   try {
-    await chain.assertNetwork();
+    await chain.assertNetwork(signal);
   } catch (error) {
     const code = error instanceof ChainError ? error.code : attachedApiErrorCode(error);
     if (code !== "chain_unavailable") throw error;
@@ -33,15 +38,8 @@ export async function checkSearchNetwork(
         waitSeconds: 15,
       };
 
-    job.status = "paused";
-    const reason = "Chain provider unavailable. Resume after checking the provider.";
     // Keep the unknown-outcome fence even when the outage precedes reconciliation.
-    if (hasUnknownSubmission) {
-      job.error = `Submission outcome unknown. Reconcile compute provider before resuming. ${reason}`;
-      delete job.oneSubmissionAllowed;
-    } else {
-      job.error = `${reason}${job.error ? ` ${job.error}` : ""}`;
-    }
+    applyWithdrawal(job, { type: "chain_unavailable", unknownNow: hasUnknownSubmission });
     job.updatedAt = new Date().toISOString();
     await save();
     // The next paused tick cancels and drains existing IDs without a chain read.

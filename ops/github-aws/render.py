@@ -20,13 +20,20 @@ def registered(c, kind):
 
 def api_functions(c):
     """The app stacks' API functions (terraform/compute.tf names them <name>-api), each with a role of the same
-    name: the only ones that may read the MARA credential. Unlike CloudFront IDs, the names are known before the
-    first apply, so they're required: a missing or malformed list stops the render rather than lock the API out."""
+    name: the only ones that may read the MARA credential. Each stack's coordinator (<name>-coordinator) is derived
+    from them (coordinator_functions). Unlike CloudFront IDs, the names are known before the first apply, so they're
+    required: a missing or malformed list stops the render rather than lock the API out."""
     names = c.get('api_functions')
     if not (isinstance(names, list) and names and all(isinstance(n, str) and re.fullmatch(r'qsb-(?!gpu-)[a-z0-9-]+-api', n)
                                                       for n in names)):
         raise SystemExit('The inventory needs api_functions: the API function names, such as ["qsb-app-api"]')
     return names
+
+
+def coordinator_functions(c):
+    """The same stacks' coordinator functions (terraform/compute.tf names them <name>-coordinator), each with a role
+    of the same name: the only ones that may read the Runpod API key."""
+    return [n.removesuffix('-api') + '-coordinator' for n in api_functions(c)]
 
 
 def render(c):
@@ -85,10 +92,10 @@ def render(c):
     # public one. Null=false limits the deny to requests that name an auth type: an update that names none keeps
     # the URL's current one, and CreateFunctionUrlConfig always names one.
     statements.append(dict(Sid='OnlyIamFunctionUrls',Effect='Deny',Action=['lambda:CreateFunctionUrlConfig','lambda:UpdateFunctionUrlConfig'],Resource=['*'],Condition={'StringNotEquals':{'lambda:FunctionUrlAuthType':'AWS_IAM'},'Null':{'lambda:FunctionUrlAuthType':'false'}}))
-    # Function grants only for the services that invoke QSB functions: CloudFront, through origin access control to
-    # the API's function URL, and EventBridge, for the GPU watchdog. lambda:* on qsb-* would otherwise let a deploy
-    # grant any account the function URL, and with it a way around CloudFront.
-    statements.append(dict(Sid='OnlyRequiredLambdaPrincipals',Effect='Deny',Action=['lambda:AddPermission'],Resource=['*'],Condition={'StringNotEquals':{'lambda:Principal':['cloudfront.amazonaws.com','events.amazonaws.com']}}))
+    # Function grants only for the one service that invokes a QSB function through a resource policy: CloudFront,
+    # through origin access control to the API's function URL. lambda:* on qsb-* would otherwise let a deploy grant
+    # any account the function URL, and with it a way around CloudFront.
+    statements.append(dict(Sid='OnlyRequiredLambdaPrincipals',Effect='Deny',Action=['lambda:AddPermission'],Resource=['*'],Condition={'StringNotEquals':{'lambda:Principal':['cloudfront.amazonaws.com']}}))
     # Runtime identities may access QSB application data, not IAM/control planes.
     runtime = []
     # Must cover every DynamoDB action the runtime role policies (terraform/policies/*.json) allow. Transactions
@@ -97,13 +104,6 @@ def render(c):
     allow('Functions',['lambda:InvokeFunction'],[arn('lambda','function:qsb-*')],target=runtime)
     allow('Workflow',['states:StartExecution','states:DescribeExecution'],[arn('states','stateMachine:qsb-*'),arn('states','execution:qsb-*:*')],target=runtime)
     allow('RuntimeLogs',['logs:CreateLogStream','logs:PutLogEvents'],log_arns,target=runtime)
-    allow('BatchRead',['batch:DescribeJobs','batch:DescribeJobDefinitions','batch:DescribeJobQueues','batch:DescribeComputeEnvironments','batch:ListJobs'],['*'],{'StringEquals':{'aws:RequestedRegion':region}},runtime)
-    allow('BatchSubmit',['batch:SubmitJob'],[arn('batch','job-queue/qsb-gpu'),arn('batch','job-definition/qsb-gpu-solver:*')],target=runtime)
-    # SubmitJob with tags is authorized for TagResource on the queue and job definition as well as the job.
-    allow('BatchTag',['batch:TagResource'],[arn('batch','job/*'),arn('batch','job-queue/qsb-gpu'),arn('batch','job-definition/qsb-gpu-solver:*')],{'StringEquals':{'aws:RequestTag/Project':'qsb-gpu'},'ForAllValues:StringEquals':{'aws:TagKeys':['Project','QsbRequest','InputSha256']}},runtime)
-    allow('BatchCancel',['batch:CancelJob','batch:TerminateJob'],[arn('batch','job/*')],{'StringEquals':{'aws:ResourceTag/Project':'qsb-gpu'}},runtime)
-    allow('GpuInputs',['s3:PutObject'],[f'arn:aws:s3:::qsb-gpu-{account}-{region}-jobs/inputs/*'],target=runtime)
-    allow('GpuOutputs',['s3:GetObject'],[f'arn:aws:s3:::qsb-gpu-{account}-{region}-jobs/outputs/*'],target=runtime)
     # The API's MARA Slipstream credential: read-only, one administrator-created secret, and only for the
     # registered API roles, with the credentials Lambda issues to their own function. Those carry
     # lambda:SourceFunctionArn (as do a few calls Lambda makes for the function, such as its logs); a session of the
@@ -115,6 +115,13 @@ def render(c):
     allow('MinerCredential',['secretsmanager:GetSecretValue'],[arn('secretsmanager','secret:qsb/slipstream-??????')],
           {'ArnEquals':{'aws:PrincipalArn':[iam(f'role/qsb/runtime/{n}') for n in api],
                         'lambda:SourceFunctionArn':[arn('lambda',f'function:{n}') for n in api]}},runtime)
+    # The coordinator's Runpod API key, on the same terms: one administrator-created secret, read only by the
+    # registered stacks' coordinator roles with the credentials Lambda issues to their own function. Terraform grants
+    # it only to the coordinator, which alone submits paid GPU work.
+    coordinators = coordinator_functions(c)
+    allow('GpuProviderCredential',['secretsmanager:GetSecretValue'],[arn('secretsmanager','secret:qsb/runpod-??????')],
+          {'ArnEquals':{'aws:PrincipalArn':[iam(f'role/qsb/runtime/{n}') for n in coordinators],
+                        'lambda:SourceFunctionArn':[arn('lambda',f'function:{n}') for n in coordinators]}},runtime)
     # AWS log-delivery control APIs have no resource-level authorization.
     allow('WorkflowLogDelivery',['logs:CreateLogDelivery','logs:GetLogDelivery','logs:UpdateLogDelivery','logs:DeleteLogDelivery','logs:ListLogDeliveries','logs:PutResourcePolicy','logs:DescribeResourcePolicies','logs:DescribeLogGroups'],['*'],{'StringEquals':{'aws:RequestedRegion':region}},runtime)
     trust={'Version':'2012-10-17','Statement':[{'Effect':'Allow','Principal':{'Federated':iam('oidc-provider/token.actions.githubusercontent.com')},'Action':'sts:AssumeRoleWithWebIdentity','Condition':{'StringEquals':{'token.actions.githubusercontent.com:aud':'sts.amazonaws.com','token.actions.githubusercontent.com:sub':c['subject']}}}]}

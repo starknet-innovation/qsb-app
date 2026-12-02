@@ -3,8 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as btc from "@scure/btc-signer";
 import { hex } from "@scure/base";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
-import awsRelease from "../src/lib/releases/qsb-solver-aws-v0-1-0.json";
+import { grinderRelease } from "../src/lib/releases/registry.generated";
 import { transactionVsize } from "../src/lib/transactions";
+import { withVaultConfiguration } from "../src/lib/provenance";
+import type { Job, PublicVault } from "../src/lib/model";
 import { QsbClient, publicApi, type WithdrawalReview } from "../sdk/index";
 import { API, createdVault, fundedVault, solvedWithdrawal as solved } from "./sdk-fixture";
 vi.mock("../sdk/public-runtime", async importOriginal => {
@@ -12,7 +14,7 @@ vi.mock("../sdk/public-runtime", async importOriginal => {
   const { publicPlannerDouble } = await import("./sdk-planner-double");
   return { publicRuntime: () => publicPlannerDouble(actual.publicRuntime()) };
 });
-beforeEach(() => vi.stubEnv("SOLVER_RELEASE_ID", awsRelease.id));
+beforeEach(() => vi.stubEnv("SOLVER_RELEASE_ID", grinderRelease.id));
 afterEach(() => vi.unstubAllEnvs());
 const passphrase = "unused compatibility argument";
 const opts = { allowUnknownInputs: true, allowUnknownOutputs: true };
@@ -177,3 +179,111 @@ it("normalizes external authorization hex before its durable byte binding", asyn
   const signed = await s.client.withdrawals.assemble(s.job.id);
   await expect(s.client.withdrawals.submit(signed, { approve: review => review.txid })).resolves.toMatchObject({ status: "submitted" });
 }, 60000);
+
+describe("Config A vaults", () => {
+  type Created = Awaited<ReturnType<typeof createdVault>>;
+  const rows = (s: Created, prefix: string) => [...s.w.store.rows.keys()].filter(key => key.startsWith(prefix));
+  const posts = (s: Created, suffix: string) => s.w.requests.filter(r => r.method === "POST" && r.url.endsWith(suffix));
+  // A Config A vault row with its confirmed deposit is data that predates this deployment: the API registers none.
+  async function configAVault(s: Created, state: Partial<PublicVault> = {}) {
+    const descriptor = await s.generate("A");
+    const deposit = new btc.Transaction(opts);
+    deposit.addInput({ txid: randomBytes(32), index: 0 });
+    deposit.addOutput({ script: hex.decode(descriptor.scriptHex), amount: 200000n });
+    const txid = s.w.chain.add(hex.encode(deposit.toBytes(true, false)));
+    s.w.chain.mine(txid);
+    const vault: PublicVault = withVaultConfiguration({
+      id: crypto.randomUUID(), name: "config a", createdAt: new Date().toISOString(), network: "mainnet",
+      ...descriptor, paymentAddress: s.owner.address, status: "confirmed", funding: { txid, vout: 0, value: "200000" }, ...state,
+    });
+    const pk = `OWNER#${s.owner.address}`;
+    await s.w.store.atomicPut([
+      { row: { pk, sk: `VAULT#${vault.id}`, version: 0, vault } },
+      { row: { pk: `SCRIPT#${vault.scriptHash}`, sk: "RESERVATION", version: 0, owner: s.owner.address, vaultId: vault.id } },
+    ]);
+    return vault;
+  }
+
+  it("refuses to create one before any request or recovery confirmation", async () => {
+    const s = await createdVault();
+    const confirm = vi.spyOn(s.providers.custody, "confirmVault");
+    const before = s.w.requests.length;
+    const vaults = rows(s, `OWNER#${s.owner.address}|VAULT#`);
+    await expect(s.client.vaults.create({ name: "config a", descriptor: await s.generate("A") }))
+      .rejects.toThrow("Only PQB vaults can be created. Nothing was registered.");
+    expect(s.w.requests).toHaveLength(before);
+    expect(posts(s, "/vaults")).toHaveLength(1); // the PQB vault's own registration
+    expect(confirm).not.toHaveBeenCalled();
+    expect(rows(s, `OWNER#${s.owner.address}|VAULT#`)).toEqual(vaults);
+  }, 60000);
+
+  it("fails a withdrawal closed: no intent journaled, no search created, no outpoint reserved", async () => {
+    const s = await createdVault();
+    const vault = await configAVault(s);
+    const helper = { txid: s.owner.fundingTxid, vout: 1 };
+    const destination = newAddress();
+    const journal = new Map(s.rows);
+    const authorize = vi.spyOn(s.providers.custody, "authorizeWithdrawal");
+    await expect(s.client.withdrawals.create({ vaultId: vault.id, helper, destination, feeRate: "3", costAccepted: true }))
+      .rejects.toThrow("The deployment serves a different vault protocol. Nothing was created.");
+    expect(s.rows).toEqual(journal);
+    expect(s.rows.size).toBe(0);
+    expect(s.rows.has(`qsb-intent:mainnet:${vault.scriptHash}`)).toBe(false);
+    expect(posts(s, "/jobs")).toHaveLength(0);
+    // The server refuses the same withdrawal from a caller that skips the SDK's check.
+    const outputScript = hex.encode(btc.OutScript.encode(btc.Address(btc.NETWORK).decode(destination)));
+    const manifest = { vaultId: vault.id, funding: vault.funding!, helper: { ...helper, value: "50000" }, destination, outputScript,
+      outputValue: "249000", fee: "1000", idempotencyKey: crypto.randomUUID(), costAccepted: true, solverReleaseId: grinderRelease.id };
+    const response = await s.w.fetch(`${API}/v1/jobs`, { method: "POST", body: JSON.stringify(manifest),
+      headers: { "Content-Type": "application/json", "X-Qsb-Authorization": `Bearer ${s.session.currentToken()}` } });
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ code: "solver_not_served" });
+    expect(rows(s, "OUTPOINT#")).toEqual([]);
+    expect(rows(s, `OWNER#${s.owner.address}|JOB#`)).toEqual([]);
+    expect(authorize).not.toHaveBeenCalled();
+  }, 60000);
+
+  it("prepares no deposit into one, before recovery confirmation or any payment input is read", async () => {
+    const s = await createdVault();
+    const { funding: _funding, ...unfunded } = await configAVault(s);
+    await s.w.store.put({ pk: `OWNER#${s.owner.address}`, sk: `VAULT#${unfunded.id}`, version: 1,
+      vault: { ...unfunded, status: "unfunded" } }, 0);
+    const confirm = vi.spyOn(s.providers.custody, "confirmVault");
+    const sign = vi.spyOn(s.signer, "signPsbt");
+    const before = s.w.requests.length;
+    await expect(s.client.deposits.prepare(unfunded.id, { amount: 200000n, feeRate: "2", utxos: [{ txid: s.owner.fundingTxid, vout: 0 }] }))
+      .rejects.toThrow("This deployment serves PQB vaults only, so a Config A vault takes no deposit. Nothing was prepared");
+    expect(confirm).not.toHaveBeenCalled();
+    expect(sign).not.toHaveBeenCalled();
+    expect(s.w.requests.slice(before).filter(r => r.method === "POST")).toEqual([]);
+  }, 60000);
+
+  it("won't resend a deposit into one: the server refuses before anything is sent", async () => {
+    const s = await createdVault();
+    const vault = await configAVault(s, { status: "submitted" });
+    const row = (await s.w.store.get(`OWNER#${s.owner.address}`, `VAULT#${vault.id}`))!;
+    await s.w.store.put({ ...row, version: row.version + 1, fundingRawTxHex: "00" }, row.version);
+    const before = s.w.requests.length;
+    await expect(s.client.deposits.resubmit(vault.id)).rejects.toThrow(
+      /refused to resend the deposit \(vault_not_served\).*Nothing was written or sent by this request\. Don't resend it or sign another deposit/);
+    expect(s.w.requests.slice(before).map(r => `${r.method} ${new URL(r.url).pathname}`)).toEqual([`POST /v1/vaults/${vault.id}/fund/resubmit`]);
+    expect((await s.w.store.get(`OWNER#${s.owner.address}`, `VAULT#${vault.id}`))!.version).toBe(row.version + 1);
+  }, 60000);
+
+  it("lists an existing one and its withdrawal", async () => {
+    const s = await createdVault();
+    const vault = await configAVault(s);
+    const now = new Date().toISOString();
+    const manifest = { vaultId: vault.id, funding: vault.funding!, helper: { txid: s.owner.fundingTxid, vout: 1, value: "50000" },
+      destination: s.owner.address, outputScript: hex.encode(btc.OutScript.encode(btc.Address(btc.NETWORK).decode(s.owner.address))),
+      outputValue: "249000", fee: "1000", idempotencyKey: crypto.randomUUID(), costAccepted: true as const };
+    // A Config A withdrawal row is data that predates this deployment too.
+    const job: Job = { id: manifest.idempotencyKey, owner: s.owner.address, vaultId: vault.id, createdAt: now, updatedAt: now,
+      status: "paused", stage: "pinning", manifest, manifestHash: "ab".repeat(32), attempt: 0, computeSeconds: 0, revision: 0 };
+    await s.w.store.atomicPut([{ row: { pk: `OWNER#${s.owner.address}`, sk: `JOB#${job.id}`, version: 0, job } }]);
+    const listed = await s.client.vaults.list();
+    expect(listed.vaults.find(v => v.id === vault.id)).toEqual(vault);
+    expect(listed.vaults.map(v => v.config).sort()).toEqual(["A", "PQB"]);
+    expect(await s.client.withdrawals.list()).toEqual([job]);
+  }, 60000);
+});

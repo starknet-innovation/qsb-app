@@ -7,7 +7,7 @@ async function serve(page: Page, reads: (Read | "hold")[]) {
   let held: ((answer: Read) => void) | undefined;
   let submitted: unknown, vault: unknown;
   await page.route("**/v1/config", (route) =>
-    route.fulfill({ json: { network: "mainnet", operationsEnabled: true, solverReleaseId: "browser-served-test" } }),
+    route.fulfill({ json: { network: "mainnet", operationsEnabled: true, solverReleaseId: "browser-served-test", solverProtocol: "pqb-v1" } }),
   );
   await page.route("**/v1/rates", (route) => route.fulfill({ json: { submit_fee_rate: 1 } }));
   await page.route("**/v1/payment-utxos", async (route) => {

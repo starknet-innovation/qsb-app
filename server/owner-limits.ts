@@ -1,5 +1,5 @@
 import type { Job } from "../src/lib/model";
-import { gpuSpendLimits } from "./gpu-spend";
+import { SUBMISSION_RESERVATION_SECONDS } from "./gpu-spend";
 import { Conflict, type AtomicWrite, type Row, type Store } from "./store";
 
 /**
@@ -27,8 +27,8 @@ function positive(env: Env, name: string): number | null {
   return Number(value);
 }
 
-/** One paid submission's reservation. A smaller owner budget could never admit a withdrawal. */
-export const MIN_OWNER_GPU_SECONDS = Math.ceil(gpuSpendLimits.executionTimeoutMs / 1000);
+/** One submission's reservation. A smaller owner budget could never admit a withdrawal. */
+export const MIN_OWNER_GPU_SECONDS = SUBMISSION_RESERVATION_SECONDS;
 
 function gpuSeconds(env: Env): number | null {
   const max = positive(env, "QSB_OWNER_MAX_GPU_SECONDS");
@@ -205,6 +205,7 @@ export class OwnerGpuBudget {
     job: Job,
     reservedSeconds: number,
     reserve: (job: Job) => void,
+    endpoint: AtomicWrite,
   ): Promise<boolean> {
     for (let attempt = 0; attempt < 5; attempt++) {
       const total = this.total(job, reservedSeconds);
@@ -223,12 +224,18 @@ export class OwnerGpuBudget {
         await this.store.atomicPut([
           { row: { ...row, version: version + 1, job: next }, expected: version },
           { row: budget, expected: this.row?.version },
+          endpoint,
         ]);
       } catch (error) {
         // A changed job row (a pause, say) fails as a plain save would.
         if (!(error instanceof Conflict)) throw error;
         if ((await this.store.get(row.pk, row.sk))?.version !== version) throw error;
-        this.row = await this.store.get(this.pk, GPU_SECONDS_SK);
+        if ((await this.store.get(endpoint.row.pk, endpoint.row.sk))?.version !== endpoint.expected)
+          throw new EndpointAdmissionChanged();
+        const latest = await this.store.get(this.pk, GPU_SECONDS_SK);
+        // DynamoDB may report a transaction conflict before the other write commits.
+        if (latest?.version === this.row?.version) throw new EndpointAdmissionChanged();
+        this.row = latest;
         continue;
       }
       this.row = budget;
@@ -240,9 +247,11 @@ export class OwnerGpuBudget {
   }
 }
 
+export class EndpointAdmissionChanged extends Error {}
+
 /**
  * Save a paid submission's intent before its POST: `reserve` records the per-job reservation and the
- * never-resubmit marker. Without an owner budget this is the plain conditional job write.
+ * never-resubmit marker. The endpoint claim and any owner charge commit with it.
  */
 export async function saveGpuReservation(
   store: Store,
@@ -252,9 +261,18 @@ export async function saveGpuReservation(
   reservedSeconds: number,
   budget: OwnerGpuBudget | null,
   reserve: (job: Job) => void,
+  endpoint: AtomicWrite,
 ): Promise<boolean> {
-  if (budget) return budget.save(row, version, job, reservedSeconds, reserve);
+  if (budget) return budget.save(row, version, job, reservedSeconds, reserve, endpoint);
+  const next = structuredClone(job);
+  reserve(next);
+  try {
+    await store.atomicPut([{ row: { ...row, version: version + 1, job: next }, expected: version }, endpoint]);
+  } catch (error) {
+    if (error instanceof Conflict && (await store.get(row.pk, row.sk))?.version === version)
+      throw new EndpointAdmissionChanged();
+    throw error;
+  }
   reserve(job);
-  await store.put({ ...row, version: version + 1, job }, version);
   return true;
 }

@@ -4,26 +4,35 @@ variable "build_manifest_path" {
   description = "Optional build manifest path; artifact hashes are always checked against this module's .build directory."
 }
 locals {
-  artifacts               = "${path.module}/.build"
-  build                   = jsondecode(file("${local.artifacts}/manifest.json"))
-  checked_build           = var.build_manifest_path != null ? jsondecode(file(var.build_manifest_path)) : local.build
-  workflow_arn            = "arn:${data.aws_partition.current.partition}:states:${var.region}:${var.aws_account_id}:stateMachine:${var.name}-withdrawal"
-  solver_release_id       = try(local.build.identities.solver.id, "")
-  compute                 = var.batch_job_queue != "" && var.batch_job_definition != "" && var.batch_job_bucket != ""
-  gpu_spend               = jsondecode(file("${path.module}/../server/gpu-spend.json"))
-  gpu_capacity            = jsondecode(file("${path.module}/../server/aws-batch-capacity.json"))
-  gpu_vcpu_ceiling        = local.gpu_capacity.vcpusPerWorkerBudget * local.gpu_spend.workersMax
-  gpu_fallback_types      = [for name, host in local.gpu_capacity.instanceTypes : name if host.vcpus <= local.gpu_vcpu_ceiling / 2]
-  gpu_instance_types      = length(local.gpu_fallback_types) > 0 ? local.gpu_fallback_types : [for name, host in local.gpu_capacity.instanceTypes : name if host.vcpus <= local.gpu_vcpu_ceiling]
-  gpu_largest_host_vcpus  = max([for name in local.gpu_instance_types : local.gpu_capacity.instanceTypes[name].vcpus]...)
-  gpu_allocation_strategy = length(local.gpu_instance_types) > 1 ? "BEST_FIT_PROGRESSIVE" : "BEST_FIT"
-  gpu_max_vcpus           = local.gpu_vcpu_ceiling - (length(local.gpu_instance_types) > 1 ? local.gpu_largest_host_vcpus : 0)
-  gpu_parallel_slots      = min(local.gpu_spend.workersMax, floor(local.gpu_max_vcpus / local.gpu_largest_host_vcpus))
+  artifacts     = "${path.module}/.build"
+  build         = jsondecode(file("${local.artifacts}/manifest.json"))
+  checked_build = var.build_manifest_path != null ? jsondecode(file(var.build_manifest_path)) : local.build
+  workflow_arn  = "arn:${data.aws_partition.current.partition}:states:${var.region}:${var.aws_account_id}:stateMachine:${var.name}-withdrawal"
+  # The GPU provider's four settings, counted only: all of them configure the provider, none leaves it off
+  # (terraform_data.release refuses anything between). check-single-pipeline.py keeps this the list's only use.
+  runpod_bindings = compact([var.runpod_endpoint_id, var.runpod_api_key_secret_arn, var.grinder_image, var.grinder_commit])
+  compute         = length(local.runpod_bindings) == 4
+  gpu_spend       = jsondecode(file("${path.module}/../server/gpu-spend.json"))
+  # The endpoint-ID and image patterns and the release-ID prefix, shared with the registry and plan checks.
+  grinder_identifiers = jsondecode(file("${path.module}/../server/grinder-identifiers.json"))
+  pqb_commit          = jsondecode(file("${path.module}/../src/pqb-core/provenance.json")).commit
+  grinder_contract    = sha256(jsonencode(jsondecode(file("${path.module}/../contracts/pqb-grinder-v1.json"))))
+  # The one servable release binds the upstream commit and canonical search contract digest.
+  # The build must record it (terraform_data.release), and the stack serves it only when a GPU provider is
+  # configured: an empty ID refuses new withdrawals.
+  grinder_release_id = "${local.grinder_identifiers.releaseIdPrefix}${sha256(jsonencode([local.pqb_commit, local.grinder_contract]))}"
+  solver_release_id  = local.compute ? local.grinder_release_id : ""
+  # One paid submission's reservation, as server/gpu-spend.ts derives it: a worker start-up, the
+  # execution timeout and the worker's idle wait after it.
+  submission_reservation_seconds = local.gpu_spend.maxInitSeconds + ceil(local.gpu_spend.executionTimeoutMs / 1000) + local.gpu_spend.maxIdleSeconds
   gpu_limit_env = {
     GPU_WORKERS_MAX          = tostring(local.gpu_spend.workersMax)
     GPU_WORKERS_MIN          = tostring(local.gpu_spend.workersMin)
     GPU_EXECUTION_TIMEOUT_MS = tostring(local.gpu_spend.executionTimeoutMs)
-    MAX_JOB_GPU_SECONDS      = tostring(local.gpu_spend.maxJobGpuSeconds)
+    GPU_MAX_IDLE_SECONDS     = tostring(local.gpu_spend.maxIdleSeconds)
+    GPU_MAX_INIT_SECONDS     = tostring(local.gpu_spend.maxInitSeconds)
+    MAX_JOB_USD              = tostring(local.gpu_spend.maxJobUsd)
+    MIN_USD_PER_GPU_HOUR     = tostring(local.gpu_spend.minUsdPerGpuHour)
   }
   # Unset switches add no keys, so a default plan leaves both environments as they were.
   owner_limit_env = merge(
@@ -32,7 +41,7 @@ locals {
     var.owner_max_gpu_seconds == null ? {} : { QSB_OWNER_MAX_GPU_SECONDS = tostring(var.owner_max_gpu_seconds) },
   )
   # The webhook dispatcher (webhooks.tf) gets the same role, log group and error alarm as the others, only when enabled.
-  functions = toset(concat(["api", "coordinator", "reference"], var.webhook_dispatcher_enabled ? ["webhooks"] : []))
+  functions = toset(concat(["api", "coordinator"], var.webhook_dispatcher_enabled ? ["webhooks"] : []))
   mime = {
     html = "text/html; charset=utf-8", js = "application/javascript", mjs = "application/javascript",
     css  = "text/css", json = "application/json", svg = "image/svg+xml", wasm = "application/wasm",
@@ -43,24 +52,20 @@ resource "terraform_data" "release" {
   input = var.source_commit
   lifecycle {
     precondition {
-      condition     = local.gpu_parallel_slots >= 1
-      error_message = "The selected A10G host must fit within the existing GPU pool vCPU ceiling."
-    }
-    precondition {
       condition     = local.build.commit == var.source_commit && local.build.clean && local.build.network == var.network
       error_message = "Rebuild from the requested clean commit and matching network before deployment."
     }
     precondition {
-      condition     = var.solver_release_id == local.solver_release_id && try(local.checked_build.commit == local.build.commit && local.checked_build.identities.solver == local.build.identities.solver && local.checked_build.identities.reference.appCommit == var.source_commit && local.checked_build.identities.reference.artifact == "reference.zip" && local.checked_build.identities.reference.sha256 == local.build.files["reference.zip"], false)
-      error_message = "Rebuild with the selected --solver-release and matching CPU artifact; deployment identities must come from that build."
+      condition     = try(local.build.identities.solver.id == local.grinder_release_id && local.checked_build.commit == local.build.commit && local.checked_build.identities.solver == local.build.identities.solver, false)
+      error_message = "Rebuild from this commit: the build must record the pinned grinder release; deployment identities must come from that build."
     }
     precondition {
       condition     = alltrue([for name, hash in local.build.files : filesha256("${local.artifacts}/${name}") == hash]) && toset(fileset("${local.artifacts}/frontend", "**")) == toset(local.build.frontend_files)
       error_message = "Build artifacts changed or frontend files were added/removed; rebuild."
     }
     precondition {
-      condition     = length(compact([var.batch_job_queue, var.batch_job_definition, var.batch_job_bucket])) == 0 || length(compact([var.batch_job_queue, var.batch_job_definition, var.batch_job_bucket])) == 3
-      error_message = "Supply all three AWS Batch bindings, or none."
+      condition     = contains([0, 4], length(local.runpod_bindings))
+      error_message = "Supply the Runpod endpoint, its API key secret, the grinder image and its pqb commit together, or none of them."
     }
   }
 }

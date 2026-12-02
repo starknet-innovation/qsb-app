@@ -44,6 +44,8 @@ export const apiErrorCodes = {
     "The deployment's owner-limit settings are malformed, so this action is refused.",
   vault_invalid:
     "The vault's ownership, funding state or script commitment is wrong.",
+  vault_not_served:
+    "The vault's protocol isn't served by this deployment, which serves PQB vaults only. Nothing was registered, recorded or sent.",
   vault_script_registered:
     "Another vault on this deployment, of any address, already has this script. A new vault with it isn't registered, and a vault whose script another vault holds takes no deposit. Nothing was written or sent.",
   vault_secrets_reused:
@@ -69,7 +71,7 @@ export const apiErrorCodes = {
   withdrawal_invalid:
     "The withdrawal doesn't match the vault's deposit, or its destination or amounts don't balance.",
   solver_not_served:
-    "The requested solver release isn't served by this deployment. Nothing was reserved.",
+    "The requested solver release, or any solver for the vault's protocol, isn't served by this deployment. Nothing was reserved.",
   solved_result_unavailable: "No solved result is available for this job.",
   reconcile_required:
     "An unknown compute submission must be reconciled before the job can resume.",

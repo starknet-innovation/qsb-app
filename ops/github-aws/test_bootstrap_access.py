@@ -32,7 +32,7 @@ class BootstrapAnalyzerReadiness(unittest.TestCase):
         inventory = dict(account=ACCOUNT, region='eu-west-2',
             subject='repo:example/qsb:ref:refs/heads/main', state_bucket='qsb-test-state',
             distributions=['TESTCDN'], apis=['testapi'], origin_access_controls=['TESTOAC'],
-            response_headers_policies=['TESTHEADERS'], api_functions=['qsb-test-api'], operator_user='qsb-operator-user', gpu_vpc='vpc-0test')
+            response_headers_policies=['TESTHEADERS'], api_functions=['qsb-test-api'], operator_user='qsb-operator-user')
         if permission_set:
             del inventory['operator_user']
             inventory['operator_sso_permission_set'] = permission_set
@@ -162,7 +162,7 @@ class BootstrapAnalyzerReadiness(unittest.TestCase):
             (('iam', 'list-roles'), {'Roles': [{'RoleName': 'qsb-operator'}]}),
             (('iam', 'list-users'), {'Users': [{'UserName': 'qsb-operator-user'}]}),
             (('iam', 'list-policies'), {'Policies': [{'PolicyName': 'qsb-runtime-boundary'},
-                                                   {'PolicyName': 'qsb-gpu-boundary'}]}),
+                                                   {'PolicyName': 'qsb-operator-1'}]}),
         ]
         for key, response in clashes:
             with self.subTest(key=key), self.assertRaisesRegex(SystemExit, 'Already exists, inspect before updating'):
@@ -209,9 +209,8 @@ class BootstrapAnalyzerReadiness(unittest.TestCase):
         out = access(dict(account=ACCOUNT, region='eu-west-2', subject='repo:example/qsb:ref:refs/heads/main',
                           state_bucket='qsb-test-state', distributions=['TESTCDN'], apis=['testapi'],
                           origin_access_controls=['TESTOAC'], response_headers_policies=['TESTHEADERS'], api_functions=['qsb-test-api'],
-                          operator_user='qsb-operator-user', gpu_vpc='vpc-0test'))
-        docs = {'qsb-gpu-boundary': out['gpu_boundary']['document'],
-                'qsb-viewonly-1': out['viewonly']['policies'][0],
+                          operator_user='qsb-operator-user'))
+        docs = {'qsb-viewonly-1': out['viewonly']['policies'][0],
                 **{f'qsb-operator-{i}': d for i, d in enumerate(out['operator']['policies'], 1)}}
         # Defaults differ per policy, so a check that always reads v1 fails.
         default = {n: ('v2' if n == 'qsb-operator-2' else 'v1') for n in docs}
@@ -257,7 +256,7 @@ class BootstrapAnalyzerReadiness(unittest.TestCase):
             self.assertNotIn(('iam', write), self.calls)
         self.assertEqual(self.calls.count(('iam', 'create-role')), 2)
         self.assertEqual(self.calls.count(('iam', 'attach-role-policy')), 4)
-        self.assertEqual(self.calls.count(('iam', 'get-policy-version')), 4)
+        self.assertEqual(self.calls.count(('iam', 'get-policy-version')), 3)
 
     def with_roles(self, responses, **role):
         """Add an existing qsb-viewonly role to a partial run, optionally drifted."""
@@ -265,7 +264,7 @@ class BootstrapAnalyzerReadiness(unittest.TestCase):
         out = access(dict(account=ACCOUNT, region='eu-west-2', subject='repo:example/qsb:ref:refs/heads/main',
                           state_bucket='qsb-test-state', distributions=['TESTCDN'], apis=['testapi'],
                           origin_access_controls=['TESTOAC'], response_headers_policies=['TESTHEADERS'], api_functions=['qsb-test-api'],
-                          operator_user='qsb-operator-user', gpu_vpc='vpc-0test'))
+                          operator_user='qsb-operator-user'))
         spec = out['viewonly']
         responses[('iam', 'list-roles')] = {'Roles': [{'RoleName': 'qsb-viewonly', 'Path': '/qsb/bootstrap/'}]}
         responses[('iam', 'get-role')] = {'Role': {'Path': role.get('path', '/qsb/bootstrap/'),
@@ -288,10 +287,8 @@ class BootstrapAnalyzerReadiness(unittest.TestCase):
         self.assertEqual(self.calls.count(('iam', 'attach-role-policy')), 3)
 
     def test_resume_accepts_the_expected_uses_of_existing_policies(self):
-        # Today's live shape: the GPU roles carry the GPU boundary, and each access policy is on its own role.
-        responses = self.with_roles(self.partial_run(
-            boundary_of={'qsb-gpu-boundary': ['qsb-gpu-instance', 'qsb-gpu-job', 'qsb-gpu-execution', 'qsb-gpu-watchdog']},
-            attached_to={'qsb-viewonly-1': ['qsb-viewonly']}))
+        # The live shape: each access policy is on its own role, and none is a permissions boundary.
+        responses = self.with_roles(self.partial_run(attached_to={'qsb-viewonly-1': ['qsb-viewonly']}))
         self.bootstrap([{'status': 'ACTIVE'}], resume=True, responses_override=responses)
         self.assertEqual(self.calls.count(('iam', 'create-role')), 1)
 
@@ -313,9 +310,9 @@ class BootstrapAnalyzerReadiness(unittest.TestCase):
                                ({'keys': [{'AccessKeyId': 'AKIAEXAMPLE'}]}, 'has access keys'),
                                ({'versions': [{'VersionId': 'v1'}, {'VersionId': 'v2'}]}, 'more than one version'),
                                ({'attached_to': {'qsb-operator-1': ['someone-else']}}, 'attached outside its own role'),
-                               ({'attached_to': {'qsb-gpu-boundary': ['qsb-gpu-job']}}, 'attached outside its own role'),
-                               ({'boundary_of': {'qsb-operator-1': ['qsb-gpu-job']}}, 'boundary outside the GPU roles'),
-                               ({'boundary_of': {'qsb-gpu-boundary': ['qsb-research-api']}}, 'boundary outside the GPU roles'),
+                               ({'attached_to': {'qsb-viewonly-1': ['qsb-operator']}}, 'attached outside its own role'),
+                               ({'boundary_of': {'qsb-operator-1': ['qsb-research-api']}}, 'used as a permissions boundary'),
+                               ({'boundary_of': {'qsb-viewonly-1': ['qsb-viewonly']}}, 'used as a permissions boundary'),
                                ({'service': [{'ServiceSpecificCredentialId': 'ACCA'}]}, 'has service credentials'),
                                ({'certs': [{'CertificateId': 'CERT'}]}, 'has signing certificates'),
                                ({'ssh': [{'SSHPublicKeyId': 'APKAEXAMPLE'}]}, 'has SSH keys'),

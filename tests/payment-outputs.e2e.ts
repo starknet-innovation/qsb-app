@@ -130,7 +130,7 @@ test("an output a read drops isn't still counted as chosen", async ({ page }) =>
   await dialog.getByLabel("Deposit amount (BTC)").fill("0.0005");
   await dialog.getByLabel("Miner fee rate (sat/vB)").fill("2");
   await expect(dialog).not.toContainText("Choose at most eight payment outputs.");
-  await expect(dialog).toContainText(/Estimated size \d+ vB/);
+  await expect(dialog).toContainText(/Estimated size [\d,]+ vB/);
   // Output 7 comes back: it was dropped from the choice, so it isn't chosen behind the user's back.
   await dialog.getByRole("button", { name: "Refresh outputs" }).click();
   await expect(outputs(page)).toHaveCount(9);

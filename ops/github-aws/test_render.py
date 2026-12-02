@@ -56,24 +56,31 @@ class SinglePipelinePolicies(unittest.TestCase):
         self.assertEqual([s['Sid'] for s in empty['deploy']['Statement']], [s['Sid'] for s in self.policies['deploy']['Statement']])
 
     def test_removed_services_have_no_deploy_or_runtime_actions(self):
-        removed = {'ec2', 'backup', 'sqs', 'events', 'ecr', 'apigateway'}
+        removed = {'ec2', 'backup', 'sqs', 'events', 'ecr', 'ecs', 'batch', 'apigateway'}
         for kind in ('deploy', 'boundary'):
             for statement in self.policies[kind]['Statement']:
                 if statement['Effect'] == 'Allow':
                     for action in statement['Action']:
                         self.assertNotIn(action.split(':')[0], removed, (kind, action))
-        # The only secret any runtime role may ever read is the API's MARA Slipstream credential.
+        # The only secrets any runtime role may ever read: the API's MARA Slipstream credential and the
+        # coordinator's Runpod API key, each from its own function only.
         secret = [s for s in self.policies['boundary']['Statement'] if any(a.startswith('secretsmanager:') for a in s['Action'])]
-        self.assertEqual(secret, [{'Sid': 'MinerCredential', 'Effect': 'Allow', 'Action': ['secretsmanager:GetSecretValue'],
-                                   'Resource': ['arn:aws:secretsmanager:eu-west-2:123456789012:secret:qsb/slipstream-??????'],
-                                   'Condition': {'ArnEquals': {
-                                       'aws:PrincipalArn': ['arn:aws:iam::123456789012:role/qsb/runtime/qsb-test-api'],
-                                       'lambda:SourceFunctionArn': ['arn:aws:lambda:eu-west-2:123456789012:function:qsb-test-api']}}}])
+        self.assertEqual(secret, [
+            {'Sid': 'MinerCredential', 'Effect': 'Allow', 'Action': ['secretsmanager:GetSecretValue'],
+             'Resource': ['arn:aws:secretsmanager:eu-west-2:123456789012:secret:qsb/slipstream-??????'],
+             'Condition': {'ArnEquals': {
+                 'aws:PrincipalArn': ['arn:aws:iam::123456789012:role/qsb/runtime/qsb-test-api'],
+                 'lambda:SourceFunctionArn': ['arn:aws:lambda:eu-west-2:123456789012:function:qsb-test-api']}}},
+            {'Sid': 'GpuProviderCredential', 'Effect': 'Allow', 'Action': ['secretsmanager:GetSecretValue'],
+             'Resource': ['arn:aws:secretsmanager:eu-west-2:123456789012:secret:qsb/runpod-??????'],
+             'Condition': {'ArnEquals': {
+                 'aws:PrincipalArn': ['arn:aws:iam::123456789012:role/qsb/runtime/qsb-test-coordinator'],
+                 'lambda:SourceFunctionArn': ['arn:aws:lambda:eu-west-2:123456789012:function:qsb-test-coordinator']}}}])
         self.assertFalse(any(a in ('*', 'kms:*', 'kms:Decrypt') for s in self.policies['boundary']['Statement'] for a in s['Action']))
 
     def test_only_registered_api_functions_may_read_the_miner_credential(self):
         # The names are known before any apply, so a missing or malformed list stops the render.
-        for names in (None, [], ['qsb-*-api'], ['qsb-app'], ['qsb-gpu-x-api'], 'qsb-app-api'):
+        for names in (None, [], ['qsb-*-api'], ['qsb-app'], ['app-api'], 'qsb-app-api'):
             inventory = {k: v for k, v in self.inventory.items() if k != 'api_functions'}
             if names is not None:
                 inventory['api_functions'] = names
@@ -100,23 +107,30 @@ class SinglePipelinePolicies(unittest.TestCase):
                     if 'InstanceProfile' in action:
                         self.assertEqual(action, 'iam:ListInstanceProfilesForRole')
 
-    def test_batch_boundary_limits_paid_jobs_and_s3_prefixes(self):
-        self.assertEqual(self.statement('boundary','BatchSubmit')['Resource'], ['arn:aws:batch:eu-west-2:123456789012:job-queue/qsb-gpu','arn:aws:batch:eu-west-2:123456789012:job-definition/qsb-gpu-solver:*'])
-        self.assertEqual(self.statement('boundary','GpuInputs')['Action'], ['s3:PutObject'])
-        self.assertEqual(self.statement('boundary','GpuOutputs')['Action'], ['s3:GetObject'])
-        self.assertEqual(self.statement('boundary','BatchCancel')['Condition'], {'StringEquals':{'aws:ResourceTag/Project':'qsb-gpu'}})
+    def test_api_functions_refuse_malformed_and_gpu_stack_names(self):
+        for names in ([], ['qsb-test'], ['other-test-api'], ['qsb-gpu-test-api']):
+            with self.subTest(names=names), self.assertRaisesRegex(SystemExit, 'needs api_functions'):
+                render(dict(self.inventory, api_functions=names))
 
-    def test_batch_read_tag_and_artifact_resources_are_exact(self):
-        expected = {
-            'BatchRead': (['batch:DescribeJobs','batch:DescribeJobDefinitions','batch:DescribeJobQueues','batch:DescribeComputeEnvironments','batch:ListJobs'], ['*'], {'StringEquals':{'aws:RequestedRegion':'eu-west-2'}}),
-            'BatchTag': (['batch:TagResource'], ['arn:aws:batch:eu-west-2:123456789012:job/*', 'arn:aws:batch:eu-west-2:123456789012:job-queue/qsb-gpu', 'arn:aws:batch:eu-west-2:123456789012:job-definition/qsb-gpu-solver:*'], {'StringEquals':{'aws:RequestTag/Project':'qsb-gpu'},'ForAllValues:StringEquals':{'aws:TagKeys':['Project','QsbRequest','InputSha256']}}),
-            'GpuInputs': (['s3:PutObject'], ['arn:aws:s3:::qsb-gpu-123456789012-eu-west-2-jobs/inputs/*'], None),
-            'GpuOutputs': (['s3:GetObject'], ['arn:aws:s3:::qsb-gpu-123456789012-eu-west-2-jobs/outputs/*'], None),
-        }
-        for sid, (actions, resources, condition) in expected.items():
-            statement = {'Sid':sid, 'Effect':'Allow', 'Action':actions, 'Resource':resources}
-            if condition is not None: statement['Condition'] = condition
-            self.assertEqual(self.statement('boundary',sid), statement)
+    def test_each_registered_stacks_coordinator_alone_reads_the_runpod_key(self):
+        two = render(dict(self.inventory, api_functions=['qsb-test-api', 'qsb-app-api']))
+        grant = next(s for s in two['boundary']['Statement'] if s['Sid'] == 'GpuProviderCredential')
+        self.assertEqual(grant['Condition'], {'ArnEquals': {
+            'aws:PrincipalArn': ['arn:aws:iam::123456789012:role/qsb/runtime/qsb-test-coordinator',
+                                 'arn:aws:iam::123456789012:role/qsb/runtime/qsb-app-coordinator'],
+            'lambda:SourceFunctionArn': ['arn:aws:lambda:eu-west-2:123456789012:function:qsb-test-coordinator',
+                                         'arn:aws:lambda:eu-west-2:123456789012:function:qsb-app-coordinator']}})
+        # The deployer never reads a secret itself, and the two grants never name each other's secret or function.
+        self.assertFalse(any(a.startswith('secretsmanager:') for s in two['deploy']['Statement'] for a in s['Action']))
+        miner = next(s for s in two['boundary']['Statement'] if s['Sid'] == 'MinerCredential')
+        self.assertFalse(any('coordinator' in v for values in miner['Condition']['ArnEquals'].values() for v in values))
+        self.assertFalse(any(v.endswith('-api') for values in grant['Condition']['ArnEquals'].values() for v in values))
+
+    def test_runtime_roles_reach_no_s3_and_no_batch(self):
+        for statement in self.policies['boundary']['Statement']:
+            for action in statement['Action']:
+                self.assertNotIn(action.split(':')[0], {'s3', 'batch'}, statement['Sid'])
+        self.assertNotIn('qsb-gpu', json.dumps(self.policies))
 
     def test_role_passing_only_to_retained_execution_services(self):
         passing = self.statement('deploy', 'PassRuntimeRoles')
@@ -266,8 +280,7 @@ class SinglePipelinePolicies(unittest.TestCase):
         principals = self.statement('deploy', 'OnlyRequiredLambdaPrincipals')
         self.assertEqual((principals['Effect'], principals['Action'], principals['Resource']),
                          ('Deny', ['lambda:AddPermission'], ['*']))
-        self.assertEqual(principals['Condition'], {'StringNotEquals': {
-            'lambda:Principal': ['cloudfront.amazonaws.com', 'events.amazonaws.com']}})
+        self.assertEqual(principals['Condition'], {'StringNotEquals': {'lambda:Principal': ['cloudfront.amazonaws.com']}})
 
 
 if __name__ == '__main__':

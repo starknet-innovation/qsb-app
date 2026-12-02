@@ -429,4 +429,23 @@ describe("OpenAPI document", () => {
       expect([...schema.required].sort()).toEqual(Object.keys(body).sort());
     }
   });
+
+  it("documents that only PQB vaults are served, and the price a withdrawal's GPU cap is derived from", () => {
+    const schemas = document.components.schemas;
+    expect(schemas.ApiErrorCode.enum).toContain("vault_not_served");
+    for (const [path, method] of [["/vaults", "post"], ["/vaults/{id}/fund", "post"], ["/vaults/{id}/fund/submit", "post"],
+      ["/vaults/{id}/fund/resubmit", "post"], ["/vaults/{id}/fund/signed", "get"]] as const) {
+      const conflict = JSON.stringify(document.paths[path][method].responses["409"]);
+      expect(conflict, `${method} ${path}`).toContain("vault_not_served");
+    }
+    expect(JSON.stringify(document.paths["/jobs"].post.responses["503"])).toContain("solver_not_served");
+    expect(JSON.stringify(schemas.GetConfigResponse.properties.solverProtocol)).toContain('"const":"pqb-v1"');
+    expect(JSON.stringify(schemas.GetConfigResponse.properties.solverProtocol)).not.toContain("qsb-config-a-v1");
+    const job = schemas.Job.properties;
+    expect(job.gpuUsdPerHour).toMatchObject({ type: "number", exclusiveMinimum: 0 });
+    expect(job.gpuPriceReadAt).toMatchObject({ type: "string" });
+    expect(job.gpuCapSeconds).toMatchObject({ type: "integer", minimum: 0 });
+    for (const field of ["gpuUsdPerHour", "gpuPriceReadAt", "gpuCapSeconds"]) expect(schemas.Job.required ?? []).not.toContain(field);
+    expect(JSON.stringify(job.usage)).not.toMatch(/AWS Batch|stoppedAt|startedAt/);
+  });
 });

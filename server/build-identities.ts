@@ -1,28 +1,16 @@
-import { execFileSync } from "node:child_process";
 import { assertPaidSolverContract, fingerprint, solverRelease } from "../src/lib/provenance";
 
-/** Build output identities; source selection is explicit, never the historical default. */
-export function buildIdentities(solverId: string, appCommit: string, referenceSha256: string) {
-  if (!/^[a-f0-9]{40}$/.test(appCommit) || !/^[a-f0-9]{64}$/.test(referenceSha256))
-    throw new Error("InvalidBuildIdentity");
+/** Build output identities: the solver release is named explicitly, never defaulted. */
+export function buildIdentities(solverId: string) {
   const descriptor = solverId ? solverRelease(solverId) : null;
-  if (descriptor && (!("schemaVersion" in descriptor) || descriptor.schemaVersion !== 3))
+  if (descriptor && (!("schemaVersion" in descriptor) || descriptor.schemaVersion !== 4))
     throw new Error("SolverDeploymentContractRequired");
   if (descriptor) assertPaidSolverContract(descriptor);
   return {
-    solver: descriptor && "solverCommit" in descriptor ? {
+    solver: descriptor && "grinderCommit" in descriptor ? {
       id: descriptor.id,
-      image: descriptor.image,
-      solverCommit: descriptor.solverCommit,
+      grinderCommit: descriptor.grinderCommit,
       descriptorHash: fingerprint(descriptor),
     } : null,
-    reference: { appCommit, artifact: "reference.zip", sha256: referenceSha256 },
   };
-}
-
-/** Only the committed CPU source closure belongs in the Lambda archive. */
-export function referenceFiles(root: string): string[] {
-  return execFileSync("git", ["ls-files", "--", "worker/cpu"], { cwd: root, encoding: "utf8" })
-    .trim().split("\n")
-    .filter((name) => /^worker\/cpu\/(?:[^/]+\.py|LICENSE)$/.test(name));
 }

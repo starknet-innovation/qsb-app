@@ -21,11 +21,7 @@ resource "aws_iam_role_policy" "operator_reconcile" {
       [for statement in jsondecode(file("${path.module}/policies/operator-reconcile-records.json")) : merge(statement, {
         Resource = "arn:${data.aws_partition.current.partition}:dynamodb:${var.region}:${var.aws_account_id}:table/${aws_dynamodb_table.records.name}"
       })],
-      [{ Sid = "StartCoordinator", Effect = "Allow", Action = ["states:StartExecution"], Resource = local.workflow_arn }],
-      [for statement in [
-        { Effect = "Allow", Action = ["batch:DescribeJobs", "batch:ListJobs", "batch:DescribeJobQueues"], Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = var.region } } },
-        { Effect = "Allow", Action = "s3:GetObject", Resource = "arn:aws:s3:::${var.batch_job_bucket}/outputs/*" }
-      ] : statement if local.compute]
+      [{ Sid = "StartCoordinator", Effect = "Allow", Action = ["states:StartExecution"], Resource = local.workflow_arn }]
     )
   })
 }

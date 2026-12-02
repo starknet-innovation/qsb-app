@@ -17,6 +17,7 @@ import { QsbClient, type QsbClientOptions, type AuthorizationStore, type Externa
 import { nodeQsb, type LocalQsb } from "./recovery-runtime";
 import { loopbackTestSigner } from "./test-signer";
 import { createSessionClient } from "../src/lib/session";
+import configAVault from "./fixtures/config-a-vault/vault.json";
 
 const opts = { allowUnknownInputs: true, allowUnknownOutputs: true };
 const GENESIS = "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f";
@@ -174,11 +175,13 @@ export function wallet(chain: FakeChain, values = [300000n, 50000n]) {
 export async function solve(store: MemoryStore, owner: string, jobId: string) {
   const row = (await store.get(`OWNER#${owner}`, `JOB#${jobId}`))!;
   const job = row.job as Job;
+  // A PQB solution's shape: 8 round-1 and 9 round-2 slots with their hit lines. Not a real hit.
   const solution = {
     sequence: 2147483648,
     locktime: 500000000,
-    round1: [0, 1, 2, 3, 4, 5, 6, 7, 8],
+    round1: [0, 1, 2, 3, 4, 5, 6, 7],
     round2: [10, 11, 12, 13, 14, 15, 16, 17, 18],
+    pqb: { pinning: "2147483648 500000000 0 0 0 1", round0: "0,1,2,3,4,5,6,7 0 0 0 1", round1: "2,3,4,5,6,7,8,9,10 0 0 0 1" },
   };
   await store.put(
     { ...row, version: row.version + 1, job: { ...job, status: "awaiting_authorization", stage: "verification", solution } },
@@ -243,8 +246,9 @@ export async function managedProviders(w: ReturnType<typeof world>, owner: Retur
     },
     authorizeWithdrawal: async request => qsb.assembleQsb(state.get(request.vault.scriptHash)!, request.solved.manifest, request.solved.solution),
   };
-  const generate = async (config: "A" | "PQB" = "A"): Promise<VaultDescriptor> => {
-    const { stateJson, ...descriptor } = await qsb.generateQsb(config);
+  // A Config A vault comes from tests/fixtures/config-a-vault: no deployment generates one.
+  const generate = async (config: "A" | "PQB" = "PQB"): Promise<VaultDescriptor> => {
+    const { stateJson, ...descriptor } = config === "A" ? configAVault : await qsb.generateQsb();
     state.set(descriptor.scriptHash, stateJson);
     return { config, ...descriptor };
   };

@@ -1,12 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { nodeQsb } from "./recovery-runtime";
+import configAVault from "./fixtures/config-a-vault/vault.json";
 import { publicRuntime } from "../sdk/public-runtime";
 import { withVaultConfiguration } from "../src/lib/provenance";
 
 it("validates Config A public state with exact integers before it can be registered or funded", async () => {
-  const external = nodeQsb();
-  const { stateJson: _secret, ...descriptor } = await external.generateQsb();
-  external.lockQsb();
+  const { stateJson: _secret, ...descriptor } = configAVault;
   const vault = withVaultConfiguration({ ...descriptor, id: crypto.randomUUID(), name: "public",
     createdAt: new Date().toISOString(), config: "A", network: "mainnet", status: "unfunded",
     paymentAddress: "bc1qxvenxvenxvenxvenxvenxvenxvenxven2ymjt8" });
@@ -44,9 +42,7 @@ vi.mock("node:fs/promises", async importOriginal => {
 afterEach(() => { faults.load = false; faults.source = false; });
 
 it.each(["load", "source"] as const)("retries the same public operation after a transient %s initialization failure", async failure => {
-  const external = nodeQsb();
-  const { stateJson: _secret, ...descriptor } = await external.generateQsb();
-  external.lockQsb();
+  const { stateJson: _secret, ...descriptor } = configAVault;
   const vault = withVaultConfiguration({ ...descriptor, id: crypto.randomUUID(), name: "retry",
     createdAt: new Date().toISOString(), config: "A", network: "mainnet", status: "unfunded",
     paymentAddress: "bc1qxvenxvenxvenxvenxvenxvenxvenxven2ymjt8" });

@@ -1,4 +1,16 @@
 import { validatePqbPublicState } from "./pqb";
+/** What binds a paid Runpod request to its result. Saved before the POST. */
+export type ProviderSubmissionIdentity = {
+  endpointId: string;
+  /** Sent in the worker input and echoed in its output. */
+  requestToken: string;
+  /** Digest of the request's identifying fields (contracts/pqb-grinder-v1.json `inputDigest`), echoed in the output. */
+  inputSha256: string;
+  /** The request's `policy.executionTimeout` and `policy.ttl`, as sent. */
+  executionTimeoutMs: number;
+  ttlMs: number;
+};
+/** The request identity an AWS Batch submission saved. Read only to recognise such a row. */
 export type BatchSubmissionIdentity = {
   jobName: string;
   inputSha256: string;
@@ -6,38 +18,45 @@ export type BatchSubmissionIdentity = {
   queue: string;
   definition: string;
 };
+/** The provider of every paid submission this deployment makes. */
+export const COMPUTE_PROVIDER = "runpod-serverless" as const;
 /** One paid chunk submission in a parallel search. Saved before its POST; never replayed. */
 export type SearchSlot = {
   stage: "pinning" | "round1" | "round2";
   attempt: number;
+  providerSubmission?: ProviderSubmissionIdentity;
+  /** Present on a slot an AWS Batch deployment wrote. Such a slot is never polled or repeated. */
   batchSubmission?: BatchSubmissionIdentity;
   submissionStartedAt: string;
   searchEpoch?: number;
-  /** Set once SubmitJob returns. A slot without one has an unknown paid outcome. */
+  /** The provider's job ID, set once the POST returns. A slot without one has an unknown paid outcome. */
   runpodId?: string;
   /** Stamped from an explicit resume: if this chunk is found stopped, repeat it once. */
   retryOnStop?: true;
-  /** Its Batch time is already in the job's `usage` (server/gpu-usage.ts). */
+  /** Its provider time is already in the job's `usage` (server/gpu-usage.ts). */
   metered?: true;
+  /** Finished with candidates the CPU didn't accept: kept for operator review, never polled or dropped. */
+  heldForReview?: true;
 };
 /**
- * The AWS Batch time a withdrawal's GPU chunks took, read from each finished chunk's Batch
- * record (server/gpu-usage.ts). Measured, unlike `gpuBudgetReservedSeconds`, which is what was
- * reserved, and `computeSeconds`, which is what the solver reports for completed chunks.
+ * The time a withdrawal's GPU chunks took, as the provider reported it for each finished chunk
+ * (server/gpu-usage.ts). Measured, unlike `gpuBudgetReservedSeconds`, which is what was reserved.
+ * It covers job execution and queueing only: the provider also bills worker start-up and idle time.
  */
 export type JobUsage = {
   /** Chunks seen finished, whatever the outcome. */
   chunks: number;
-  /** Of those, chunks that failed, timed out or were cancelled. */
+  /** Of those, chunks that failed, timed out, expired or were cancelled. */
   failed: number;
-  /** Total time the chunks' containers ran: Batch `stoppedAt` minus `startedAt`. */
+  /** Total execution time the provider reported (`executionTime`). */
   runMs: number;
-  /** Total time from submission to the container starting, or stopping if it never started. */
+  /** Total time the provider reported between submission and a worker taking the job (`delayTime`). */
   queueMs: number;
-  /** Chunks with a missing or out-of-order Batch time for either interval. */
+  /** Chunks for which the provider reported no usable execution or queue time. */
   unmeasured: number;
 };
 import type { SolverPin } from "./provenance";
+import type { JobStatus, WithdrawalPhase } from "./withdrawal-machine";
 import { NETWORK_ID } from "./network";
 import { z } from "zod";
 export const hex = z.string().regex(/^(?:[a-f0-9]{2})+$/i);
@@ -175,14 +194,13 @@ export type Job = {
   vaultId: string;
   createdAt: string;
   updatedAt: string;
-  status:
-    | "queued"
-    | "searching"
-    | "paused"
-    | "failed"
-    | "awaiting_authorization"
-    | "submitted"
-    | "confirmed";
+  status: JobStatus;
+  /**
+   * The withdrawal state machine. `status` repeats `phase.status`. While paused, `phase.cause`
+   * is why: resume and reconciliation read it, and `error` is the sentence shown for it.
+   * Absent on a job stored before it was written; that job is read from its status, holds and error.
+   */
+  phase?: WithdrawalPhase;
   stage: "pinning" | "round1" | "round2" | "verification";
   manifest: Withdrawal;
   manifestHash: string;
@@ -199,21 +217,47 @@ export type Job = {
   gpuBudgetReservedSeconds?: number;
   /** How much of gpuBudgetReservedSeconds the owner's GPU budget has been charged (QSB_OWNER_MAX_GPU_SECONDS). */
   ownerGpuChargedSeconds?: number;
-  /** Legacy storage field: interpreted only with computeProvider for AWS jobs. */
+  /** The provider's job ID of a single-submission row; meaningful only with `computeProvider`. */
   runpodId?: string;
-  computeProvider?: "aws-batch" | "runpod";
+  /** Who ran the row's paid submissions. Only `runpod-serverless` state is ever polled. */
+  computeProvider?: typeof COMPUTE_PROVIDER | "aws-batch" | "runpod";
+  /**
+   * The provider's hourly GPU price in USD and when it was read: once, before this withdrawal's
+   * first paid submission priced with it. The deployment's per-withdrawal USD cap divided by it
+   * is the most `gpuBudgetReservedSeconds` may reach.
+   */
+  gpuUsdPerHour?: number;
+  gpuPriceReadAt?: string;
+  /** That cap in GPU seconds, frozen with the price: every paid submission's reservation is checked against it. */
+  gpuCapSeconds?: number;
+  /** The grinder image (`QSB_GRINDER_IMAGE`, by digest) of the first paid submission. Every later one needs the same. */
+  grinderImage?: string;
+  /** The grinder binary's sha256 the first completed unit reported. Every later unit must report the same. */
+  grinderSha256?: string;
+  /** Set once the job is found holding GPU work of a retired compute provider. Never cleared. */
+  retiredProviderWork?: true;
+  /**
+   * Set with the pause when a chunk's GPU candidates fail the CPU check (its slot is `heldForReview`).
+   * The app never clears it: resume, the solved result, authorization and submission refuse while
+   * it is set, and only a reviewed operator decision moves the withdrawal on.
+   */
+  reviewHeld?: true;
+  /**
+   * Set with the pause when the endpoint's grinder image differs from `grinderImage`. Never cleared:
+   * a chunk drained after it is credited only on a binary `grinderSha256` recorded before.
+   */
+  grinderImageChanged?: true;
   txid?: string;
   retryRequested?: boolean;
   /** Audited operator decision allows one replacement, consumed atomically by resume. */
   oneSubmissionAllowed?: true;
-  /** Pending replacement for this uncertain request; cleared by the next paid intent. */
-  batchReplacementFor?: string;
+  /** Single-submission rows only, as an AWS Batch deployment wrote them. */
   submissionStartedAt?: string;
   batchSubmission?: BatchSubmissionIdentity;
-  /** Parallel search only (workersMax > 1): the in-flight paid submissions. When present,
-   * the single-submission fields runpodId, batchSubmission and submissionStartedAt are unused. */
+  /** The in-flight paid submissions. When present, the single-submission fields runpodId,
+   * batchSubmission and submissionStartedAt are unused. */
   parallelSlots?: SearchSlot[];
-  /** Parallel search only: chunks of the current stage finished out of order, above `attempt`. */
+  /** Chunks of the current stage finished out of order, above `attempt`. */
   completedAttempts?: number[];
   submissionReconciliation?: {
     kind: "provider-id" | "not-submitted";

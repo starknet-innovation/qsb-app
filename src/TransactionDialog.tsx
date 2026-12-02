@@ -8,7 +8,7 @@ import "./styles.css";
 import { CostDisclosure } from "./Costs";
 import { base64, hex } from "@scure/base";
 import { api } from "./lib/api";
-import { NO_DEPOSIT, depositRefusal } from "./lib/vault-registration";
+import { CONFIG_A_NO_DEPOSIT, NO_DEPOSIT, depositRefusal } from "./lib/vault-registration";
 import { SERVICE_FEE_USD, checkServiceFeeQuote } from "./lib/service-fee";
 import { signPsbt, type Wallet } from "./lib/wallet";
 import {
@@ -262,7 +262,8 @@ export default function TransactionDialog({
       const active = generation.current;
       api<{solverReleaseId?: string | null; solverProtocol?: string | null}>("/config").then(config => {
         if (active === generation.current)
-          setSolverId(typeof config.solverReleaseId === "string" && (config.solverProtocol ?? "qsb-config-a-v1") === (vault.config === "PQB" ? "pqb-v1" : "qsb-config-a-v1") ? config.solverReleaseId : null);
+          // Only PQB vaults are served: a Config A vault never gets a solver.
+          setSolverId(typeof config.solverReleaseId === "string" && vault.config === "PQB" && config.solverProtocol === "pqb-v1" ? config.solverReleaseId : null);
       }).catch(() => { if (active === generation.current) setSolverId(null); });
     }
     if (deposit && !job) {
@@ -610,6 +611,7 @@ export default function TransactionDialog({
         check();
         // A second tab may have broadcast while the server lookup was pending.
         refusePendingDeposit();
+        if (latest && latest.config !== "PQB") throw Error(`${CONFIG_A_NO_DEPOSIT} Nothing was signed.`);
         if (listed.noDeposit?.includes(vault.id)) {
           setNoDeposit(true);
           throw Error(`${NO_DEPOSIT} Nothing was signed.`);
@@ -685,7 +687,7 @@ export default function TransactionDialog({
         : undefined;
       const config = await api<{solverReleaseId?: string | null; solverProtocol?: string | null}>("/config");
       check();
-      if ((config.solverProtocol ?? "qsb-config-a-v1") !== (vault.config === "PQB" ? "pqb-v1" : "qsb-config-a-v1"))
+      if (vault.config !== "PQB" || config.solverProtocol !== "pqb-v1")
         throw Error("The deployment serves a different vault protocol. Nothing was created.");
       if (!config.solverReleaseId || config.solverReleaseId !== solverId)
         throw Error("The deployment solver is unavailable or changed. Reopen the withdrawal before saving an intent.");
@@ -985,11 +987,13 @@ export default function TransactionDialog({
     : typeof feeQuote === "object"
       ? formatBtc(feeQuote.fee)
       : undefined;
-  const refusedDeposit = deposit && noDeposit;
+  // A Config A vault takes no deposit: this server searches no Config A withdrawal.
+  const configA = vault.config !== "PQB";
+  const refusedDeposit = deposit && (noDeposit || configA);
   // A withdrawal's unverified signing backup; it opens the panel that verifies that backup.
   const blocked = !!job && !!intentBackup && !assemblyVerified;
   const blocker = refusedDeposit
-    ? NO_DEPOSIT
+    ? configA ? CONFIG_A_NO_DEPOSIT : NO_DEPOSIT
     : !accepted
       ? "Tick the box above to continue."
       : blocked
@@ -1002,7 +1006,7 @@ export default function TransactionDialog({
   );
   // Shown from the first step, before the backup is unlocked: there's already a deposit. Not once
   // the server said this vault takes no deposit: the refusal says what's left of it.
-  const pendingNotice = deposit && pendingFunding && !noDeposit && (
+  const pendingNotice = deposit && pendingFunding && !refusedDeposit && (
     <p role="status">
       {pendingFunding.rawTxHex
         ? <>A signed deposit {pendingFunding.txid.slice(0, 12)}… is waiting for MARA Slipstream. Do not deposit again. Submit it again: it resends the same transaction, which can only confirm once.</>

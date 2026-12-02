@@ -4,16 +4,17 @@ import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough, Readable } from "node:stream";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as btc from "@scure/btc-signer";
 import { hex } from "@scure/base";
 import { ripemd160 } from "@noble/hashes/legacy.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { loadPyodide } from "pyodide";
 import { startQsbRuntime } from "../src/lib/qsb-runtime";
-import awsRelease from "../src/lib/releases/qsb-solver-aws-v0-1-0.json";
+import { grinderRelease } from "../src/lib/releases/registry.generated";
 import { decryptRecovery } from "../src/lib/backup";
 import { RefusedState, nodeQsb, type LocalQsb } from "./recovery-runtime";
+import configAVault from "./fixtures/config-a-vault/vault.json";
 import { runCli } from "../sdk/cli";
 import { API, wallet, world } from "./sdk-fixture";
 
@@ -66,18 +67,13 @@ vi.mock("./recovery-runtime", async (importOriginal) => {
   };
 });
 
-beforeEach(() => vi.stubEnv("SOLVER_RELEASE_ID", awsRelease.id));
+beforeEach(() => vi.stubEnv("SOLVER_RELEASE_ID", grinderRelease.id));
 afterEach(() => vi.unstubAllEnvs());
 const passphrase = "disposable supplied state passphrase";
 
 type Generated = Awaited<ReturnType<LocalQsb["generateQsb"]>>;
-/** State made outside the client under test, as a caller's own generator would. */
-let generated: Generated;
-beforeAll(async () => {
-  const qsb = nodeQsb();
-  generated = await qsb.generateQsb();
-  qsb.lockQsb();
-}, 60000);
+/** Config A state made outside the client under test, as a caller's own generator would (tests/fixtures/config-a-vault). */
+const generated: Generated = configAVault;
 
 /** A Python with the pinned sources loaded as the SDK's runtime loads them, to run the pipeline directly. */
 async function pipelinePython() {
@@ -148,7 +144,7 @@ function edits(stateJson: string): [string, string, RegExp][] {
 }
 
 describe("adoptQsb in the SDK's bundled runtime", () => {
-  it("returns exactly what generateQsb returned for a state, and names what differs in any other", async () => {
+  it("returns exactly what the generator returned for a state, and names what differs in any other", async () => {
     const qsb = nodeQsb();
     try {
       expect(await qsb.adoptQsb(generated.stateJson)).toEqual(generated);

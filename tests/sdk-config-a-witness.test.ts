@@ -3,6 +3,7 @@ import * as btc from "@scure/btc-signer";
 import { hex } from "@scure/base";
 import { publicRuntime } from "../sdk/public-runtime";
 import { nodeQsb } from "./recovery-runtime";
+import configAVault from "./fixtures/config-a-vault/vault.json";
 import { parseScript } from "../src/pqb-core/tx";
 import { withVaultConfiguration } from "../src/lib/provenance";
 
@@ -21,7 +22,7 @@ vi.mock("../src/lib/qsb-runtime", async importOriginal => {
 
 it("verifies Config A disclosed witnesses and rejects missing/altered preimages and edited scriptSig bytes", async () => {
   const manager = nodeQsb();
-  const { stateJson, ...descriptor } = await manager.generateQsb();
+  const { stateJson, ...descriptor } = configAVault;
   const vault = withVaultConfiguration({ ...descriptor, id: crypto.randomUUID(), name: "public component fixture",
     config: "A", network: "mainnet", createdAt: new Date().toISOString(), status: "unfunded",
     paymentAddress: "bc1qxvenxvenxvenxvenxvenxvenxvenxven2ymjt8" });

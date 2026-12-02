@@ -60,11 +60,13 @@ it("does not expose secret-handling public runtime operations", () => {
 });
 
 it("replays the archived public synthetic PQB solution and verifies its full returned witness without a seed", async () => {
+  // Public synthetic data. They need no checksum: the witness is verified against the vault's
+  // script, manifest and solution, so a changed file fails here, as the altered byte below shows.
   const { readFileSync } = await import("node:fs");
-  const fixture = JSON.parse(readFileSync(new URL("../docs/pqb-deployed-validation/public-fixture.json", import.meta.url), "utf8"));
-  const solved = JSON.parse(readFileSync(new URL("../docs/pqb-deployed-validation/solved-public.json", import.meta.url), "utf8"));
+  const fixture = JSON.parse(readFileSync(new URL("./fixtures/pqb-solved-synthetic/public-fixture.json", import.meta.url), "utf8"));
+  const solved = JSON.parse(readFileSync(new URL("./fixtures/pqb-solved-synthetic/solved-public.json", import.meta.url), "utf8"));
   const vault = fixture.rows.find((row: { vault?: unknown }) => row.vault)?.vault;
-  const raw = readFileSync(new URL("../docs/pqb-deployed-validation/solved-synthetic-transaction.hex", import.meta.url), "utf8").trim();
+  const raw = readFileSync(new URL("./fixtures/pqb-solved-synthetic/solved-synthetic-transaction.hex", import.meta.url), "utf8").trim();
   const runtime = publicRuntime();
   await runtime.validate(vault);
   const prepared = await runtime.prepare(vault, solved.manifest, solved.solution);

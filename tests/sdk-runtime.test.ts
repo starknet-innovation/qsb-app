@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { QSB_SOURCES, startQsbRuntime, type QsbMethod } from "../src/lib/qsb-runtime";
 import { nodeQsb } from "./recovery-runtime";
+import configAVault from "./fixtures/config-a-vault/vault.json";
 
 const file = (name: string) => new Uint8Array(readFileSync(new URL(`../public/qsb/${name}`, import.meta.url)));
 function fakePython() {
@@ -25,7 +26,7 @@ describe("shared QSB runtime bootstrap", () => {
   it("calls no bridge function QSB_METHODS doesn't list", async () => {
     const py = fakePython();
     const runtime = await startQsbRuntime(py, async (name) => file(name));
-    for (const method of ["setup", "run_assemble", "__import__"])
+    for (const method of ["generate", "setup", "run_assemble", "__import__"])
       expect(() => runtime.call(method as QsbMethod, [])).toThrow("Unknown QSB operation");
     expect(py.pyimport).not.toHaveBeenCalled();
   });
@@ -48,9 +49,9 @@ describe("shared QSB runtime bootstrap", () => {
 });
 
 describe("Node QSB runtime", () => {
-  it("generates and validates real state in Pyodide, and refuses to assemble without a real hit", async () => {
+  it("validates real Config A state in Pyodide, and refuses to assemble without a real hit", async () => {
     const qsb = nodeQsb();
-    const generated = await qsb.generateQsb();
+    const generated = configAVault;
     const state = JSON.parse(generated.stateJson);
     expect(state.hors_secrets.flat()).toHaveLength(300);
     expect(generated.publicStateJson).not.toContain("hors_secrets");

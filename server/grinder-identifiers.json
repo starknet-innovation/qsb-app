@@ -1,0 +1,6 @@
+{
+  "endpointIdPattern": "^[a-z0-9]{8,64}$",
+  "grinderImagePattern": "^ghcr\\.io/starknet-innovation/qsb-app-grinder@sha256:[a-f0-9]{64}$",
+  "grinderCommitPattern": "^[0-9a-f]{40}$",
+  "releaseIdPrefix": "pqb-grinder-v1-"
+}

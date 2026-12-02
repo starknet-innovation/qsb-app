@@ -7,6 +7,7 @@ import { z } from "zod";
 import { ApiRequestError, CREDENTIAL_HEADER, createSessionClient } from "../src/lib/session";
 import { NETWORK_ID } from "../src/lib/network";
 import { operationsAllowed } from "../src/lib/readiness";
+import { awaitingAuthorization } from "../src/lib/withdrawal-machine";
 import { canonical, assertVaultConfiguration, withVaultConfiguration } from "../src/lib/provenance";
 import {
   canonicalManifest,
@@ -76,7 +77,7 @@ export type ApiConfig = {
   operationsEnabled?: boolean;
   exactSubmitEnabled?: boolean;
   solverReleaseId?: string | null;
-  solverProtocol?: "qsb-config-a-v1" | "pqb-v1" | null;
+  solverProtocol?: "pqb-v1" | null;
   /** The deployment's per-owner limits; `null` when they're misconfigured. `allowlisted` is the signed-in caller's. */
   ownerLimits?: {
     allowlist: boolean;
@@ -216,10 +217,13 @@ function refused(error: ApiRequestError, what: string, next = ""): Error {
     cause: error,
   });
 }
-/** A deposit route's final refusal of a reused script. */
-function scriptHeld(error: unknown): error is ApiRequestError {
-  return error instanceof ApiRequestError && error.status === 409 && error.code === "vault_script_registered";
+/** A deposit route's final refusal of a vault that takes no deposit: a reused script, or a Config A vault. */
+function takesNoDeposit(error: unknown): error is ApiRequestError {
+  return error instanceof ApiRequestError && error.status === 409
+    && (error.code === "vault_script_registered" || error.code === "vault_not_served");
 }
+/** This deployment serves PQB vaults only: a deposit into a Config A vault could never be withdrawn through it. */
+const CONFIG_A_NO_DEPOSIT = "This deployment serves PQB vaults only, so a Config A vault takes no deposit.";
 /** Refuse early when the deployment says this owner can't act, or its limits are misconfigured. */
 function assertOwnerAllowed(config: ApiConfig) {
   if (config.ownerLimits === null)
@@ -490,7 +494,9 @@ export class QsbClient {
 
   private async createVault(input: { name: string; descriptor: VaultDescriptor }) {
     // Strict schemas prevent unknown/private fields from being projected into a request.
-    const descriptor = z.object({ config: z.enum(["A", "PQB"]), scriptHex: z.string(), scriptHash: txid,
+    // A Config A vault's deposit could never be withdrawn: no deployment searches one.
+    if (input.descriptor.config !== "PQB") throw new Error("Only PQB vaults can be created. Nothing was registered.");
+    const descriptor = z.object({ config: z.literal("PQB"), scriptHex: z.string(), scriptHash: txid,
       publicStateJson: z.string().max(60000) }).strict().parse(input.descriptor);
     const name = input.name.trim();
     assertOwnerAllowed(await this.assertServerNetwork());
@@ -527,6 +533,7 @@ export class QsbClient {
     const listed = await this.vaults.list();
     const vault = listed.vaults.find((v) => v.id === vaultId);
     if (!vault) throw new Error("Vault not found for this address.");
+    if (vault.config !== "PQB") throw new Error(`${CONFIG_A_NO_DEPOSIT} Nothing was prepared; don't pay into its script.`);
     if (listed.noDeposit?.includes(vaultId))
       throw new Error(
         "Another vault on this deployment holds this vault's script, so this vault takes no deposit. Nothing was prepared; don't pay into its script.",
@@ -636,6 +643,7 @@ export class QsbClient {
       throw new Error("Deposits are submitted to MARA Slipstream, which is switched off right now. Nothing was sent.");
     const vault = await this.vault(prepared.vaultId);
     assertVaultConfiguration(vault);
+    if (vault.config !== "PQB") throw new Error(`${CONFIG_A_NO_DEPOSIT} Nothing was sent; don't pay into its script.`);
     if (vault.scriptHash !== prepared.scriptHash)
       throw new Error("The prepared deposit belongs to a different vault script.");
     // An edited file could redirect the service fee: it must still pay the deployment's address.
@@ -680,9 +688,9 @@ export class QsbClient {
       // attempts may still have been sent, so the signed bytes stay pending either way.
       if (ownerRefusal(error))
         throw refused(error, "the deposit", " The signed deposit stays pending: resend it with deposits.resubmit once allowed; don't sign another.");
-      // Final for this vault, not just this request: every deposit route refuses it, so the pending
-      // bytes guard nothing and would only offer a resend that's refused.
-      if (scriptHeld(error)) {
+      // Final for this vault, not just this request: every deposit route refuses it (a reused script
+      // or a Config A vault), so the pending bytes guard nothing and would only offer a resend that's refused.
+      if (takesNoDeposit(error)) {
         await this.pending.delete(vaultId);
         throw refused(
           error,
@@ -709,7 +717,7 @@ export class QsbClient {
     try {
       return await this.session.api<Omit<DepositSubmission, "txid">>(`/vaults/${vaultId}/fund/resubmit`, fundResubmitRequest.parse({}));
     } catch (error) {
-      if (scriptHeld(error))
+      if (takesNoDeposit(error))
         throw refused(
           error,
           "to resend the deposit",
@@ -748,7 +756,7 @@ export class QsbClient {
     const funded = await this.depositStatus(vault.id);
     if (!funded.status.confirmed || !funded.vault.funding) throw new Error("Wait for the deposit to confirm.");
     const funding = funded.vault.funding;
-    if ((config.solverProtocol ?? "qsb-config-a-v1") !== vault.configuration.protocol)
+    if (config.solverProtocol !== vault.configuration.protocol)
       throw new Error("The deployment serves a different vault protocol. Nothing was created.");
     if (!config.solverReleaseId)
       throw new Error("The deployment serves no solver right now. Nothing was created.");
@@ -909,7 +917,7 @@ export class QsbClient {
     const { job } = await this.withdrawals.status(signed.jobId);
     if (job.txid) throw new Error(`This withdrawal was already submitted as ${job.txid}. Check its status; do not submit again.`);
     if (
-      job.status !== "awaiting_authorization" ||
+      !awaitingAuthorization(job) ||
       !job.solution ||
       job.vaultId !== signed.vaultId ||
       job.manifestHash !== signed.manifestHash

@@ -10,13 +10,11 @@ No AWS mutations. Uses the render.py inventory plus exactly one of:
   MFA at sign-in. The administrator attaches the rendered permission-set policy to that
   permission set.
 
-and `gpu_vpc`, the VPC the GPU stack's security group lives in:
-
-- qsb-viewonly: AWS ViewOnlyAccess plus the Batch/Scheduler/IAM describe calls it
+- qsb-viewonly: AWS ViewOnlyAccess plus the Scheduler/IAM describe calls it
   lacks, with an explicit deny on reading data (objects, items, secrets, logs, code).
-- qsb-operator: the qsb-github-deploy scope, plus the operator-applied GPU stack
-  (terraform/gpu) and its smoke submissions. No ingress, instance launches,
-  users or static credentials. GPU runtime roles must carry qsb-gpu-boundary.
+- qsb-operator: the qsb-github-deploy scope, plus a direct read of the `qsb/runpod` key
+  for reconciliation, with guards of its own. No ingress, instance launches, users or
+  static credentials.
 """
 import argparse
 import json
@@ -27,9 +25,7 @@ from render import render
 
 VIEW_ONLY_MANAGED = 'arn:aws:iam::aws:policy/job-function/ViewOnlyAccess'
 SIGN_IN_MANAGED = 'arn:aws:iam::aws:policy/SignInLocalDevelopmentAccess'
-ECS_INSTANCE_MANAGED = 'arn:aws:iam::aws:policy/service-role/AmazonEC2ContainerServiceforEC2Role'
 MANAGED_POLICY_LIMIT = 6144  # IAM counts characters excluding whitespace.
-GPU_TAG = {'Project': 'qsb-gpu'}
 
 
 def size(document):
@@ -70,16 +66,9 @@ def access(c):
     kind, who = operator_identity(c)
     arn = lambda service, resource: f'arn:aws:{service}:{region}:{account}:{resource}'
     iam = lambda resource: f'arn:aws:iam::{account}:{resource}'
-    in_region = {'StringEquals': {'aws:RequestedRegion': region}}
     user_arn = iam('user/qsb/operators/' + who) if kind == 'user' else None
     viewonly_role, operator_role = iam('role/qsb/bootstrap/qsb-viewonly'), iam('role/qsb/bootstrap/qsb-operator')
-    gpu_boundary = iam('policy/qsb/bootstrap/qsb-gpu-boundary')
     runtime_boundary = iam('policy/qsb/bootstrap/qsb-runtime-boundary')
-    gpu_roles = iam('role/qsb/runtime/qsb-gpu-*')
-    gpu_profiles = iam('instance-profile/qsb/runtime/qsb-gpu-*')
-    jobs_bucket = f'arn:aws:s3:::qsb-gpu-{account}-{region}-jobs'
-    batch_log = arn('logs', 'log-group:/aws/batch/qsb-gpu')
-    watchdog_log = arn('logs', 'log-group:/aws/lambda/qsb-gpu-watchdog')
 
     def allow(sid, actions, resources, condition=None):
         s = dict(Sid=sid, Effect='Allow', Action=actions, Resource=resources)
@@ -130,13 +119,11 @@ def access(c):
 
     viewonly = {'Version': '2012-10-17', 'Statement': [
         allow('DescribeGaps', [
-            'batch:DescribeComputeEnvironments', 'batch:DescribeJobQueues', 'batch:DescribeJobDefinitions',
-            'batch:DescribeJobs', 'batch:ListJobs', 'batch:ListTagsForResource',
             'scheduler:ListSchedules', 'scheduler:ListScheduleGroups', 'scheduler:GetSchedule',
-            'ecr:DescribeImages', 'iam:GetRole', 'iam:GetRolePolicy', 'iam:GetPolicy', 'iam:GetPolicyVersion',
+            'iam:GetRole', 'iam:GetRolePolicy', 'iam:GetPolicy', 'iam:GetPolicyVersion',
             'iam:GetInstanceProfile', 'iam:GetUser', 'iam:GetUserPolicy', 'iam:GetAccessKeyLastUsed',
             # Resource-policy metadata, to review external-access analyzer findings.
-            'ecr:GetRepositoryPolicy', 's3:GetBucketPolicy', 's3:GetBucketPolicyStatus', 'lambda:GetPolicy',
+            's3:GetBucketPolicy', 's3:GetBucketPolicyStatus', 'lambda:GetPolicy',
             'iam:SimulateCustomPolicy', 'iam:SimulatePrincipalPolicy',
             'ce:GetCostAndUsage', 'ce:GetCostForecast', 'access-analyzer:ListAnalyzers',
             'access-analyzer:ListFindings', 'access-analyzer:ListFindingsV2', 'access-analyzer:GetFinding',
@@ -158,69 +145,30 @@ def access(c):
     ]}
 
     deploy = [s for s in render(c)['deploy']['Statement'] if s['Effect'] == 'Allow']
-    gpu = [
-        allow('GpuBatch', ['batch:*'], [arn('batch', 'compute-environment/qsb-gpu'), arn('batch', 'job-queue/qsb-gpu'),
-                                        arn('batch', 'job-definition/qsb-gpu-solver'), arn('batch', 'job-definition/qsb-gpu-solver:*')]),
-        allow('GpuBatchRead', ['batch:Describe*', 'batch:List*'], ['*'], in_region),
-        allow('GpuSmokeJobs', ['batch:TagResource', 'batch:CancelJob', 'batch:TerminateJob'], [arn('batch', 'job/*')],
-              {'StringEquals': {'aws:ResourceTag/Project': 'qsb-gpu'}}),
-        allow('GpuSmokeJobTags', ['batch:TagResource'], [arn('batch', 'job/*')],
-              {'StringEquals': {'aws:RequestTag/Project': 'qsb-gpu'}}),
-        allow('GpuRegistry', ['ecr:*'], [arn('ecr', 'repository/qsb-solver')]),
-        allow('RegistryLogin', ['ecr:GetAuthorizationToken'], ['*']),
-        allow('GpuLogs', ['logs:*'], [batch_log, batch_log + ':*']),
-        allow('GpuEvents', ['events:*'], [arn('events', 'rule/qsb-gpu-*')]),
-        allow('Ec2Read', ['ec2:Describe*', 'ec2:GetLaunchTemplateData'], ['*'], in_region),
-        allow('CreateTaggedSecurityGroup', ['ec2:CreateSecurityGroup'], [arn('ec2', 'security-group/*')],
-              {'StringEquals': {'aws:RequestTag/Project': 'qsb-gpu'}}),
-        allow('SecurityGroupInGpuVpc', ['ec2:CreateSecurityGroup'], [arn('ec2', 'vpc/' + c['gpu_vpc'])]),
-        allow('CreateTaggedLaunchTemplate', ['ec2:CreateLaunchTemplate'], [arn('ec2', 'launch-template/*')],
-              {'StringEquals': {'aws:RequestTag/Project': 'qsb-gpu'}}),
-        allow('TagOnGpuCreate', ['ec2:CreateTags'], [arn('ec2', 'security-group/*'), arn('ec2', 'launch-template/*')],
-              {'StringEquals': {'ec2:CreateAction': ['CreateSecurityGroup', 'CreateLaunchTemplate']}}),
-        # Egress only: this role has no ingress, RunInstances or network-creation grant.
-        allow('ManageGpuNetworkObjects', [
-            'ec2:AuthorizeSecurityGroupEgress', 'ec2:RevokeSecurityGroupEgress', 'ec2:DeleteSecurityGroup',
-            'ec2:UpdateSecurityGroupRuleDescriptionsEgress', 'ec2:CreateTags', 'ec2:DeleteTags',
-            'ec2:CreateLaunchTemplateVersion', 'ec2:ModifyLaunchTemplate', 'ec2:DeleteLaunchTemplate',
-            'ec2:DeleteLaunchTemplateVersions'],
-            [arn('ec2', 'security-group/*'), arn('ec2', 'launch-template/*'), arn('ec2', 'security-group-rule/*')],
-            {'StringEquals': {'aws:ResourceTag/Project': 'qsb-gpu'}}),
-        allow('CreateBoundedGpuRoles', ['iam:CreateRole', 'iam:PutRolePolicy', 'iam:AttachRolePolicy',
-                                        'iam:UpdateAssumeRolePolicy', 'iam:PutRolePermissionsBoundary'],
-              [gpu_roles], {'StringEquals': {'iam:PermissionsBoundary': gpu_boundary}}),
-        allow('GpuInstanceProfiles', ['iam:CreateInstanceProfile', 'iam:DeleteInstanceProfile', 'iam:GetInstanceProfile',
-                                      'iam:AddRoleToInstanceProfile', 'iam:RemoveRoleFromInstanceProfile',
-                                      'iam:TagInstanceProfile', 'iam:UntagInstanceProfile',
-                                      'iam:ListInstanceProfileTags'], [gpu_profiles]),
-        allow('PassGpuRoles', ['iam:PassRole'], [gpu_roles],
-              {'StringEquals': {'iam:PassedToService': ['ec2.amazonaws.com', 'ecs-tasks.amazonaws.com']}}),
-        allow('BatchServiceRoles', ['iam:CreateServiceLinkedRole'], ['*'],
-              {'StringEquals': {'iam:AWSServiceName': ['batch.amazonaws.com', 'ecs.amazonaws.com']}}),
-    ]
+    # Reconciliation runs as this role, and scripts/reconcile-submission.ts reads a Runpod job's status and the
+    # endpoint's health with the API key it reads here with the session's own credentials. Read-only, the one
+    # administrator-created secret in this account and region, and only when the operator calls Secrets Manager
+    # directly, not through another AWS service acting for the session. No KMS grant: the secret uses the default key.
+    reconcile = [allow('ReconcileGpuProviderKey', ['secretsmanager:GetSecretValue'],
+                       [arn('secretsmanager', 'secret:qsb/runpod-??????')],
+                       {'Bool': {'aws:ViaAWSService': 'false'}})]
     guards = [
-        # Function grants only for the services that invoke QSB functions: CloudFront, through origin access
-        # control to the API's function URL, and EventBridge, for the GPU watchdog.
+        # Function grants only for the one service that invokes a QSB function through a resource policy:
+        # CloudFront, through origin access control to the API's function URL.
         dict(Sid='OnlyRequiredLambdaPrincipals', Effect='Deny', Action=['lambda:AddPermission'],
-             Resource=['*'], Condition={'StringNotEquals': {
-                 'lambda:Principal': ['cloudfront.amazonaws.com', 'events.amazonaws.com']}}),
+             Resource=['*'], Condition={'StringNotEquals': {'lambda:Principal': ['cloudfront.amazonaws.com']}}),
         # A function URL only with AWS_IAM auth, never a public one. Null=false limits the deny to requests that
         # name an auth type: an update that names none keeps the URL's current one.
         dict(Sid='OnlyIamFunctionUrls', Effect='Deny',
              Action=['lambda:CreateFunctionUrlConfig', 'lambda:UpdateFunctionUrlConfig'], Resource=['*'],
              Condition={'StringNotEquals': {'lambda:FunctionUrlAuthType': 'AWS_IAM'},
                         'Null': {'lambda:FunctionUrlAuthType': 'false'}}),
-        deny('NoExternalResourcePolicies', ['dynamodb:PutResourcePolicy', 'ecr:SetRepositoryPolicy'], ['*']),
+        deny('NoExternalResourcePolicies', ['dynamodb:PutResourcePolicy'], ['*']),
         # The external-access analyzer is the check on role trust and bucket policies; keep it out of reach.
         deny('ProtectAccessAnalyzer', ['access-analyzer:*'], ['*']),
         deny('ProtectBootstrapIdentities', ['iam:*'], [iam('role/qsb/bootstrap/*'), iam('policy/qsb/bootstrap/*'),
                                                         iam('user/qsb/*')]),
         deny('NeverRemoveBoundaries', ['iam:DeleteRolePermissionsBoundary'], [iam('role/qsb/runtime/*')]),
-        # The inherited deploy grant also matches qsb-gpu-*; GPU roles may carry only the GPU boundary.
-        dict(Sid='GpuRolesOnlyWithGpuBoundary', Effect='Deny',
-             Action=['iam:CreateRole', 'iam:PutRolePermissionsBoundary', 'iam:PutRolePolicy', 'iam:AttachRolePolicy',
-                     'iam:UpdateAssumeRolePolicy'], Resource=[gpu_roles],
-             Condition={'StringNotEquals': {'iam:PermissionsBoundary': gpu_boundary}}),
         # Editing a runtime role's trust must not let the operator become that role.
         deny('NoRoleChaining', ['sts:AssumeRole'], ['*']),
         deny('NoStaticCredentialsOrUsers', [
@@ -232,28 +180,7 @@ def access(c):
                                       'ec2:CreateVpc', 'ec2:CreateInternetGateway', 'ec2:CreateNatGateway',
                                       'ec2:AllocateAddress'], ['*']),
     ]
-    operator = chunk(deploy + gpu + guards)
-
-    # Everything the GPU stack's runtime roles use: the ECS instance managed policy,
-    # the job/execution/watchdog inline policies, and nothing outside the GPU stack.
-    gpu_boundary_doc = {'Version': '2012-10-17', 'Statement': [
-        allow('EcsInstanceAgent', ['ec2:DescribeTags', 'ecs:CreateCluster', 'ecs:DeregisterContainerInstance',
-                                   'ecs:DiscoverPollEndpoint', 'ecs:Poll', 'ecs:RegisterContainerInstance',
-                                   'ecs:StartTelemetrySession', 'ecs:UpdateContainerInstancesState', 'ecs:Submit*',
-                                   'ecs:ListTagsForResource'], ['*'], in_region),
-        allow('EcsInstanceTags', ['ecs:TagResource'], ['*'],
-              {'StringEquals': {'ecs:CreateAction': ['CreateCluster', 'RegisterContainerInstance']}}),
-        allow('PullSolver', ['ecr:BatchCheckLayerAvailability', 'ecr:GetDownloadUrlForLayer', 'ecr:BatchGetImage'],
-              [arn('ecr', 'repository/qsb-solver')]),
-        allow('RegistryLogin', ['ecr:GetAuthorizationToken'], ['*']),
-        allow('GpuLogStreams', ['logs:CreateLogStream', 'logs:PutLogEvents'],
-              [batch_log + ':*', watchdog_log + ':*']),
-        allow('JobInputs', ['s3:GetObject'], [jobs_bucket + '/inputs/*']),
-        allow('JobOutputs', ['s3:PutObject'], [jobs_bucket + '/outputs/*']),
-        allow('WatchdogRead', ['batch:ListJobs', 'batch:DescribeJobs'], ['*'], in_region),
-        allow('WatchdogTerminate', ['batch:TerminateJob'], [arn('batch', 'job/*')],
-              {'StringEquals': {'aws:ResourceTag/Project': 'qsb-gpu'}}),
-    ]}
+    operator = chunk(deploy + reconcile + guards)
 
     return {
         'user': {'name': who, 'path': '/qsb/operators/', 'managed': [SIGN_IN_MANAGED], 'inline': user_policy}
@@ -264,7 +191,6 @@ def access(c):
                      'policies': [viewonly], 'max_session': 3600},
         'operator': {'name': 'qsb-operator', 'path': '/qsb/bootstrap/', 'trust': trust, 'managed': [],
                      'policies': operator, 'max_session': 3600},
-        'gpu_boundary': {'name': 'qsb-gpu-boundary', 'path': '/qsb/bootstrap/', 'document': gpu_boundary_doc},
         'runtime_boundary': runtime_boundary,
     }
 
@@ -281,7 +207,6 @@ if __name__ == '__main__':
     else:
         (a.output / 'permission-set.json').write_text(json.dumps(out['permission_set']['inline'], indent=2) + '\n')
     (a.output / 'trust.json').write_text(json.dumps(out['viewonly']['trust'], indent=2) + '\n')
-    (a.output / 'gpu-boundary.json').write_text(json.dumps(out['gpu_boundary']['document'], indent=2) + '\n')
     for role in ('viewonly', 'operator'):
         for i, doc in enumerate(out[role]['policies'], 1):
             (a.output / f'{role}-{i}.json').write_text(json.dumps(doc, indent=2) + '\n')

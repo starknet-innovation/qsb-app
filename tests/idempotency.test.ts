@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as btc from "@scure/btc-signer";
@@ -15,16 +15,20 @@ import { outputScript } from "../src/lib/transactions";
 import { BITCOIN_NETWORK } from "../src/lib/network";
 import type { Job, PublicVault, Withdrawal } from "../src/lib/model";
 import { withVaultConfiguration } from "../src/lib/provenance";
+import { pqbVaultFields } from "./pqb-vault-fixture";
 
 // Unsigned or placeholder-signed transactions only: no keys are needed or used.
 const opts = { allowUnknownOutputs: true, allowUnknownInputs: true };
 const owner = btc.Address(BITCOIN_NETWORK).encode({ type: "wpkh", hash: new Uint8Array(20) });
 const other = btc.Address(BITCOIN_NETWORK).encode({ type: "wpkh", hash: new Uint8Array(20).fill(9) });
 const tokens = { [owner]: "A".repeat(43), [other]: "C".repeat(43) };
-const scriptHex = "51".repeat(100);
+const scriptHex = pqbVaultFields(1).scriptHex;
 const key = "k-0123456789abcdef";
 
+// Each vault a test builds takes the next seed, after the fixture vault's.
+let seeds = 1;
 beforeEach(() => {
+  seeds = 1;
   vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("network is not available in tests"); }));
 });
 afterEach(() => {
@@ -36,18 +40,15 @@ afterEach(() => {
 function vaultFor(
   paymentAddress: string,
   status: PublicVault["status"] = "unfunded",
-  script = randomBytes(100).toString("hex"),
+  fields: Pick<PublicVault, "config" | "scriptHex" | "scriptHash" | "publicStateJson"> = pqbVaultFields(++seeds),
 ): PublicVault {
   return withVaultConfiguration({
     id: randomUUID(),
     name: "cold-1",
     createdAt: new Date().toISOString(),
     network: "mainnet",
-    config: "A",
-    scriptHex: script,
-    scriptHash: createHash("sha256").update(Buffer.from(script, "hex")).digest("hex"),
+    ...fields,
     paymentAddress,
-    publicStateJson: JSON.stringify({ config: "A", hash_mode: "sha256", n: 150, round_sigs: [], full_script_hex: script }),
     status,
   });
 }
@@ -109,7 +110,7 @@ async function fixture() {
       network: "mainnet",
       expiresAt: Math.floor(Date.now() / 1000) + 7 * 86400,
     });
-  const vault = vaultFor(owner, "unfunded", scriptHex);
+  const vault = vaultFor(owner, "unfunded", pqbVaultFields(1));
   await store.put({ pk: `OWNER#${owner}`, sk: `VAULT#${vault.id}`, version: 0, vault });
   const chain = new Esplora("https://chain.test", async () => new Response("", { status: 500 }));
   vi.spyOn(chain, "unspent").mockResolvedValue({ previousTxHex: "00", confirmations: 1 });
@@ -139,9 +140,10 @@ async function fixture() {
     call(`/vaults/${vault.id}/fund/submit`, { rawTxHex: raw, amount: "50000", costAccepted: true }, options);
   const keys = async () =>
     [...store.rows.values()].filter((row) => row.sk.startsWith("IDEMPOTENCY#"));
-  /** Seed a confirmed vault and a job awaiting authorization, for /jobs/:id/submit. */
+  /** Seed a confirmed Config A vault, as an existing row, and its job awaiting authorization, for /jobs/:id/submit. */
   const exact = async () => {
-    const confirmed = { ...vaultFor(owner, "confirmed"), scriptHex: "51", funding: { txid: "11".repeat(32), vout: 0, value: "100000" } };
+    const configA = { config: "A" as const, scriptHex: "51", scriptHash: createHash("sha256").update(Uint8Array.of(0x51)).digest("hex"), publicStateJson: JSON.stringify({ config: "A", full_script_hex: "51" }) };
+    const confirmed = { ...vaultFor(owner, "confirmed", configA), funding: { txid: "11".repeat(32), vout: 0, value: "100000" } };
     const { job, raw } = withdrawal(confirmed);
     await store.put({ pk: `OWNER#${owner}`, sk: `VAULT#${confirmed.id}`, version: 0, vault: confirmed });
     await store.put({ pk: `OWNER#${owner}`, sk: `JOB#${job.id}`, version: 0, job });

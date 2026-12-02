@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { Signer } from "bip322-js";
 import * as btc from "@scure/btc-signer";
@@ -11,11 +10,13 @@ import { Slipstream } from "../server/providers";
 import { fundingPsbt } from "../src/lib/transactions";
 import { release, type PublicVault } from "../src/lib/model";
 import { withVaultConfiguration } from "../src/lib/provenance";
+import { pqbVaultFields } from "./pqb-vault-fixture";
 
 const key = new Uint8Array(32).fill(7),
   pub = secp256k1.getPublicKey(key),
   address = btc.p2wpkh(pub).address!,
-  script = "51".repeat(100),
+  fields = pqbVaultFields(),
+  script = fields.scriptHex,
   opts = { allowUnknownInputs: true, allowUnknownOutputs: true };
 const post = (path: string, body: unknown, token?: string) =>
   new Request("http://localhost/api" + path, {
@@ -57,21 +58,13 @@ function deposit(scriptHex: string, amount: bigint, inputTxid: string) {
   const tx = btc.Transaction.fromRaw(hex.decode(raw), opts);
   return { tx, raw, txid: tx.id };
 }
-function vaultOf(scriptHex: string): PublicVault {
+function vaultOf(): PublicVault {
   return withVaultConfiguration({
     id: crypto.randomUUID(),
     name: "Vault",
     createdAt: "2026-09-24T00:00:00.000Z",
     network: "mainnet",
-    config: "A",
-    scriptHex,
-    scriptHash: createHash("sha256")
-      .update(Buffer.from(scriptHex, "hex"))
-      .digest("hex"),
-    publicStateJson: JSON.stringify({
-      config: "A",
-      full_script_hex: scriptHex,
-    }),
+    ...fields,
     paymentAddress: address,
     status: "unfunded",
   });
@@ -117,7 +110,7 @@ async function harness(confirmed = true) {
       : { confirmed: false, confirmations: 0 },
   );
   const submit = vi.spyOn(miner, "submit");
-  const vault = vaultOf(script);
+  const vault = vaultOf();
   await store.put({
     pk: "OWNER#" + address,
     sk: "VAULT#" + vault.id,
@@ -293,7 +286,7 @@ it("refuses a second funding txid", async () => {
 
 it("writes the funding GET when confirmation changes and not when it does not", async () => {
   const h = await harness();
-  const vault = vaultOf(script);
+  const vault = vaultOf();
   vault.funding = { txid: h.payment.txid, vout: 0, value: "50000" };
   vault.status = "submitted";
   await h.store.put({

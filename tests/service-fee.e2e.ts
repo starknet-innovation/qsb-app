@@ -68,9 +68,9 @@ async function open(page: Page, offered: boolean) {
 
 test("deposit pays the opted-in service fee as output 1", async ({ page }) => {
   const dialog = await open(page, true);
-  await expect(dialog).toContainText(/Estimated size \d+ vB/);
+  await expect(dialog).toContainText(/Estimated size [\d,]+ vB/);
   await dialog.getByLabel(/Pay the optional USD 200 service fee/).check();
-  await expect(dialog).toContainText(/Estimated size \d+ vB · miner fee \d+ sats/);
+  await expect(dialog).toContainText(/Estimated size [\d,]+ vB · miner fee [\d,]+ sats/);
   await dialog.getByRole("button", { name: "Review deposit", exact: true }).click();
   await expect(dialog).toContainText("Service fee (optional)");
   await expect(dialog).toContainText(`2,000 sats`);
@@ -86,7 +86,9 @@ test("deposit pays the opted-in service fee as output 1", async ({ page }) => {
   const tx = btc.Transaction.fromRaw(hex.decode(submitted.rawTxHex), { allowUnknownOutputs: true });
   expect(submitted.amount).toBe("50000");
   expect(tx.getOutput(0).amount).toBe(50_000n);
-  expect(hex.encode(tx.getOutput(0).script!)).toBe("51".repeat(100));
+  const vaultScript = await page.evaluate(() => (window as any).fundingFixture.vault.scriptHex as string);
+  expect(vaultScript).toMatch(/^[0-9a-f]+$/);
+  expect(hex.encode(tx.getOutput(0).script!)).toBe(vaultScript);
   expect(tx.getOutput(1).amount).toBe(2_000n);
   expect(hex.encode(tx.getOutput(1).script!)).toBe(hex.encode(btc.OutScript.encode(btc.Address().decode(feeAddress))));
   expect(tx.outputsLength).toBe(3);
@@ -107,7 +109,7 @@ test("deposit pays no service fee unless the user ticks it", async ({ page }) =>
 
 test("a deployment without the fee doesn't offer it", async ({ page }) => {
   const dialog = await open(page, false);
-  await expect(dialog).toContainText(/Estimated size \d+ vB/);
+  await expect(dialog).toContainText(/Estimated size [\d,]+ vB/);
   await expect(dialog.getByLabel(/Pay the optional USD 200 service fee/)).toHaveCount(0);
 });
 

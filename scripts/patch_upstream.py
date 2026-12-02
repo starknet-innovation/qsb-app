@@ -52,39 +52,7 @@ def apply(root: Path):
         start, end = text.index('def puzzle_hash('), text.index('\n\ndef ', text.index('def puzzle_hash('))
         text = text[:start] + text[start:end].replace('is_valid_der_sig(', 'is_recoverable_der_sig(') + text[end:]
         pipeline.write_text(text)
-    verifier = root / 'config_a/verify/verify_hit.py'
-    text = verifier.read_text()
-    if 'is_recoverable_der_sig' not in text:
-        text = text.replace('N as CURVE_N, P as CURVE_P, ecdsa_recover,', 'N as CURVE_N, P as CURVE_P, ecdsa_recover, is_recoverable_der_sig,', 1)
-        text = text.replace('if valid and not found:', 'if valid and is_recoverable_der_sig(h) and not found:', 1)
-        text = text.replace("hit = out['hit']", "hit = next((c for c in out['candidates'] if c['is_valid_der'] and is_recoverable_der_sig(c['puzzle_hash'])), None)", 1)
-        verifier.write_text(text)
 
-    text = verifier.read_text()
-    old = '    print(f"  No CPU recovery produced a valid DER hash with this (locktime, seq).")'
-    if 'DER_ONLY_UNUSABLE' not in text:
-        if old not in text: raise RuntimeError('Pin rejection branch changed')
-        text = text.replace(old, "    if any(c['valid_der'] for c in candidates):\n        return 3  # DER_ONLY_UNUSABLE: reproduced, but no puzzle key\n" + old, 1)
-        old = "    if hit is None:\n        print()"
-        if old not in text: raise RuntimeError('Digest rejection branch changed')
-        text = text.replace(old, "    if hit is None and out['hit'] is not None:\n        return 3  # DER_ONLY_UNUSABLE\n" + old, 1)
-        verifier.write_text(text)
-
-    # The exported combined_suffix already contains the trailing prefix bytes.
-    emulator = root / 'config_a/verify/gpu_emulator.py'
-    text = emulator.read_text()
-    old = "        preimage = pin_prefix + bytes(suffix)"
-    new = "        preimage = pin_prefix[:params['midstate_blocks'] * 64] + bytes(suffix)"
-    if old in text:
-        emulator.write_text(text.replace(old, new, 1))
-    elif new not in text:
-        raise RuntimeError('Upstream pinning emulator changed; re-review prefix patch')
-
-    # The production sighash already returns Core's uint256::ONE byte order.
-    # Correct the stale independent test reference, not the production result.
-    reference = root / 'config_a/verify/ref_sighash.py'
-    text = reference.read_text().replace("return (1).to_bytes(32, 'big')", "return bytes.fromhex('01' + '00' * 31)")
-    reference.write_text(text)
 
 if __name__ == '__main__':
     apply(Path(__file__).resolve().parents[1] / 'vendor/qsb')

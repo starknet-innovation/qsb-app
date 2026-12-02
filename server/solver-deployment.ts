@@ -1,12 +1,11 @@
-import { assertPaidSolverContract, solverRelease, type SolverDescriptor } from "../src/lib/provenance";
+import { assertPaidSolverContract, solverRelease, type GrinderDescriptor } from "../src/lib/provenance";
 
-/** Resolve only an enrolled, contract-bound deployment release. No historical fallback. */
-export function deployedSolver(requestedId?: string): SolverDescriptor {
+/** Resolve only an enrolled, contract-bound grinder release. No historical fallback. */
+export function deployedSolver(requestedId?: string): GrinderDescriptor {
   const id = process.env.SOLVER_RELEASE_ID;
   if (!id) throw new Error("SolverDeploymentRequired");
   const descriptor = solverRelease(id);
-  if (!("schemaVersion" in descriptor) || descriptor.schemaVersion !== 3)
-    throw new Error("SolverDeploymentContractRequired");
+  if (!("grinderCommit" in descriptor)) throw new Error("SolverDeploymentContractRequired");
   assertPaidSolverContract(descriptor);
   if (requestedId !== undefined && requestedId !== id)
     throw new Error("SolverDeploymentMismatch");

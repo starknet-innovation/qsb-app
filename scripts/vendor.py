@@ -10,16 +10,12 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 SOURCES = {
     'qsb': ('avihu28/Quantum-Safe-Bitcoin-Transactions', '2c9172051d5c150ef0a994ca6b988a08a3ef9e85'),
 }
-# Fetch only the generator and independent reference: never download CUDA archives.
+# Fetch only the generator Python and its license: never download CUDA archives.
 FILES = (
     'LICENSE',
     'config_a/pipeline/bitcoin_tx.py',
     'config_a/pipeline/secp256k1.py',
     'config_a/pipeline/qsb_pipeline.py',
-    'config_a/verify/verify_hit.py',
-    'config_a/verify/gpu_emulator.py',
-    'config_a/verify/ref_sighash.py',
-    'config_a/verify/test_consensus_core.py',
 )
 for name, (repo, commit) in SOURCES.items():
     dest = ROOT / 'vendor' / name
@@ -55,14 +51,7 @@ manifest['bridge.py'] = hashlib.sha256((public / 'bridge.py').read_bytes()).hexd
 pyodide = ROOT / 'node_modules/pyodide'
 if pyodide.exists():
     shutil.copytree(pyodide, ROOT / 'public/pyodide', dirs_exist_ok=True, ignore=shutil.ignore_patterns('node_modules', '*.d.ts', '*.map'))
-print('Pinned QSB generator and local Python runtime prepared; CUDA is owned by qsb-solver.')
-
-cpu = ROOT / 'worker/cpu'
-for filename in ('bitcoin_tx.py', 'secp256k1.py', 'qsb_pipeline.py'):
-    shutil.copyfile(public / filename, cpu / filename)
-for filename in ('verify_hit.py', 'gpu_emulator.py'):
-    shutil.copyfile(ROOT / 'vendor/qsb/config_a/verify' / filename, cpu / filename)
-shutil.copyfile(ROOT / 'vendor/qsb/LICENSE', cpu / 'LICENSE')
+print('Pinned QSB generator and local Python runtime prepared.')
 
 # The bundled PQB generator/reference is MIT; its notices travel with web distributions.
 pqb_notices = ROOT / 'public/pqb'

@@ -5,9 +5,9 @@ export function reconciliationEnvironmentError(
   const required = {
     TABLE_NAME: "TableNameRequired",
     AWS_REGION: "AwsRegionRequired",
-    AWS_BATCH_JOB_QUEUE: "BatchQueueRequired",
-    AWS_BATCH_JOB_DEFINITION: "BatchDefinitionRequired",
-    AWS_BATCH_JOB_BUCKET: "BatchBucketRequired",
+    RUNPOD_ENDPOINT_ID: "RunpodEndpointRequired",
+    RUNPOD_API_KEY_SECRET_ARN: "RunpodApiKeySecretRequired",
+    QSB_GRINDER_IMAGE: "GrinderImageRequired",
     WORKFLOW_ARN: "WorkflowArnRequired",
     QSB_NETWORK: "QsbNetworkRequired",
   };

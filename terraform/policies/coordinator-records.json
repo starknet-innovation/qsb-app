@@ -16,7 +16,8 @@
       "ForAllValues:StringLike": {
         "dynamodb:LeadingKeys": [
           "OWNER#*",
-          "WEBHOOK#*"
+          "WEBHOOK#*",
+          "SYSTEM#RUNPOD#*"
         ]
       },
       "Null": {

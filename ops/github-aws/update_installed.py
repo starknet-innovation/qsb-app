@@ -6,8 +6,8 @@ reviewed renderer change doesn't reach AWS by itself. This compares every instal
 administrator-managed QSB document with what this commit renders:
 
 - qsb-github-deploy's inline deployment policy and qsb-runtime-boundary (render.py);
-- qsb-gpu-boundary, the qsb-viewonly-N and qsb-operator-N policies, the operator user's
-  inline policy, and the two roles' trust and session length (access.py).
+- the qsb-viewonly-N and qsb-operator-N policies, the operator user's inline policy, and the
+  two roles' trust and session length (access.py).
 
 Without --apply it prints the plan: for each target `identical`, `missing` or `differs`,
 with the statements added, removed or changed and, for changed ones, the actions,
@@ -32,7 +32,7 @@ import sys
 from pathlib import Path
 
 from access import access
-from render import render
+from render import coordinator_functions, render
 
 p = argparse.ArgumentParser(description=__doc__)
 p.add_argument('--profile', required=True)
@@ -149,15 +149,17 @@ targets = []  # (label, kind, installed document or value, rendered, apply funct
 UNREADABLE = object()  # plan mode only: this profile may not read the target
 blockers = []  # refusals found while planning; checked before any write
 
-# The runtime boundary lets only the inventory's api_functions read the MARA credential (render.py). Each must be a
-# deployed function whose role has its name, or installing the boundary would lock the real API out of the secret.
+# The runtime boundary lets only the inventory's api_functions read the MARA credential, and only their stacks'
+# coordinators read the Runpod API key (render.py). Each API function must be a deployed function whose role has its
+# name, or installing the boundary would lock the real API and coordinator out of their secrets.
 api_missing, app_stack = [], False
 listing = aws('lambda', 'list-functions', readable=True)
 if listing is None:
     print('api_functions: unreadable with this profile (checked again by --apply)', file=sys.stderr)
 else:
     deployed = {f.get('FunctionName'): f.get('Role') for f in listing.get('Functions', [])}
-    api_missing = [name for name in c['api_functions']
+    # Each API function and the coordinator derived from it (render.coordinator_functions).
+    api_missing = [name for name in [*c['api_functions'], *coordinator_functions(c)]
                    if deployed.get(name) != f"arn:aws:iam::{c['account']}:role/qsb/runtime/{name}"]
     # An app stack is deployed once its coordinator or an API function is (terraform/compute.tf: <name>-coordinator,
     # <name>-api), which also covers a first apply that stopped part way.
@@ -184,7 +186,6 @@ def managed(name, document):
 
 
 managed('qsb-runtime-boundary', rendered['boundary'])
-managed('qsb-gpu-boundary', human['gpu_boundary']['document'])
 for role in ('viewonly', 'operator'):
     # Rendered names, so a role whose access policies are all gone shows as missing, not skipped.
     for i, document in enumerate(human[role]['policies'], 1):
@@ -327,7 +328,7 @@ print(json.dumps(header, indent=2), flush=True)
 if any(t[1] == 'missing' for t in targets):
     raise SystemExit('Some identities are missing; run the bootstrap first')
 # Once an app stack exists, a wrong name blocks the run: the boundary, installed now or earlier by bootstrap.py
-# before any function existed, would lock its API out of the secret. Before then there's no API to lock out, and
+# before any function existed, would lock its API and coordinator out of their secrets. Before then there's none to lock out, and
 # a correct name can't be deployed yet, so it only warns.
 for name in api_missing:
     message = f'api_functions: {name} is not a deployed function with the runtime role of the same name'

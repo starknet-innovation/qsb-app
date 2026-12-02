@@ -14,20 +14,23 @@ import github_deploy as gd  # noqa: E402
 
 ACCOUNT = '123456789012'
 ROLE = f'arn:aws:iam::{ACCOUNT}:role/qsb/bootstrap/qsb-operator'
-QUEUE = f'arn:aws:batch:eu-west-2:{ACCOUNT}:job-queue/qsb-gpu'
+RUNPOD_ARN = f'arn:aws:secretsmanager:eu-west-2:{ACCOUNT}:secret:qsb/runpod-AbC123'
+ENDPOINT = 'abcdefghij1234'
+IMAGE = 'ghcr.io/starknet-innovation/qsb-app-grinder@sha256:' + '1' * 64
 LEAKS = [ACCOUNT, 'arn:aws', 'EXAMPLEDIST123', 'd111111abcdef8.cloudfront.net', 'a1b2c3d4e5', 'test-state-bucket']
 
 
 def plan():
     return {
         'variables': {'mainnet_enabled': {'value': True}, 'exact_submit_enabled': {'value': False},
-                      'network': {'value': 'mainnet'}, 'batch_job_queue': {'value': QUEUE}},
+                      'network': {'value': 'mainnet'}, 'runpod_api_key_secret_arn': {'value': RUNPOD_ARN},
+                      'runpod_endpoint_id': {'value': ENDPOINT}},
         'resource_changes': [
             {'address': 'aws_lambda_function.app["api"]', 'mode': 'managed', 'type': 'aws_lambda_function',
              'change': {'actions': ['update'],
-                        'before': {'environment': [{'variables': {'QSB_MAINNET_ENABLED': 'false', 'QUEUE': QUEUE}}],
+                        'before': {'environment': [{'variables': {'QSB_MAINNET_ENABLED': 'false', 'RUNPOD_API_KEY_SECRET_ARN': RUNPOD_ARN}}],
                                    'tags': {'SourceCommit': 'a'}},
-                        'after': {'environment': [{'variables': {'QSB_MAINNET_ENABLED': 'true', 'QUEUE': QUEUE}}],
+                        'after': {'environment': [{'variables': {'QSB_MAINNET_ENABLED': 'true', 'RUNPOD_API_KEY_SECRET_ARN': RUNPOD_ARN}}],
                                   'tags': {'SourceCommit': 'b'}},
                         'after_unknown': {'last_modified': True}}},
             {'address': 'aws_dynamodb_table.records', 'mode': 'managed', 'type': 'aws_dynamodb_table',
@@ -68,8 +71,8 @@ class Redaction(unittest.TestCase):
             tfvars, record = Path(d, 'app.tfvars.json'), Path(d, 'redact.txt')
             tfvars.write_text(json.dumps({
                 'aws_account_id': ACCOUNT, 'name': 'qsb-app', 'region': 'eu-west-2', 'network': 'mainnet',
-                'operator_principal_arns': [ROLE], 'batch_job_queue': QUEUE, 'mainnet_enabled': True,
-                'iam_role_path': '/qsb/runtime/', 'batch_job_bucket': f'qsb-gpu-{ACCOUNT}-eu-west-2-jobs'}))
+                'operator_principal_arns': [ROLE], 'runpod_api_key_secret_arn': RUNPOD_ARN, 'mainnet_enabled': True,
+                'iam_role_path': '/qsb/runtime/', 'runpod_endpoint_id': ENDPOINT, 'grinder_image': IMAGE}))
             os.environ['QSB_REDACT_FILE'] = str(record)
             try:
                 lines = gd.masks(tfvars)
@@ -78,7 +81,7 @@ class Redaction(unittest.TestCase):
                 del os.environ['QSB_REDACT_FILE']
         masked = {l.removeprefix('::add-mask::') for l in lines}
         self.assertTrue(all(l.startswith('::add-mask::') for l in lines))
-        self.assertLessEqual({ACCOUNT, ROLE, QUEUE, f'qsb-gpu-{ACCOUNT}-eu-west-2-jobs', '/qsb/runtime/'}, masked)
+        self.assertLessEqual({ACCOUNT, ROLE, RUNPOD_ARN, ENDPOINT, IMAGE, '/qsb/runtime/'}, masked)
         self.assertFalse({'qsb-app', 'eu-west-2', 'mainnet'} & masked)
         self.assertEqual(set(recorded), masked)
 
@@ -149,7 +152,7 @@ class ProviderErrors(unittest.TestCase):
             path.write_text(json.dumps({
                 'api_id': {'value': 'a1b2c3d4e5'}, 'cloudfront_distribution_id': {'value': 'EXAMPLEDIST123'},
                 'app_url': {'value': 'https://d111111abcdef8.cloudfront.net'}, 'source_commit': {'value': 'f' * 40},
-                'gpu_limits': {'value': {'workersMax': 16}}, 'transactions_enabled': {'value': True}}))
+                'gpu_limits': {'value': {'workersMax': 64}}, 'transactions_enabled': {'value': True}}))
             masked = {l.removeprefix('::add-mask::') for l in gd.output_masks(path)}
         self.assertEqual(masked, {'a1b2c3d4e5', 'EXAMPLEDIST123', 'https://d111111abcdef8.cloudfront.net'})
 
@@ -212,16 +215,17 @@ class Summary(unittest.TestCase):
         self.out = gd.summary(plan(), 'abc1234', 'f' * 64)
 
     def test_summary_names_changes_without_values(self):
-        for leak in LEAKS + ['job-queue/qsb-gpu', "'true'", 'SourceCommit\': \'b']:
+        for leak in LEAKS + ['secret:qsb/runpod', ENDPOINT, "'true'", 'SourceCommit\': \'b']:
             self.assertNotIn(leak, self.out)
         self.assertIn('`environment[0].variables.QSB_MAINNET_ENABLED`', self.out)
         self.assertIn('`last_modified`', self.out)
-        self.assertNotIn('QUEUE', self.out)
+        self.assertNotIn('RUNPOD_API_KEY_SECRET_ARN', self.out)
 
     def test_switches_are_shown_and_other_variables_are_not(self):
         self.assertIn('| `mainnet_enabled` | `true` |', self.out)
         self.assertIn('| `exact_submit_enabled` | `false` |', self.out)
-        self.assertNotIn('batch_job_queue', self.out)
+        self.assertNotIn('runpod_api_key_secret_arn', self.out)
+        self.assertNotIn('runpod_endpoint_id', self.out)
 
     def test_tag_only_updates_and_replacements(self):
         self.assertIn('Tags only: 1 × `aws_dynamodb_table`.', self.out)

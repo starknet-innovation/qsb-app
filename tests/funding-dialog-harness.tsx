@@ -8,7 +8,9 @@ import TransactionDialog from "../src/TransactionDialog";
 import { encryptRecovery } from "../src/lib/backup";
 import type { PublicVault } from "../src/lib/model";
 import { withVaultConfiguration } from "../src/lib/provenance";
-export async function mount() {
+import { pqbVaultFields } from "./pqb-vault-fixture";
+/** Mounts the deposit dialog for a PQB vault, or for a Config A vault, which takes no deposit. */
+export async function mount(config: "PQB" | "A" = "PQB") {
   const key = new Uint8Array(32).fill(7),
     pub = secp256k1.getPublicKey(key);
   const address = btc.p2wpkh(pub).address!;
@@ -20,11 +22,15 @@ export async function mount() {
     name: "Funding",
     createdAt: new Date().toISOString(),
     network: "mainnet",
-    config: "A",
-    scriptHex: "51".repeat(100),
-    scriptHash: hex.encode(sha256(hex.decode("51".repeat(100)))),
+    ...(config === "PQB"
+      ? pqbVaultFields()
+      : {
+          config: "A" as const,
+          scriptHex: "51".repeat(100),
+          scriptHash: hex.encode(sha256(hex.decode("51".repeat(100)))),
+          publicStateJson: "{}",
+        }),
     paymentAddress: address,
-    publicStateJson: "{}",
     status: "unfunded",
   });
   const password = "public browser test password";

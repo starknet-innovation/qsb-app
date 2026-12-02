@@ -9,6 +9,7 @@ import {
   type Job,
 } from "../src/lib/model";
 import { outputScript } from "../src/lib/transactions";
+import { awaitingAuthorization } from "../src/lib/withdrawal-machine";
 import { ChainError, type Esplora } from "./chain";
 import { MinerInclusionError } from "./miner-inclusion";
 
@@ -212,7 +213,8 @@ export async function checkWithdrawal(
   job: Job,
   chain: Esplora,
 ) {
-  if (!job.solution || job.status !== "awaiting_authorization")
+  // A held GPU-candidate review blocks authorization whatever the status says.
+  if (!job.solution || !awaitingAuthorization(job))
     throw new ChainError(
       "Withdrawal is not ready for authorization.",
       "job_state_invalid",

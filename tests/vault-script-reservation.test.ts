@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as btc from "@scure/btc-signer";
 import { hex } from "@scure/base";
 import { DynamoDBDocumentClient, ScanCommand } from "@aws-sdk/lib-dynamodb";
@@ -14,6 +14,7 @@ import type { PublicVault } from "../src/lib/model";
 import { withVaultConfiguration } from "../src/lib/provenance";
 import { ApiRequestError } from "../src/lib/session";
 import { depositRefusal, registrationError } from "../src/lib/vault-registration";
+import { pqbVaultFields } from "./pqb-vault-fixture";
 
 // One script, one vault, on the whole deployment. A fake chain API behind the real Esplora
 // client and the in-memory store; no keys and no network.
@@ -22,17 +23,19 @@ const owners = [1, 2].map((fill) =>
 );
 const tokens = new Map(owners.map((owner, i) => [owner, String.fromCharCode(65 + i).repeat(43)]));
 
-function vaultFor(paymentAddress: string, scriptHex: string): PublicVault {
+/** A vault of `paymentAddress` on the script of `source`: a fixture's public fields, or another vault. */
+function vaultFor(paymentAddress: string, source: Pick<PublicVault, "config" | "scriptHex" | "scriptHash" | "publicStateJson">): PublicVault {
+  const { config, scriptHex, scriptHash, publicStateJson } = source;
   return withVaultConfiguration({
     id: randomUUID(),
     name: "cold-1",
     createdAt: new Date().toISOString(),
     network: "mainnet",
-    config: "A",
+    config,
     scriptHex,
-    scriptHash: createHash("sha256").update(Buffer.from(scriptHex, "hex")).digest("hex"),
+    scriptHash,
     paymentAddress,
-    publicStateJson: JSON.stringify({ config: "A", hash_mode: "sha256", n: 150, round_sigs: [], full_script_hex: scriptHex }),
+    publicStateJson,
     status: "unfunded",
   });
 }
@@ -109,7 +112,12 @@ async function fixture(store = new MemoryStore(), options: { scriptLookupMs?: nu
   return { store, funded, network, latency, signals, lookups, minerCalls, call, register, rows };
 }
 
-const script = () => randomBytes(100).toString("hex");
+// Each call in a test gives another PQB vault's public fields: another script, other one-time secrets.
+let scripts = 0;
+beforeEach(() => {
+  scripts = 0;
+});
+const script = () => pqbVaultFields(++scripts);
 const registered = {
   status: 409,
   body: { error: "Another vault on this deployment already has this script.", code: "vault_script_registered" },
@@ -130,11 +138,11 @@ describe("POST /api/vaults registers each script once on the deployment", () => 
   it("refuses the same script from a second address, or a second vault of the first, before any write", async () => {
     const store = new MemoryStore();
     const f = await fixture(store);
-    const scriptHex = script();
-    const first = vaultFor(owners[0], scriptHex);
+    const fields = script();
+    const first = vaultFor(owners[0], fields);
     expect((await f.register(first)).status).toBe(201);
     const writes = vi.spyOn(store, "atomicPut");
-    for (const second of [vaultFor(owners[1], scriptHex), vaultFor(owners[0], scriptHex)]) {
+    for (const second of [vaultFor(owners[1], fields), vaultFor(owners[0], fields)]) {
       const refusal = await f.register(second);
       expect(refusal).toEqual(registered);
       // The refusal names neither the vault that holds the script nor its address.
@@ -151,11 +159,11 @@ describe("POST /api/vaults registers each script once on the deployment", () => 
 
   it("answers a reserved script that is paid like any paid script, so the refusal doesn't say a vault here has it", async () => {
     const f = await fixture();
-    const scriptHex = script();
-    const first = vaultFor(owners[0], scriptHex);
+    const fields = script();
+    const first = vaultFor(owners[0], fields);
     expect((await f.register(first)).status).toBe(201);
     f.funded.set(first.scriptHash, { chain: 1, mempool: 0 });
-    expect(await f.register(vaultFor(owners[1], scriptHex))).toMatchObject({ status: 409, body: { code: "vault_script_paid" } });
+    expect(await f.register(vaultFor(owners[1], fields))).toMatchObject({ status: 409, body: { code: "vault_script_paid" } });
     expect(f.rows().vaults).toEqual([first.id]);
   });
 
@@ -163,8 +171,8 @@ describe("POST /api/vaults registers each script once on the deployment", () => 
     const store = new MemoryStore();
     const f = await fixture(store);
     const writes = vi.spyOn(store, "atomicPut");
-    const scriptHex = script();
-    const vaults = owners.map((owner) => vaultFor(owner, scriptHex));
+    const fields = script();
+    const vaults = owners.map((owner) => vaultFor(owner, fields));
     const results = await Promise.all(vaults.map((vault) => f.register(vault)));
     expect(results.map((r) => r.status).sort()).toEqual([201, 409]);
     const winner = vaults[results.findIndex((r) => r.status === 201)];
@@ -182,13 +190,13 @@ describe("POST /api/vaults registers each script once on the deployment", () => 
     // reservation isn't readable when the loser looks.
     const store = new MemoryStore();
     const f = await fixture(store);
-    const scriptHex = script();
-    const winner = vaultFor(owners[0], scriptHex);
+    const fields = script();
+    const winner = vaultFor(owners[0], fields);
     const atomicPut = store.atomicPut.bind(store);
     vi.spyOn(store, "atomicPut").mockImplementationOnce(async (_writes: AtomicWrite[]) => {
       throw new Conflict("Input reserved or concurrent update");
     });
-    const loser = vaultFor(owners[1], scriptHex);
+    const loser = vaultFor(owners[1], fields);
     expect(await f.register(loser)).toEqual({
       status: 409,
       body: { error: "State changed. Refresh and try again.", code: "state_conflict" },
@@ -277,7 +285,7 @@ describe("the operator's script-reservation backfill", () => {
     const applied = await backfillScriptReservations(store, await store.vaultRows(), true);
     expect(applied).toMatchObject({ applied: true, reserved: 1, duplicates: [] });
     expect(f.rows().reservations).toEqual([scriptReservation(owners[0], legacy)]);
-    expect(await f.register(vaultFor(owners[1], legacy.scriptHex))).toEqual(registered);
+    expect(await f.register(vaultFor(owners[1], legacy))).toEqual(registered);
     // The report names vaults, never their owners.
     expect(JSON.stringify(applied)).not.toContain(owners[0]);
     // Run again, it changes nothing.
@@ -286,10 +294,10 @@ describe("the operator's script-reservation backfill", () => {
 
   it("reserves the earlier of two rows sharing a script and reports the other, as a dry run does", async () => {
     const store = new MemoryStore();
-    const scriptHex = script();
+    const fields = script();
     // By time, not text: as text, the one without milliseconds would sort later.
-    const first = older(vaultFor(owners[1], scriptHex), "2026-10-01T00:00:00Z");
-    const second = older(vaultFor(owners[0], scriptHex), "2026-10-01T00:00:00.500Z");
+    const first = older(vaultFor(owners[1], fields), "2026-10-01T00:00:00Z");
+    const second = older(vaultFor(owners[0], fields), "2026-10-01T00:00:00.500Z");
     await unreserved(store, second);
     await unreserved(store, first);
     for (const apply of [false, true])
@@ -302,10 +310,10 @@ describe("the operator's script-reservation backfill", () => {
 
   it("orders rows by createdAt's time, the epoch included, and puts one that doesn't parse last", async () => {
     const store = new MemoryStore();
-    const scriptHex = script();
+    const fields = script();
     // Ids that put the unparsed row first by key, so only the time can put the epoch row first.
-    const unparsed = older({ ...vaultFor(owners[0], scriptHex), id: "00000000-0000-4000-8000-000000000000" }, "not a time");
-    const epoch = older({ ...vaultFor(owners[1], scriptHex), id: "ffffffff-ffff-4fff-bfff-ffffffffffff" }, "1970-01-01T00:00:00.000Z");
+    const unparsed = older({ ...vaultFor(owners[0], fields), id: "00000000-0000-4000-8000-000000000000" }, "not a time");
+    const epoch = older({ ...vaultFor(owners[1], fields), id: "ffffffff-ffff-4fff-bfff-ffffffffffff" }, "1970-01-01T00:00:00.000Z");
     await unreserved(store, unparsed);
     await unreserved(store, epoch);
     expect(await backfillScriptReservations(store, await store.vaultRows(), false)).toMatchObject({
@@ -316,11 +324,11 @@ describe("the operator's script-reservation backfill", () => {
 
   it("gives a shared script to the row whose deposit got furthest, before earlier ones", async () => {
     const store = new MemoryStore();
-    const scriptHex = script();
+    const fields = script();
     const funding = { txid: "cd".repeat(32), vout: 0, value: "50000" };
-    const unfunded = older(vaultFor(owners[0], scriptHex), "2026-10-01T00:00:00.000Z");
-    const submitted = { ...older(vaultFor(owners[1], scriptHex), "2026-10-02T00:00:00.000Z"), status: "submitted" as const, funding };
-    const confirmed = { ...older(vaultFor(owners[0], scriptHex), "2026-10-03T00:00:00.000Z"), status: "confirmed" as const, funding };
+    const unfunded = older(vaultFor(owners[0], fields), "2026-10-01T00:00:00.000Z");
+    const submitted = { ...older(vaultFor(owners[1], fields), "2026-10-02T00:00:00.000Z"), status: "submitted" as const, funding };
+    const confirmed = { ...older(vaultFor(owners[0], fields), "2026-10-03T00:00:00.000Z"), status: "confirmed" as const, funding };
     for (const vault of [unfunded, submitted, confirmed]) await unreserved(store, vault);
     expect(await backfillScriptReservations(store, await store.vaultRows(), true)).toMatchObject({
       reserved: 1,
@@ -336,7 +344,7 @@ describe("the operator's script-reservation backfill", () => {
     const legacy = vaultFor(owners[0], script());
     await unreserved(store, legacy);
     // Registered after the deploy, before the backfill ran.
-    const newer = vaultFor(owners[1], legacy.scriptHex);
+    const newer = vaultFor(owners[1], legacy);
     await store.put(scriptReservation(owners[1], newer));
     const broken = { ...vaultFor(owners[1], script()), scriptHash: "00".repeat(32) };
     await unreserved(store, broken);
@@ -359,7 +367,7 @@ describe("the operator's script-reservation backfill", () => {
     await unreserved(store, legacy);
     const put = store.put.bind(store);
     // A registration of the same script commits between the backfill's read and its write.
-    const newer = vaultFor(owners[1], legacy.scriptHex);
+    const newer = vaultFor(owners[1], legacy);
     vi.spyOn(store, "put").mockImplementationOnce(async () => {
       await put(scriptReservation(owners[1], newer));
       throw new Conflict("Concurrent update");
@@ -374,7 +382,7 @@ describe("the operator's script-reservation backfill", () => {
     const pending = vaultFor(owners[0], script());
     await unreserved(other, pending);
     // A later row on the same script is unsettled too, not a duplicate of a vault that holds nothing.
-    const twin = older(vaultFor(owners[1], pending.scriptHex), "2099-01-01T00:00:00.000Z");
+    const twin = older(vaultFor(owners[1], pending), "2099-01-01T00:00:00.000Z");
     await unreserved(other, twin);
     vi.spyOn(other, "put").mockRejectedValueOnce(Object.assign(new Error("in flight"), { name: "TransactionConflictException" }));
     expect(await backfillScriptReservations(other, await other.vaultRows(), true)).toMatchObject({
@@ -430,13 +438,13 @@ describe("a vault whose script another vault holds takes no deposit", () => {
     // Two vault rows on one script, both older than reservations; the backfill gave the script to
     // the first. The second holds a submitted deposit, which a resend would send to the miner and
     // an export would mark as exported.
-    // A script a transaction can carry: OP_1 to OP_16 only.
-    const scriptHex = Array.from(randomBytes(100), (b) => (0x51 + (b % 16)).toString(16)).join("");
-    const holder = vaultFor(owners[0], scriptHex);
+    const fields = script();
+    const { scriptHex } = fields;
+    const holder = vaultFor(owners[0], fields);
     const tx = new btc.Transaction({ allowUnknownInputs: true, allowUnknownOutputs: true, version: 2 });
     tx.addInput({ txid: new Uint8Array(32).fill(7), index: 0 });
     tx.addOutput({ script: hex.decode(scriptHex), amount: 50_000n });
-    const loser = { ...vaultFor(owners[1], scriptHex), status: "submitted" as const, funding: { txid: tx.id, vout: 0, value: "50000" } };
+    const loser = { ...vaultFor(owners[1], fields), status: "submitted" as const, funding: { txid: tx.id, vout: 0, value: "50000" } };
     await legacy(store, holder);
     await store.put({
       pk: `OWNER#${owners[1]}`, sk: `VAULT#${loser.id}`, version: 0, vault: loser,
@@ -476,13 +484,14 @@ describe("a vault whose script another vault holds takes no deposit", () => {
 });
 
 describe("a deposit write and its script's reservation change together", () => {
-  /** A script a transaction can carry (OP_1 to OP_16), and a deposit paying it. */
+  /** A vault's public fields, and a deposit paying its script. */
   const payable = () => {
-    const scriptHex = Array.from(randomBytes(100), (b) => (0x51 + (b % 16)).toString(16)).join("");
+    const fields = script();
+    const { scriptHex } = fields;
     const tx = new btc.Transaction({ allowUnknownInputs: true, allowUnknownOutputs: true, version: 2 });
     tx.addInput({ txid: randomBytes(32), index: 0 });
     tx.addOutput({ script: hex.decode(scriptHex), amount: 50_000n });
-    return { scriptHex, rawTxHex: hex.encode(tx.toBytes(true, false)) };
+    return { fields, rawTxHex: hex.encode(tx.toBytes(true, false)) };
   };
   const working = () => {
     const submitted: string[] = [];
@@ -512,8 +521,8 @@ describe("a deposit write and its script's reservation change together", () => {
     const store = new MemoryStore();
     const { miner, submitted } = working();
     const f = await fixture(store, { miner });
-    const { scriptHex, rawTxHex } = payable();
-    const vault = vaultFor(owners[0], scriptHex);
+    const { fields, rawTxHex } = payable();
+    const vault = vaultFor(owners[0], fields);
     await legacy(store, vault);
     const answer = await f.call("POST", `/vaults/${vault.id}/fund/submit`, owners[0], { rawTxHex, amount: "50000", costAccepted: true });
     expect(answer).toMatchObject({ status: 201, body: { submission: "submitted" } });
@@ -525,8 +534,8 @@ describe("a deposit write and its script's reservation change together", () => {
     const store = new MemoryStore();
     const { miner, submitted } = working();
     const f = await fixture(store, { miner });
-    const { scriptHex, rawTxHex } = payable();
-    const vault = vaultFor(owners[0], scriptHex);
+    const { fields, rawTxHex } = payable();
+    const vault = vaultFor(owners[0], fields);
     await legacy(store, vault);
     registrationLandsFirst(store, vault);
     const body = { rawTxHex, amount: "50000", costAccepted: true };
@@ -543,9 +552,9 @@ describe("a deposit write and its script's reservation change together", () => {
     const store = new MemoryStore();
     const { miner, submitted } = working();
     const f = await fixture(store, { miner });
-    const { scriptHex, rawTxHex } = payable();
+    const { fields, rawTxHex } = payable();
     const txid = btc.Transaction.fromRaw(hex.decode(rawTxHex), { allowUnknownInputs: true, allowUnknownOutputs: true }).id;
-    const vault = { ...vaultFor(owners[0], scriptHex), status: "submitted" as const, funding: { txid, vout: 0, value: "50000" } };
+    const vault = { ...vaultFor(owners[0], fields), status: "submitted" as const, funding: { txid, vout: 0, value: "50000" } };
     await legacy(store, vault, { fundingRawTxHex: rawTxHex, fundingSubmission: "uncertain" });
     registrationLandsFirst(store, vault);
     expect(await f.call("POST", `/vaults/${vault.id}/fund/resubmit`, owners[0], {})).toMatchObject({ status: 409, body: { code: "vault_script_registered" } });
@@ -575,7 +584,13 @@ describe("the webapp's message when the server refuses a new vault", () => {
     expect(depositRefusal(refused, "ab".repeat(32))?.message).toBe(
       `Another vault on this server has this vault's script, so this vault takes no deposit. Don't make a deposit for it. The app won't record the transaction Xverse broadcast, ${"ab".repeat(32)}: it may still confirm, and the app never spends it. Keep this vault's recovery backup: its secrets are what can spend that payment.`,
     );
+    // A Config A vault takes no deposit either, for its own reason.
+    const configA = new ApiRequestError("server text", 409, "vault_not_served");
+    expect(depositRefusal(configA)?.message).toBe(
+      "This server serves PQB vaults only, so a Config A vault takes no deposit: the app could never withdraw it. Don't make a deposit for it. This request sent nothing. If you submitted this deposit before, it may still confirm: the vault shows it once it's mined, so keep this vault's recovery backup.",
+    );
     // Any other failure stays an uncertain submission.
+    expect(depositRefusal(new ApiRequestError("server text", 409, "funding_intent_exists"))).toBeUndefined();
     expect(depositRefusal(new ApiRequestError("Unable to complete the request. Please retry.", 502, "miner_request_failed"))).toBeUndefined();
     expect(depositRefusal(new Error("fetch failed"))).toBeUndefined();
   });

@@ -6,10 +6,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { fileURLToPath } from "node:url";
 import { runCli } from "../sdk/cli";
 import { API, managedProviders, solve, wallet, world } from "./sdk-fixture";
-import { pqbFixture } from "./solver-fixture";
+import { servedFixture } from "./solver-fixture";
 vi.mock("../src/lib/releases/registry.generated", async () => {
-  const { servedFixture, pqbFixture } = await import("./solver-fixture");
-  return { default: [servedFixture, pqbFixture] };
+  const { servedFixture } = await import("./solver-fixture");
+  return { default: [servedFixture] };
 });
 
 vi.mock("../sdk/public-runtime", async importOriginal => {
@@ -17,7 +17,7 @@ vi.mock("../sdk/public-runtime", async importOriginal => {
   const { publicPlannerDouble } = await import("./sdk-planner-double");
   return { publicRuntime: () => publicPlannerDouble(actual.publicRuntime()) };
 });
-beforeEach(() => vi.stubEnv("SOLVER_RELEASE_ID", pqbFixture.id));
+beforeEach(() => vi.stubEnv("SOLVER_RELEASE_ID", servedFixture.id));
 afterEach(() => vi.unstubAllEnvs());
 
 it.each([false, true])("runs the external-agent CLI with durable authorization and approved submission (uncertain=%s)", async uncertain => {
