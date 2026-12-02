@@ -962,7 +962,12 @@ describe("cancel", () => {
     ]);
     expect(w.calls[0].body).toBeUndefined();
   });
-  it.each([201, 202, 301, 400, 401, 403, 429, 500, 503])("fails on HTTP %s", async (status) => {
+  it("reports HTTP 429 as a rate limit without retrying the cancellation request", async () => {
+    const w = cancelling(json({}, 429));
+    await expect(w.provider.cancel("job-1")).rejects.toBeInstanceOf(ProviderRateLimited);
+    expect(w.calls).toHaveLength(1);
+  });
+  it.each([201, 202, 301, 400, 401, 403, 500, 503])("fails on HTTP %s", async (status) => {
     const w = cancelling(json({ id: "job-1" }, status));
     await expect(w.provider.cancel("job-1")).rejects.toThrow("ProviderCancelFailed");
     expect(w.calls).toHaveLength(1);

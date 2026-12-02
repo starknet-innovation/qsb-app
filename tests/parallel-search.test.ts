@@ -793,9 +793,43 @@ describe("provider configuration reads", () => {
     expect(await handler(event)).toMatchObject({ done: false, waitSeconds: 5 });
     expect(mocks.cancel).toHaveBeenCalledTimes(3);
   });
+
+  it("retains unresolved slots and defers further cancellation on HTTP 429", async () => {
+    const parallelSlots = Array.from({ length: STATUS_CONCURRENCY + 1 }, (_, i) => slot(i));
+    await seed({ status: "paused", parallelSlots });
+    mocks.cancel.mockRejectedValueOnce(new ProviderRateLimited());
+    expect(await handler(event)).toMatchObject({ done: false, waitSeconds: 15 });
+    expect(mocks.cancel).toHaveBeenCalledTimes(STATUS_CONCURRENCY);
+    expect((await saved()).parallelSlots).toEqual(parallelSlots);
+    mocks.cancel.mockClear();
+    expect(await handler({ ...event, polls: 1 })).toMatchObject({ done: false });
+    expect(mocks.cancel).toHaveBeenCalledTimes(parallelSlots.length);
+    expect(mocks.run).not.toHaveBeenCalled();
+  });
+
+  it("preserves an actual cancellation error even if another cancellation hits HTTP 429", async () => {
+    await seed({ status: "paused", parallelSlots: [slot(0), slot(1)] });
+    mocks.cancel.mockRejectedValueOnce(new ProviderRateLimited()).mockRejectedValueOnce(new Error("ProviderCancelFailed"));
+    await expect(handler(event)).rejects.toThrow("ProviderCancelFailed");
+    expect((await saved()).parallelSlots).toMatchObject([{ runpodId: "c0" }, { runpodId: "c1" }]);
+  });
 });
 
 describe("work units", () => {
+  it("waits for superseded work to stop before repinning after an empty round", async () => {
+    await seed({ status: "searching", stage: "round1", attempt: 70, solution: pinned,
+      pqbNextPinAttempt: 7, parallelSlots: [slot(0)] });
+    expect(await handler(event)).toMatchObject({ done: false });
+    expect(await saved()).toMatchObject({ status: "searching", stage: "round1", attempt: 70,
+      parallelSlots: [{ runpodId: "c0" }] });
+    expect(mocks.cancel).toHaveBeenCalledWith("c0");
+    expect(mocks.run).not.toHaveBeenCalled();
+    states.c0 = { status: "CANCELLED" };
+    expect(await handler(event)).toMatchObject({ done: false });
+    expect(await saved()).toMatchObject({ status: "queued", stage: "pinning", attempt: 7,
+      parallelSlots: [], searchEpoch: 1 });
+  });
+
   it("pinning units never run out", async () => {
     const far = 2 ** 31;
     await seed({ attempt: far });
@@ -2059,6 +2093,15 @@ describe("a rate-limited drain without a verifier", () => {
 });
 
 describe("a chunk drained after the grinder image changed", () => {
+  it.each(["queued", "searching"] as const)("drains an inconsistent %s row even after its image is restored", async (status) => {
+    await seed({ status, grinderImageChanged: true, parallelSlots: [slot(0)] });
+    expect(await handler(event)).toMatchObject({ done: false });
+    expect(await saved()).toMatchObject({ status: "paused", error: GRINDER_IMAGE_CHANGED, grinderImageChanged: true });
+    expect(mocks.cancel).toHaveBeenCalledWith("c0");
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    expect(mocks.run).not.toHaveBeenCalled();
+  });
+
   it("is not credited, and its binary isn't recorded, while no binary was recorded before", async () => {
     await seed({ status: "paused", error: GRINDER_IMAGE_CHANGED, grinderImageChanged: true, parallelSlots: [slot(0)] });
     states.c0 = output("pinning", 0);

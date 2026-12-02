@@ -9,7 +9,7 @@ import { assertSolverPin } from "../src/lib/provenance";
 import { transactionsEnabled } from "./network";
 import { configuredCompute } from "./compute-provider";
 import { workRange } from "./pqb-search";
-import { retiredProviderWork } from "./parallel-search";
+import { GRINDER_IMAGE_CHANGED, REVIEW, retiredProviderWork } from "./parallel-search";
 import { runpodSettledAfterMs } from "./runpod";
 import { store as defaultStore, type AtomicWrite, type Store } from "./store";
 import { recordOwnerEvents } from "./owner-events";
@@ -136,12 +136,21 @@ export async function reconcileUnknownSubmission(input: {
   if (unknownSlots.length > 1)
     throw new ReconciliationError("SingleUnknownSubmissionRequired");
   let target: SearchSlot | undefined = unknownSlots[0];
-  const recordedSlot =
+  const recordedSlots =
     decision.kind === "provider-id"
-      ? slots.find((s) => s.runpodId === decision.providerId)
-      : undefined;
-  const recorded =
-    decision.kind === "provider-id" && job.status === "searching" && Boolean(recordedSlot);
+      ? slots.filter((s) => s.runpodId === decision.providerId)
+      : [];
+  // An active status supplies no request token. Never treat another slot's ID as evidence
+  // about the unknown POST, even if Runpod would report that ID as queued or running.
+  if (recordedSlots.length > 1 || (target && recordedSlots.length))
+    throw new ReconciliationError("ProviderIdAlreadyAssigned");
+  const [recordedSlot] = recordedSlots;
+  const prior = job.submissionReconciliation;
+  const drainRetry = job.status === "paused" && job.grinderImageChanged &&
+    decision.kind === "provider-id" && prior?.kind === "provider-id" &&
+    prior.providerId === decision.providerId && prior.revision === job.revision;
+  const recorded = recordedSlot !== undefined && !recordedSlot.heldForReview &&
+    (job.status === "searching" || drainRetry);
   if (recorded) target = recordedSlot;
   if (
     !recorded &&
@@ -217,6 +226,11 @@ export async function reconcileUnknownSubmission(input: {
     // Commit that revision and audit row atomically before starting the workflow.
     if (!recorded) {
       target.runpodId = decision.providerId;
+    }
+    if (job.grinderImageChanged) {
+      job.status = "paused";
+      job.error = job.reviewHeld ? REVIEW : GRINDER_IMAGE_CHANGED;
+    } else if (!recorded) {
       job.status = "searching";
       delete job.error;
     }
@@ -236,14 +250,16 @@ export async function reconcileUnknownSubmission(input: {
     const health = await lookup.health();
     if (health.jobs.inQueue !== 0 || health.jobs.inProgress !== 0)
       throw new ReconciliationError("EndpointNotDrained");
-    job.oneSubmissionAllowed = true;
-    // The chunk goes back to the pool; resume submits it once more, with a new intent.
+    if (job.grinderImageChanged) job.error = job.reviewHeld ? REVIEW : GRINDER_IMAGE_CHANGED;
+    else job.oneSubmissionAllowed = true;
+    // Drop the resolved unknown. A withdrawal without an image hold can resume the
+    // chunk once more with a new intent.
     slots.splice(slots.indexOf(target), 1);
   }
-  // Attaching an ID to a paused job makes it searching again, so it re-claims the owner's
-  // withdrawal slot in the same transaction, as resume does. Nothing is written at the limit.
+  // An attachment that resumes search re-claims the owner's withdrawal slot in the same
+  // transaction. A paused drain starts no new work and has no active withdrawal slot.
   let slot: AtomicWrite | undefined;
-  if (decision.kind === "provider-id" && !recorded) {
+  if (decision.kind === "provider-id" && !recorded && !job.grinderImageChanged) {
     const max = input.maxActiveJobs;
     if (max !== null && !(Number.isSafeInteger(max) && max >= 1))
       throw new ReconciliationError("OwnerMaxActiveJobsInvalid");

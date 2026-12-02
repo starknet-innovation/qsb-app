@@ -177,22 +177,25 @@ async function readStatuses(
 /**
  * Cancels the provider jobs `ids`, up to STATUS_CONCURRENCY at a time, each started only while
  * the tick has CANCEL_NEEDS_MS left. A job not cancelled this tick is still running and is polled,
- * and cancelled, on a later one. The first failure is thrown once every started call has settled.
+ * and cancelled, on a later one. A rate limit stops further calls this tick. Any other failure
+ * is thrown once every started call has settled.
  */
 async function cancelJobs(ids: string[], cancel: (id: string) => Promise<void>, clock: TickClock) {
-  let next = 0, failure: { error: unknown } | undefined;
+  let next = 0, rateLimited = false, failure: { error: unknown } | undefined;
   const lane = async () => {
-    while (next < ids.length && !failure && clock.remainingMs() >= CANCEL_NEEDS_MS) {
+    while (next < ids.length && !failure && !rateLimited && clock.remainingMs() >= CANCEL_NEEDS_MS) {
       const id = ids[next++];
       try {
         await cancel(id);
       } catch (error) {
-        failure ??= { error };
+        if (error instanceof ProviderRateLimited) rateLimited = true;
+        else failure ??= { error };
       }
     }
   };
   await Promise.all(Array.from({ length: Math.min(STATUS_CONCURRENCY, ids.length) }, lane));
   if (failure) throw failure.error;
+  return rateLimited;
 }
 
 /**
@@ -200,12 +203,14 @@ async function cancelJobs(ids: string[], cancel: (id: string) => Promise<void>, 
  * cancellation's, is the one that propagates.
  */
 async function cancelAfterPoll(failed: { error: unknown } | undefined, ids: string[], cancel: (id: string) => Promise<void>, clock: TickClock) {
+  let rateLimited = false;
   try {
-    await cancelJobs(ids, cancel, clock);
+    rateLimited = await cancelJobs(ids, cancel, clock);
   } catch (error) {
     if (!failed) throw error;
   }
   if (failed) throw failed.error;
+  return rateLimited;
 }
 
 /**
@@ -294,7 +299,7 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
       if (unknown()) {
         state.error = UNKNOWN_SUBMISSION;
         delete state.oneSubmissionAllowed;
-      } else if (!state.reviewHeld && !state.error?.includes(UNKNOWN_SUBMISSION)) {
+      } else if (!state.reviewHeld) {
         state.error = GRINDER_IMAGE_CHANGED;
       }
       state.grinderImageChanged = true;
@@ -302,9 +307,10 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
     }
     await persistSaved();
   };
-  // Catch a deployment image change before either the active or paused path can settle a result.
-  if (!terminal && !job.grinderImageChanged && job.grinderImage !== undefined &&
-      job.grinderImage !== process.env.QSB_GRINDER_IMAGE) {
+  // An image hold stays in force after the old image returns or a stale writer marked the job active.
+  // Catch a new deployment image change before either path can settle a result.
+  const imageDrift = job.grinderImage !== undefined && job.grinderImage !== process.env.QSB_GRINDER_IMAGE;
+  if (!terminal && (job.grinderImageChanged ? job.status !== "paused" : imageDrift)) {
     await pauseForImageChange();
   }
   // A resumed job may already own paid submissions: persist polling state first.
@@ -574,7 +580,7 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
       failed = { error };
     }
     // The chunks seen running before a failed status read are still stopped.
-    await cancelAfterPoll(failed, active, (id) => provider.cancel(id), clock);
+    if (await cancelAfterPoll(failed, active, (id) => provider.cancel(id), clock)) rateLimited = true;
     if (verifier) {
       job.completedAttempts = [...completed].sort((a, b) => a - b);
       if (job.reviewHeld && job.status === "paused") job.error = REVIEW;
@@ -686,7 +692,8 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
   // A hit in this tick also supersedes the chunks seen running before it. Each stays a slot until
   // it is seen stopped, so one not cancelled this tick, for lack of time, is cancelled on the next.
   if (!failed) for (const slot of running) if (slots.includes(slot) && !isCurrent(slot)) superseded.push(slot);
-  await cancelAfterPoll(failed, superseded.map((slot) => slot.runpodId!), (id) => provider.cancel(id), clock);
+  if (await cancelAfterPoll(failed, superseded.map((slot) => slot.runpodId!), (id) => provider.cancel(id), clock))
+    rateLimited = true;
   job.completedAttempts = [...completed].sort((a, b) => a - b);
   // A held review, from this tick or an earlier one, outranks any other reason and any hit: the
   // withdrawal stays paused, even with its search finished, until an operator has reviewed it.
@@ -725,7 +732,9 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
       try {
         workRange(job.stage, attempt);
       } catch {
-        if (job.stage !== "pinning" && assigned.size === 0 && slots.length === 0) {
+        if (job.stage !== "pinning" && assigned.size === 0) {
+          // A superseded chunk can still be draining after the current round ends.
+          if (slots.length > 0) break;
           job.searchEpoch = (job.searchEpoch ?? 0) + 1;
           job.stage = "pinning";
           job.attempt = job.pqbNextPinAttempt!;

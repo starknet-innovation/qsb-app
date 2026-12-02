@@ -9,6 +9,7 @@ import { MemoryStore } from "../server/store";
 import { ACTIVE_JOBS_SK, claimWithdrawalSlot } from "../server/owner-limits";
 import { workRange } from "../server/pqb-search";
 import { runpodSettledAfterMs } from "../server/runpod";
+import { GRINDER_IMAGE_CHANGED } from "../server/parallel-search";
 // The settle time of the test requests, from the time limits their identities record.
 const RUNPOD_SETTLED_AFTER_MS = runpodSettledAfterMs({ executionTimeoutMs: 420_000, ttlMs: 2_220_000 });
 import {
@@ -171,6 +172,42 @@ it("restarts polling with a new audited revision after attachment without granti
   expect((await job()).revision).toBe(5);
   expect((await job()).oneSubmissionAllowed).toBeUndefined();
   expect(await store.list(pk, "RECONCILIATION_REQUEST#")).toHaveLength(0);
+});
+it("refuses to assign a live provider ID already recorded on a different chunk", async () => {
+  const pending = await slot();
+  await change({ parallelSlots: [pending, {
+    ...pending, attempt: 1, providerSubmission: identity(2), runpodId: "provider-1",
+  }] });
+  const saved = rows();
+  await expect(run()).rejects.toThrow("ProviderIdAlreadyAssigned");
+  expect(rows()).toEqual(saved);
+  expect(lookup.status).not.toHaveBeenCalled();
+  expect(resumePolling).not.toHaveBeenCalled();
+});
+it("attaches and restarts the same reconciled ID under the image hold, for draining only", async () => {
+  await change({ grinderImageChanged: true });
+  await store.put({ pk, sk: "JOB#other", version: 0, job: { id: "other", status: "searching" } });
+  const attach = () => reconcileUnknownSubmission({
+    store, owner, jobId, decision, lookup, now, log: () => {}, resumePolling, pollingAllowed: () => true,
+    maxActiveJobs: 1,
+  });
+  resumePolling.mockRejectedValueOnce(Error("workflow unavailable"));
+  await expect(attach()).rejects.toThrow("workflow unavailable");
+  expect(await job()).toMatchObject({ status: "paused", grinderImageChanged: true, error: GRINDER_IMAGE_CHANGED,
+    revision: 4, parallelSlots: [{ runpodId: "provider-1", providerSubmission: identity() }] });
+  expect(await attach()).toMatchObject({ outcome: "provider-id", resubmitted: false });
+  expect(resumePolling).toHaveBeenLastCalledWith(expect.objectContaining({ status: "paused", revision: 5 }));
+  expect(await store.get(pk, ACTIVE_JOBS_SK)).toBeUndefined();
+  expect(await store.list(pk, "RECONCILIATION#")).toHaveLength(2);
+});
+it("records a non-acceptance under the image hold without allowing a replacement", async () => {
+  await change({ grinderImageChanged: true });
+  expect(await run(replacement())).toMatchObject({ outcome: "not-submitted", resubmitted: false });
+  expect(await job()).toMatchObject({ status: "paused", error: GRINDER_IMAGE_CHANGED,
+    grinderImageChanged: true, parallelSlots: [] });
+  expect((await job()).oneSubmissionAllowed).toBeUndefined();
+  expect(await store.list(pk, "RECONCILIATION#")).toHaveLength(1);
+  expect(resumePolling).not.toHaveBeenCalled();
 });
 it.each(["IN_QUEUE", "FAILED", "CANCELLED", "TIMED_OUT"])(
   "records an attested %s provider id without submitting",

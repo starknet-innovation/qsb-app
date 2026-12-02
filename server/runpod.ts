@@ -372,6 +372,7 @@ export class RunpodServerless implements ComputeProvider {
   async cancel(id: string) {
     if (typeof id !== "string" || !JOB_ID.test(id)) throw new Error("InvalidProviderJobId");
     const reply = await this.exchange("POST", `${JOBS}/${this.endpointId}/cancel/${id}`, "ProviderCancelFailed");
+    if (reply.status === 429) throw new ProviderRateLimited();
     // A job that is already gone needs no cancellation.
     if (reply.status !== 200 && reply.status !== 404) throw new Error("ProviderCancelFailed");
   }
