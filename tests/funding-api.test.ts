@@ -10,6 +10,7 @@ import { Esplora } from "../server/chain";
 import { Slipstream } from "../server/providers";
 import { fundingPsbt } from "../src/lib/transactions";
 import { release, type PublicVault } from "../src/lib/model";
+import { pqbVaultFields } from "./pqb-vault-fixture";
 const key = new Uint8Array(32).fill(7),
   pub = secp256k1.getPublicKey(key),
   address = btc.p2wpkh(pub).address!;
@@ -40,15 +41,7 @@ async function setup(reject = false) {
   });
   const vault = {
     id: crypto.randomUUID(),
-    scriptHex: "51".repeat(100),
-    config: "A",
-    publicStateJson: JSON.stringify({
-      config: "A",
-      full_script_hex: "51".repeat(100),
-    }),
-    scriptHash: createHash("sha256")
-      .update(Buffer.from("51".repeat(100), "hex"))
-      .digest("hex"),
+    ...pqbVaultFields(),
     paymentAddress: address,
     network: "mainnet",
     status: "unfunded",

@@ -53,3 +53,13 @@ it("identifies journal claim failures without printing arbitrary agent details",
   expect(output.text).toContain("authorization claim failed"); expect(output.text).toContain("never reset claims");
   expect(output.text).not.toContain("private-agent-error");
 });
+it("describes a withdrawal without a helper as the vault's only input, for every vault it can create", async () => {
+  const { io, fetcher } = setup();
+  let text = ""; io.stdout.on("data", c => text += c);
+  expect(await runCli(["--help"], io)).toBe(0);
+  expect(text).toContain("withdraw create <vault> [--helper <txid:vout>]");
+  expect(text).toContain("Without --helper the vault is the only input.");
+  expect(text).not.toContain("Config A");
+  expect(text).not.toMatch(/helper is required/i);
+  expect(fetcher).not.toHaveBeenCalled();
+});

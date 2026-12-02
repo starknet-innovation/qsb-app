@@ -8,7 +8,7 @@ Every mode first checks the source rules: secret access and the frontend upload 
 both creates and deletes one frontend object key; --deploy also refuses replacing a frontend object or access block.
 
 For a real deployment plan add --deploy: every role must sit under /qsb/runtime/ with the
-administrator-owned qsb-runtime-boundary, the stack name must be qsb-* (not qsb-gpu*), and
+administrator-owned qsb-runtime-boundary, the stack name must be qsb-*, and
 the reconcile role must trust only the qsb-operator role, so the scoped roles can manage the
 stack afterwards. Add --first-apply as well for an account's first apply: create-only.
 """
@@ -33,7 +33,7 @@ ALLOWED = {
 EXPECTED = {
     'aws_dynamodb_table': {'records'},
     'aws_s3_bucket': {'frontend'},
-    'aws_lambda_function': {'api', 'coordinator', 'reference'},
+    'aws_lambda_function': {'api', 'coordinator'},
     'aws_sfn_state_machine': {'withdrawal'},
     # The API's function URL, with AWS_IAM auth (terraform/web.tf), and the row naming the app's origin.
     'aws_lambda_function_url': {'api'},
@@ -90,21 +90,48 @@ API_ENV_REFERENCES = {
 # The mocked `terraform test` plans whose expanded inventory must pass validate().
 MOCK_RUNS = {'baseline', 'configured_single_pipeline', 'miner_credential_api_only', 'webhook_dispatcher_enabled',
              'service_fee_public_key_only'}
-# The one secret any application role may read: the API's MARA Slipstream credential.
-MINER_SECRET = re.compile(r'^arn:aws:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:qsb/slipstream-[A-Za-z0-9]{6}$')
-MINER_POLICY = ('aws_iam_role_policy', 'miner_credential')
-MINER_GRANT = {'Effect': 'Allow', 'Action': 'secretsmanager:GetSecretValue'}
-# The API function's ARN as terraform/compute.tf builds it for the miner credential's lambda:SourceFunctionArn.
-MINER_SOURCE = '"lambda:SourceFunctionArn" = "arn:aws:lambda:${var.region}:${var.aws_account_id}:function:${var.name}-api"'
+# The two secrets an application role may read, each by one function only: the API's MARA Slipstream credential
+# and the coordinator's Runpod API key. Per policy name: the function, the secret's name, the tfvars variable
+# holding its ARN and the environment key that hands the function that ARN.
+CREDENTIALS = {
+    'miner_credential': {'function': 'api', 'label': 'API', 'secret': 'slipstream', 'variable': 'slipstream_secret_arn',
+                         'env': 'SLIPSTREAM_SECRET_ARN'},
+    'runpod_credential': {'function': 'coordinator', 'label': 'coordinator', 'secret': 'runpod', 'variable': 'runpod_api_key_secret_arn',
+                          'env': 'RUNPOD_API_KEY_SECRET_ARN'},
+}
+SECRET_GRANT = {'Effect': 'Allow', 'Action': 'secretsmanager:GetSecretValue'}
+# What the coordinator alone receives when a GPU provider is configured (terraform/compute.tf): all four or none.
+PROVIDER_ENV = {'RUNPOD_ENDPOINT_ID', 'RUNPOD_API_KEY_SECRET_ARN', 'QSB_GRINDER_IMAGE', 'QSB_GRINDER_COMMIT'}
+# The one place outside the coordinator and its policy that reads the Runpod secret's ARN (terraform/data.tf).
+RUNPOD_BINDINGS = ('runpod_bindings = compact([var.runpod_endpoint_id, var.runpod_api_key_secret_arn, var.grinder_image, '
+                   'var.grinder_commit])')
+# The patterns server/runpod.ts and terraform/variables.tf use, from their one source, and the pinned pqb commit.
+REPOSITORY = Path(__file__).resolve().parents[2]
+IDENTIFIERS = json.loads((REPOSITORY / 'server/grinder-identifiers.json').read_text())
+ENDPOINT_ID = re.compile(IDENTIFIERS['endpointIdPattern'])
+GRINDER_IMAGE = re.compile(IDENTIFIERS['grinderImagePattern'])
+PQB_COMMIT = json.loads((REPOSITORY / 'src/pqb-core/provenance.json').read_text())['commit']
+
+
+def secret_arn(credential):
+    return re.compile(r'^arn:aws:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:qsb/%s-[A-Za-z0-9]{6}$' % credential['secret'])
+
+
+def source_condition(credential):
+    """The function's ARN as terraform/compute.tf builds it for the grant's lambda:SourceFunctionArn."""
+    return ('"lambda:SourceFunctionArn" = "arn:aws:lambda:${var.region}:${var.aws_account_id}:function:${var.name}-%s"'
+            % credential['function'])
 # What each runtime role may trust: only its AWS service. The schedule and reconcile roles have their own checks.
 RUNTIME_TRUST = {'lambda': 'lambda.amazonaws.com', 'workflow': 'states.amazonaws.com'}
 # Data sources the stack reads; anything else (an aws_iam_policy_document, say) is unreviewed policy input.
 # aws_kms_public_key reads the optional service fee key's public key only (compute.tf).
 DATA_SOURCES = {'aws_partition', 'aws_cloudfront_cache_policy', 'aws_cloudfront_origin_request_policy', 'aws_kms_public_key'}
 # Where file-reading functions may read: the reviewed policies, build artifacts, the build manifest
-# override and the GPU spend constants.
+# override, the GPU spend constants and the pinned grinder commit.
 FILE_INPUTS = re.compile(r'(?:"\$\{path\.module\}/policies/[a-z0-9-]+\.json"|"\$\{local\.artifacts\}/'
-                         r'|var\.build_manifest_path\)|"\$\{path\.module\}/\.\./server/(?:gpu-spend|aws-batch-capacity)\.json")')
+                         r'|var\.build_manifest_path\)|"\$\{path\.module\}/\.\./server/gpu-spend\.json"'
+                         r'|"\$\{path\.module\}/\.\./server/grinder-identifiers\.json"'
+                         r'|"\$\{path\.module\}/\.\./src/pqb-core/provenance\.json")')
 
 
 # The withdrawal workflow retries only a throttled coordinator invoke, which Lambda refused before the coordinator
@@ -283,7 +310,7 @@ def static_secret_rules(root):
     """Source rules for secrets. Unlike plan values, source is never unknown, so these hold on every plan.
 
     They are a review aid against ordinary mistakes, not a sandbox: deliberately assembled strings can evade
-    any source scan, which is why the runtime boundary also limits the secret to the registered API function."""
+    any source scan, which is why the runtime boundary also limits each secret to its registered function."""
     require(not list(root.glob('*.tf.json')), 'JSON Terraform files are not reviewed by this check')
     for path in sorted(root.glob('*.tf')):
         text = path.read_text()
@@ -301,16 +328,30 @@ def static_secret_rules(root):
         require('templatefile(' not in text, f'{path.name}: templatefile() is not reviewed by this check')
         for match in re.finditer(r'\bfile[a-z0-9]*\(', text):
             require(FILE_INPUTS.match(text, match.end()), f'{path.name}: {match.group(0)} reads an unreviewed input')
+        policy = lambda pos: next((name for name in CREDENTIALS if inside(('aws_iam_role_policy', name), pos)), None)
+        # The text with each run of spaces as one space, and where an offset of the original falls in it.
+        normal = re.sub(r' +', ' ', text)
+        normal_offset = lambda pos: len(re.sub(r' +', ' ', text[:pos]))
+        # The provider settings' list is only ever counted, so the secret's ARN reaches nothing through it.
+        for match in re.finditer(r'local\.runpod_bindings', text):
+            require(text[:match.start()].endswith('length(') and text[match.end():].startswith(')'),
+                    f'{path.name}: local.runpod_bindings may only be counted')
         for match in re.finditer(r'secretsmanager', text, re.I):
-            require(inside(MINER_POLICY, match.start()) or inside(('variable', 'slipstream_secret_arn'), match.start()),
-                    f'{path.name}: only aws_iam_role_policy.miner_credential may mention Secrets Manager')
-        for match in re.finditer(r'SLIPSTREAM_SECRET_ARN', text):
-            require(inside(('aws_lambda_function', 'api'), match.start()),
-                    f'{path.name}: only the API Lambda may receive SLIPSTREAM_SECRET_ARN')
-        for match in re.finditer(r'var\.slipstream_secret_arn', text):
-            require(any(inside(key, match.start()) for key in
-                        (MINER_POLICY, ('aws_lambda_function', 'api'), ('variable', 'slipstream_secret_arn'))),
-                    f'{path.name}: var.slipstream_secret_arn may feed only the API and its miner credential policy')
+            require(policy(match.start()) or any(inside(('variable', c['variable']), match.start()) for c in CREDENTIALS.values()),
+                    f'{path.name}: only the {" and ".join(sorted(CREDENTIALS))} policies may mention Secrets Manager')
+        for name, credential in CREDENTIALS.items():
+            function = ('aws_lambda_function', credential['function'])
+            for match in re.finditer(credential['env'], text):
+                require(inside(function, match.start()),
+                        f'{path.name}: only the {credential["label"]} Lambda may receive {credential["env"]}')
+            for match in re.finditer(r'var\.' + credential['variable'], text):
+                require(any(inside(key, match.start()) for key in
+                            (('aws_iam_role_policy', name), function, ('variable', credential['variable'])))
+                        or (name == 'runpod_credential' and RUNPOD_BINDINGS in normal
+                            and normal_offset(match.start()) in range(normal.index(RUNPOD_BINDINGS),
+                                                                      normal.index(RUNPOD_BINDINGS) + len(RUNPOD_BINDINGS))),
+                        f'{path.name}: var.{credential["variable"]} may feed only the {credential["label"]} Lambda and its '
+                        f'{name} policy')
         for match in re.finditer(r'"([A-Za-z0-9*?-]+:[A-Za-z0-9*?]+|\*)"', text):
             action = match.group(1)
             if action == '*':
@@ -320,16 +361,18 @@ def static_secret_rules(root):
                 require(not keys or not re.fullmatch(r'(?:\[[^\]]*)?', text[keys[-1].end():match.start()]),
                         f'{path.name}: wildcard IAM action')
             elif reads_secrets(action):
-                require(inside(MINER_POLICY, match.start()) and action == MINER_GRANT['Action'],
-                        f'{path.name}: {action} would grant Secrets Manager access outside the miner credential policy')
-        if MINER_POLICY in blocks:
-            start, end = blocks[MINER_POLICY]
+                require(policy(match.start()) and action == SECRET_GRANT['Action'],
+                        f'{path.name}: {action} would grant Secrets Manager access outside the credential policies')
+        for name, credential in CREDENTIALS.items():
+            if ('aws_iam_role_policy', name) not in blocks:
+                continue
+            start, end = blocks[('aws_iam_role_policy', name)]
             body = text[start:end]
-            require(re.search(r'\brole\s*=\s*aws_iam_role\.lambda\["api"\]\.id\b', body)
-                    and re.search(r'Resource\s*=\s*var\.slipstream_secret_arn\b', body)
-                    and len(re.findall(r'\bEffect\s*=', body)) == 1 and MINER_SOURCE in body,
-                    'aws_iam_role_policy.miner_credential must be one statement on the API role for '
-                    'var.slipstream_secret_arn, read only from the API function')
+            require(re.search(r'\brole\s*=\s*aws_iam_role\.lambda\["%s"\]\.id\b' % credential['function'], body)
+                    and re.search(r'Resource\s*=\s*var\.%s\b' % credential['variable'], body)
+                    and len(re.findall(r'\bEffect\s*=', body)) == 1 and source_condition(credential) in body,
+                    f'aws_iam_role_policy.{name} must be one statement on the {credential["label"]} role for '
+                    f'var.{credential["variable"]}, read only from the {credential["label"]} function')
     for path in sorted((root / 'policies').glob('*.json')):
         for statement in json.loads(path.read_text()):
             require('NotAction' not in statement, f'policies/{path.name}: NotAction is not allowed')
@@ -401,7 +444,7 @@ def secret_grants(rows):
         document = row.get('values', {}).get('policy')
         if not isinstance(document, str):
             # Unknown at plan (it names a resource created in this apply): static_secret_rules covers its source.
-            require(row['name'] != 'miner_credential', 'the miner credential policy must be known at plan')
+            require(row['name'] not in CREDENTIALS, f"the {row['name']} policy must be known at plan")
             continue
         for statement in as_list(json.loads(document).get('Statement')):
             require('NotAction' not in statement, f'aws_iam_role_policy.{row["name"]}: NotAction is not allowed')
@@ -496,7 +539,7 @@ def validate(rows, expanded, configuration=None, unknown_env=None):
                 'the API function URL must take AWS_IAM auth, so only CloudFront origin access control can call it')
     roles = [r for r in rows if r['type'] == 'aws_iam_role']
     role_names = {'lambda', 'workflow', 'operator_reconcile'} | ({DISPATCHER_ROLE} if dispatcher else set())
-    require(len(roles) == ((7 if dispatcher else 5) if expanded else len(role_names)) and {r['name'] for r in roles} == role_names,
+    require(len(roles) == ((6 if dispatcher else 4) if expanded else len(role_names)) and {r['name'] for r in roles} == role_names,
             'Expected only Lambda/workflow service roles, one reconciliation operator role and, with the webhook '
             'dispatcher, its schedule role')
     if expanded:
@@ -531,8 +574,19 @@ def validate(rows, expanded, configuration=None, unknown_env=None):
                         'API and coordinator must use the same table (TABLE_NAME must be known at plan)')
         require(all(not any(k.startswith('SUPERVISED_') for k in env) for env in envs.values()),
                 'No supervised routing in application Lambda environments')
-        require(all('AWS_BATCH_JOB_QUEUE' not in env for name, env in envs.items() if name != 'coordinator'),
-                'Only coordinator may receive the AWS Batch binding reference')
+        for name in envs.keys() - {'coordinator'}:
+            require(not any(k in PROVIDER_ENV or k.startswith('RUNPOD_') for k in envs[name]),
+                    'Only the coordinator may receive the Runpod endpoint, key reference, grinder image and commit')
+        provider = {k for k in envs['coordinator'] if k in PROVIDER_ENV or k.startswith('RUNPOD_')}
+        require(provider in (set(), PROVIDER_ENV),
+                'The coordinator receives the Runpod endpoint, key reference, grinder image and commit together, or none')
+        if provider:
+            endpoint, image = envs['coordinator']['RUNPOD_ENDPOINT_ID'], envs['coordinator']['QSB_GRINDER_IMAGE']
+            require(isinstance(endpoint, str) and ENDPOINT_ID.match(endpoint), 'RUNPOD_ENDPOINT_ID must be an endpoint ID')
+            require(isinstance(image, str) and GRINDER_IMAGE.match(image),
+                    'QSB_GRINDER_IMAGE must name the qsb-app-grinder image by digest')
+            require(envs['coordinator']['QSB_GRINDER_COMMIT'] == PQB_COMMIT,
+                    'QSB_GRINDER_COMMIT must be the pqb commit src/pqb-core/provenance.json pins')
         for name in envs.keys() - {'api'}:
             require('SLIPSTREAM_SECRET_ARN' not in envs[name], 'Only the API may receive the miner credential reference')
             require('QSB_SERVICE_FEE_PUBLIC_KEY' not in envs[name], 'Only the API may receive the service fee key')
@@ -541,41 +595,42 @@ def validate(rows, expanded, configuration=None, unknown_env=None):
                     and table is not None and envs[DISPATCHER_FUNCTION]['TABLE_NAME'] == table,
                     'The webhook dispatcher gets only TABLE_NAME, the records table: no mainnet, workflow, compute, '
                     'reference or credential setting')
-        miner = [r for r in rows if r['type'] == 'aws_iam_role_policy' and r['name'] == 'miner_credential']
-        require(len(miner) <= 1, 'At most one miner credential policy')
         grants = secret_grants(rows)
-        require(all(row['name'] == 'miner_credential' for row, _ in grants),
-                'Only the miner_credential policy may grant Secrets Manager access')
-        api_function = funcs['api'].get('values', {}).get('function_name')
-        for row, statement in grants:
-            require({k: statement.get(k) for k in MINER_GRANT} == MINER_GRANT
-                    and isinstance(statement.get('Resource'), str) and MINER_SECRET.match(statement['Resource'])
-                    and set(statement) <= {'Sid', 'Effect', 'Action', 'Resource', 'Condition'},
-                    'The miner credential grant must be GetSecretValue on the qsb/slipstream secret only')
-            # Read only with the credentials Lambda issues to the API function, in the secret's account and Region.
-            region, account = statement['Resource'].split(':')[3:5]
-            require(isinstance(api_function, str) and statement.get('Condition') == {'ArnLike': {
-                        'lambda:SourceFunctionArn': f'arn:aws:lambda:{region}:{account}:function:{api_function}'}},
-                    'The miner credential grant must apply only to calls from the API function (lambda:SourceFunctionArn)')
-        if miner:
-            statements = as_list(json.loads(miner[0]['values']['policy']).get('Statement'))
-            require(len(statements) == 1 and len(grants) == 1,
-                    'The miner credential policy must be exactly one Secrets Manager read')
-            api_role = next((r.get('values', {}).get('name') for r in rows
-                             if r['type'] == 'aws_iam_role' and r['name'] == 'lambda' and r.get('index') == 'api'), None)
-            owner = miner[0].get('values', {}).get('role')
-            require(not (isinstance(owner, str) and isinstance(api_role, str)) or owner == api_role,
-                    'The miner credential policy must belong to the API role')
-        if 'api' not in whole:
-            arn = envs['api'].get('SLIPSTREAM_SECRET_ARN')
-            require(bool(miner) == ('SLIPSTREAM_SECRET_ARN' in envs['api']),
-                    'The API receives the miner credential reference exactly when its read grant exists')
-            require(arn is None or MINER_SECRET.match(arn), 'SLIPSTREAM_SECRET_ARN must name the qsb/slipstream secret')
-            require(arn is None or all(statement.get('Resource') == arn for _, statement in grants),
-                    'The miner credential grant must cover exactly the secret the API is given')
-        policies = [r for r in rows if r['type'] == 'aws_iam_role_policy' and r['name'] == 'batch']
-        require(len(policies) == (1 if envs['coordinator'].get('AWS_BATCH_JOB_QUEUE') else 0),
-                'Exactly one AWS Batch binding policy when configured')
+        require(all(row['name'] in CREDENTIALS for row, _ in grants),
+                f'Only the {" and ".join(sorted(CREDENTIALS))} policies may grant Secrets Manager access')
+        for name, credential in CREDENTIALS.items():
+            owner_function, label, pattern = credential['function'], credential['label'], secret_arn(credential)
+            policies = [r for r in rows if r['type'] == 'aws_iam_role_policy' and r['name'] == name]
+            own = [statement for row, statement in grants if row['name'] == name]
+            require(len(policies) <= 1, f'At most one {name} policy')
+            function_name = funcs[owner_function].get('values', {}).get('function_name')
+            for statement in own:
+                require({k: statement.get(k) for k in SECRET_GRANT} == SECRET_GRANT
+                        and isinstance(statement.get('Resource'), str) and pattern.match(statement['Resource'])
+                        and set(statement) <= {'Sid', 'Effect', 'Action', 'Resource', 'Condition'},
+                        f'The {name} grant must be GetSecretValue on the qsb/{credential["secret"]} secret only')
+                # Read only with the credentials Lambda issues to that function, in the secret's account and Region.
+                region, account = statement['Resource'].split(':')[3:5]
+                require(isinstance(function_name, str) and statement.get('Condition') == {'ArnLike': {
+                            'lambda:SourceFunctionArn': f'arn:aws:lambda:{region}:{account}:function:{function_name}'}},
+                        f'The {name} grant must apply only to calls from the {label} function '
+                        '(lambda:SourceFunctionArn)')
+            if policies:
+                statements = as_list(json.loads(policies[0]['values']['policy']).get('Statement'))
+                require(len(statements) == 1 and len(own) == 1, f'The {name} policy must be exactly one Secrets Manager read')
+                role = next((r.get('values', {}).get('name') for r in rows if r['type'] == 'aws_iam_role'
+                             and r['name'] == 'lambda' and r.get('index') == owner_function), None)
+                owner = policies[0].get('values', {}).get('role')
+                require(not (isinstance(owner, str) and isinstance(role, str)) or owner == role,
+                        f'The {name} policy must belong to the {label} role')
+            if owner_function not in whole:
+                arn = envs[owner_function].get(credential['env'])
+                require(bool(policies) == (credential['env'] in envs[owner_function]),
+                        f'The {label} receives the {credential["secret"]} secret reference exactly when its read '
+                        'grant exists')
+                require(arn is None or pattern.match(arn), f'{credential["env"]} must name the qsb/{credential["secret"]} secret')
+                require(arn is None or all(statement.get('Resource') == arn for statement in own),
+                        f'The {name} grant must cover exactly the secret the {label} is given')
     return {'resourcesExcludingFrontendObjects': sum(v for k,v in types.items() if k != 'aws_s3_object'),
             'frontendObjects': types.get('aws_s3_object', 0), 'resourceTypes': dict(sorted(types.items()))}
 
@@ -645,8 +700,8 @@ def deploy_checks(plan, first_apply):
         require(str(role.get('permissions_boundary') or '').endswith(':policy/qsb/bootstrap/qsb-runtime-boundary'),
                 f"role {role.get('name')} must carry qsb-runtime-boundary (iam_permissions_boundary_arn)")
     names = [r['values'].get('function_name', '') for r in rows if r['type'] == 'aws_lambda_function']
-    require(names and all(n.startswith('qsb-') and not n.startswith('qsb-gpu') for n in names),
-            'name must start with qsb- and not qsb-gpu, so the scoped roles cover the stack')
+    require(names and all(n.startswith('qsb-') for n in names),
+            'name must start with qsb-, so the scoped roles cover the stack')
     reconcile = next(r['values'] for r in rows if r['type'] == 'aws_iam_role' and r['name'] == 'operator_reconcile')
     trust = json.loads(reconcile['assume_role_policy'])
     principals = [p for s in trust['Statement'] for p in (s['Principal']['AWS'] if isinstance(s['Principal']['AWS'], list)

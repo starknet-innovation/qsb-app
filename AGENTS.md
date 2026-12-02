@@ -3,8 +3,9 @@
 Don't reopen these in code or PRs.
 
 - **One pipeline.** The Step Functions coordinator is the single mainnet pipeline (#9). The supervised stacks (the in-process handoff and the deployed Lambda → queue → host path) were removed under #23. QSB deploys on mainnet only.
-- **Solver release.** Solver images are built and attested in `starknet-innovation/qsb-solver` and enrolled verbatim as descriptors in `src/lib/releases` (#15, #35). Never edit an enrolled descriptor; keep `qsb-config-a-ranked-v2.json` byte-identical. A withdrawal pins the release the deployment serves (`SOLVER_RELEASE_ID`) when it's created. A deposit is never bound to one solver.
-- **GPUs on AWS Batch.** Runpod is neither the default nor a fallback.
+- **Solver release.** The GPU search is upstream's grinder from `fireblocks-labs/pqb`, at the commit `src/pqb-core/provenance.json` pins. This repository builds the worker image (`worker/gpu`) and takes the grinder binary only through upstream's own checksum check. The one servable release is derived from that pin and `contracts/pqb-grinder-v1.json` by `scripts/generate-solver-registry.mjs`; the deployment's image is `QSB_GRINDER_IMAGE`, by digest. Never edit an enrolled descriptor in `src/lib/releases`; keep `qsb-config-a-ranked-v2.json` byte-identical. A withdrawal pins the release the deployment serves (`SOLVER_RELEASE_ID`) when it's created, and the grinder image (`QSB_GRINDER_IMAGE`) its first paid submission ran on; it never submits on another image. A deposit is never bound to one solver.
+- **PQB only.** The deployment serves PQB vaults only. It registers no new Config A vault and takes no deposit into one; existing Config A vaults and jobs stay readable.
+- **GPUs on Runpod.** GPU work runs on one Runpod serverless endpoint, RTX 4090 only. There is no other GPU provider and no fallback.
 - **One deposit per vault.** Never offer a way to deposit into an existing vault (#16). Payments to a vault's script from outside the app are never spent, and the app offers no way to recover them (#27).
 - **No test chains.** Testing happens on mainnet with small deposits (#22). Before submit, an offline consensus check runs Bitcoin Core's script interpreter on the exact signed transaction (#20).
 
@@ -17,7 +18,11 @@ These are the funds-safety invariants:
 - A paid provider submission is never resubmitted. An unknown outcome is reconciled by an operator.
 - The CPU re-checks every GPU hit.
 - The exact-spend check binds the inputs, the single output's script, the amount and the fee.
-- The GPU spend caps stay in place.
+- The GPU spend limits stay in place:
+  - at most `maxJobUsd` (100 USD) reserved per withdrawal, at the price read from Runpod once and frozen on the job with the cap it buys; nothing is submitted if that price can't be read or is below `minUsdPerGpuHour`;
+  - every paid submission reserves a worker start-up (`maxInitSeconds`), its execution timeout and the idle wait; reservations are never refunded;
+  - one withdrawal uses at most `workersMax` GPUs, and the endpoint's maximum workers, idle and start-up timeouts are within the bundled limits and its execution timeout equals `executionTimeoutMs`;
+  - a per-owner GPU budget, when set, is charged in the same conditional write as each reservation.
 
 ## Avoid
 

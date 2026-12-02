@@ -20,7 +20,6 @@ run "frontend_index_moved_not_recreated" {
   command   = plan
   state_key = "frontend_migration"
   variables {
-    solver_release_id       = try(jsondecode(file(".build/manifest.json")).identities.solver.id, "")
     operator_principal_arns = ["arn:aws:iam::123456789012:user/reconcile-test"]
     aws_account_id          = "123456789012"
     region                  = "eu-west-2"
@@ -42,7 +41,6 @@ run "frontend_after_index_split" {
   # The frontend objects and what they depend on; the mock provider can't apply the rest of the stack.
   plan_options { target = [aws_s3_object.index] }
   variables {
-    solver_release_id       = try(jsondecode(file(".build/manifest.json")).identities.solver.id, "")
     operator_principal_arns = ["arn:aws:iam::123456789012:user/reconcile-test"]
     aws_account_id          = "123456789012"
     region                  = "eu-west-2"

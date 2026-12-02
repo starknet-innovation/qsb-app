@@ -1,34 +1,34 @@
-import { assertSolverRuntime, referenceInput as protocolReferenceInput, parseParameters, workerInput, checkedOutput } from "./search-protocol";
+import { assertSolverRuntime, referenceInput as protocolReferenceInput, parseParameters, workerRequest, checkedOutput } from "./search-protocol";
 import { deployedSolver } from "./solver-deployment";
-import {
-  assertPaidSolverContract,
-  assertSolverPin,
-  solverRelease,
-} from "../src/lib/provenance";
+import { assertPaidSolverContract, assertSolverPin, type GrinderDescriptor } from "../src/lib/provenance";
 import { NETWORK_ID } from "../src/lib/network";
 import { transactionsEnabled } from "./network";
 import { checkSearchNetwork, type SearchEvent } from "./search-network";
 import { configuredCompute, computeConfigured } from "./compute-provider";
 import {
+  COMPUTE_PROVIDER,
   type Job,
   type PublicVault,
   type SearchSlot,
 } from "../src/lib/model";
-import { workRange } from "./search-ranges";
-import { gpuSpendLimits, nextGpuReservation } from "./gpu-spend";
+import { workRange } from "./pqb-search";
+import { assertGpuPrice, frozenGpuSecondsCap, gpuSpendLimits, jobGpuSecondsCap, nextGpuReservation } from "./gpu-spend";
 import {
   OWNER_GPU_BUDGET_REACHED,
   OwnerGpuBudget,
   ownerAllowed,
   saveGpuReservation,
 } from "./owner-limits";
-import {
-  HOST_HIT_CAPACITY,
-  publishedHitRecords,
-} from "./hit-capacity";
 import { applyVerifiedHit } from "./candidate-output";
 import { meterChunk } from "./gpu-usage";
-import { UnreadableOutput, type ComputeStatus } from "./aws-batch";
+import {
+  ProviderRateLimited,
+  UnreadableOutput,
+  type ComputeStatus,
+  type PreparedRun,
+  type ProviderConfirmation,
+} from "./compute";
+import { RUNPOD_REQUEST_TIMEOUT_MS } from "./runpod";
 import type { Row, Store } from "./store";
 
 type Event = SearchEvent;
@@ -41,7 +41,7 @@ const STOPPED = ["FAILED", "CANCELLED", "TIMED_OUT"];
 const TERMINAL = ["failed", "awaiting_authorization", "submitted", "confirmed"];
 
 /** The single-submission fields of a job, as a slot, or none. Pure: never mutates. */
-function legacySlot(job: Job): SearchSlot | undefined {
+function singleSlot(job: Job): SearchSlot | undefined {
   if (job.stage === "verification") return undefined;
   const base = {
     stage: job.stage,
@@ -50,9 +50,7 @@ function legacySlot(job: Job): SearchSlot | undefined {
     submissionStartedAt: job.submissionStartedAt ?? "",
   };
   if (job.runpodId) return { ...base, runpodId: job.runpodId };
-  // Searching without a provider ID: the paid POST outcome is unknown, as on the single-GPU
-  // path, even for older records that saved no request identity. Keep it as an ID-less slot
-  // so the unknown-outcome pause applies; reconcile then refuses it for lack of an identity.
+  // Searching without a provider ID: the outcome of a paid POST is unknown.
   const unknown =
     job.status === "searching" ||
     (job.status === "paused" && Boolean(job.error?.includes("Submission outcome unknown")));
@@ -61,40 +59,127 @@ function legacySlot(job: Job): SearchSlot | undefined {
 
 /** In-flight paid submissions, whichever way the job stores them. */
 export function searchSlots(job: Job): SearchSlot[] {
-  if (job.parallelSlots) return job.parallelSlots;
-  const slot = legacySlot(job);
-  return slot ? [slot] : [];
+  return job.parallelSlots ?? [singleSlot(job)].filter((slot) => slot !== undefined);
 }
 
-/** Move a single-submission job's in-flight submission into `parallelSlots`. */
-function adoptSlots(job: Job): SearchSlot[] {
-  if (!job.parallelSlots) {
-    job.parallelSlots = searchSlots(job);
-    delete job.runpodId;
-    delete job.batchSubmission;
-    delete job.submissionStartedAt;
-  }
-  return job.parallelSlots;
+export const RETIRED_PROVIDER =
+  "This withdrawal has GPU work recorded on a retired compute provider. It needs operator reconciliation and can't be resumed.";
+/**
+ * Whether the job holds in-flight submissions this deployment's provider didn't make: a row of
+ * another provider, or a slot without this provider's request identity. Such a job is never
+ * polled, cancelled or given new work.
+ */
+export function retiredProviderWork(job: Job): boolean {
+  // Once found, the job keeps the finding: a later change of its status or error can't clear it.
+  if (job.retiredProviderWork) return true;
+  const slots = searchSlots(job);
+  return slots.length > 0 &&
+    (job.computeProvider !== COMPUTE_PROVIDER || slots.some((slot) => !slot.providerSubmission));
 }
+
+export const SOLVER_NOT_SERVED =
+  "This withdrawal's vault or pinned solver release isn't served by this deployment. No GPU work was started.";
+export const GRINDER_IMAGE_CHANGED =
+  "This withdrawal's GPU work ran on another grinder image than this deployment's. Nothing was submitted; it needs operator review.";
+export const PROVIDER_UNCONFIRMED =
+  "Compute provider configuration or GPU price unconfirmed; nothing was submitted. Resume reads them again.";
 
 function remove(slots: SearchSlot[], slot: SearchSlot) {
   const i = slots.indexOf(slot);
   if (i >= 0) slots.splice(i, 1);
 }
 
+/** The time a tick has left before the coordinator Lambda times out. */
+export type TickClock = { remainingMs(): number };
+/** What one conditional database write may take, with the store client's retries. */
+export const WRITE_ALLOWANCE_MS = 5_000;
+/** What a tick keeps for its end: its final save, then the coordinator's event settle and margin. */
+export const TICK_END_RESERVE_MS = 13_000;
 /**
- * One coordinator tick for a withdrawal that may use several GPUs at once. Each chunk is
+ * A paid POST starts only with this much time left: its reservation write, the POST itself, the
+ * save of the provider's ID and the tick's end. A tick never times out between them on its own.
+ */
+export const POST_NEEDS_MS = WRITE_ALLOWANCE_MS + RUNPOD_REQUEST_TIMEOUT_MS + WRITE_ALLOWANCE_MS + TICK_END_RESERVE_MS;
+/** A status read, or the provider configuration read, starts only with time left for it and then a POST. */
+export const READ_NEEDS_MS = RUNPOD_REQUEST_TIMEOUT_MS + POST_NEEDS_MS;
+/** A cancellation starts only with time left for it and the tick's end. */
+export const CANCEL_NEEDS_MS = RUNPOD_REQUEST_TIMEOUT_MS + TICK_END_RESERVE_MS;
+/** Status reads, and cancellations, in flight at once. */
+export const STATUS_CONCURRENCY = 16;
+/** Wait before the next tick after the provider asked for fewer requests. */
+const RATE_LIMIT_WAIT_SECONDS = 15;
+
+/**
+ * Status reads of `slots`, up to STATUS_CONCURRENCY at a time, started only while the tick has
+ * READ_NEEDS_MS left and none has been rate limited. The order starts at `offset`, so a tick
+ * cut short polls the others first next time. Slots not read this tick are absent from the map.
+ */
+async function readStatuses(
+  slots: SearchSlot[],
+  read: (slot: SearchSlot) => Promise<ComputeStatus>,
+  clock: TickClock,
+  offset: number,
+) {
+  const order = slots.map((_, i) => slots[(i + offset) % slots.length]);
+  const results = new Map<SearchSlot, PromiseSettledResult<ComputeStatus>>();
+  let next = 0, limited = false;
+  const lane = async () => {
+    while (next < order.length && !limited && clock.remainingMs() >= READ_NEEDS_MS) {
+      const slot = order[next++];
+      try {
+        results.set(slot, { status: "fulfilled", value: await read(slot) });
+      } catch (reason) {
+        if (reason instanceof ProviderRateLimited) limited = true;
+        results.set(slot, { status: "rejected", reason });
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(STATUS_CONCURRENCY, order.length) }, lane));
+  return { order: order.filter((slot) => results.has(slot)), results, complete: results.size === order.length, limited };
+}
+
+/**
+ * Cancels the provider jobs `ids`, up to STATUS_CONCURRENCY at a time, each started only while
+ * the tick has CANCEL_NEEDS_MS left. A job not cancelled this tick is still running and is polled,
+ * and cancelled, on a later one. The first failure is thrown once every started call has settled.
+ */
+async function cancelJobs(ids: string[], cancel: (id: string) => Promise<void>, clock: TickClock) {
+  let next = 0, failure: { error: unknown } | undefined;
+  const lane = async () => {
+    while (next < ids.length && !failure && clock.remainingMs() >= CANCEL_NEEDS_MS) {
+      const id = ids[next++];
+      try {
+        await cancel(id);
+      } catch (error) {
+        failure ??= { error };
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(STATUS_CONCURRENCY, ids.length) }, lane));
+  if (failure) throw failure.error;
+}
+
+/**
+ * Cancels the jobs a poll found running, even when the poll then failed: the poll's error, not a
+ * cancellation's, is the one that propagates.
+ */
+async function cancelAfterPoll(failed: { error: unknown } | undefined, ids: string[], cancel: (id: string) => Promise<void>, clock: TickClock) {
+  try {
+    await cancelJobs(ids, cancel, clock);
+  } catch (error) {
+    if (!failed) throw error;
+  }
+  if (failed) throw failed.error;
+}
+
+/**
+ * One coordinator tick for a withdrawal, which may use several GPUs at once. Each chunk is
  * its own paid submission: its intent (slot) and GPU-time reservation are saved before
  * its POST, a slot without a provider ID is an unknown outcome for an operator to
- * reconcile, and nothing is ever resubmitted automatically. Stage order and CPU checks
- * are the single-GPU path's; only chunks of one stage run side by side.
+ * reconcile, and nothing is ever resubmitted automatically. Only chunks of one stage run
+ * side by side.
  */
-/** Start no new paid POST after this long in one tick, so a slow tick can't time out
- * mid-submission (the coordinator Lambda allows 90 seconds). The next tick fills the rest. */
-export const FILL_DEADLINE_MS = 20_000;
-
-export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cpu) {
-  const tickStarted = Date.now();
+export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cpu, clock: TickClock) {
   const job = row.job as Job;
   const pk = `OWNER#${event.owner}`;
   let version = row.version;
@@ -112,15 +197,18 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
     polls: (event.polls || 0) + 1,
   });
 
-  if (job.runpodId && job.computeProvider !== "aws-batch") {
-    job.status = "paused";
-    job.error = "Legacy provider job requires reconciliation before AWS migration.";
-    await persist();
+  if (retiredProviderWork(job)) {
+    if (!TERMINAL.includes(job.status) &&
+      (job.status !== "paused" || job.error !== RETIRED_PROVIDER || !job.retiredProviderWork)) {
+      job.status = "paused";
+      job.error = RETIRED_PROVIDER;
+      job.retiredProviderWork = true;
+      delete job.oneSubmissionAllowed;
+      await persist();
+    }
     return { ...event, done: true };
   }
-  const adopted = !job.parallelSlots;
-  const slots = adoptSlots(job);
-  if (adopted) await persist();
+  const slots = (job.parallelSlots ??= []);
   const terminal = TERMINAL.includes(job.status);
   if (terminal && slots.length === 0) return { ...event, done: true };
 
@@ -129,7 +217,7 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
     !terminal &&
     (!transactionsEnabled || !ownerAllowed(event.owner))
   ) {
-    // As on the single-GPU path: running chunks are not cancelled; resume polls them.
+    // Running chunks are not cancelled; resume polls them.
     if (job.status === "searching" && unknown()) {
       if (!job.error?.includes("Submission outcome unknown"))
         job.error = `${UNKNOWN_SUBMISSION}${job.error ? ` ${job.error}` : ""}`;
@@ -144,7 +232,7 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
     await persist();
     return { ...event, done: true };
   }
-  if (!computeConfigured() || !process.env.REFERENCE_FUNCTION) {
+  if (!computeConfigured()) {
     if (terminal) return { ...event, done: true };
     if (job.status === "searching" && unknown()) {
       if (!job.error?.includes("Submission outcome unknown"))
@@ -152,7 +240,7 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
       delete job.oneSubmissionAllowed;
     }
     job.status = "paused";
-    const reason = "Compute and verification configuration required.";
+    const reason = "Compute configuration required.";
     if (!job.error?.includes(reason))
       job.error = `${reason}${job.error ? ` ${job.error}` : ""}`;
     await persist();
@@ -175,13 +263,26 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
     await store.put({ ...row, version: version + 1, job: saved }, version);
     version += 1;
   };
-  // One chunk's status, metered before the caller acts on it.
-  const observe = async (slot: SearchSlot) => {
-    try {
-      const r = await provider.status(slot.runpodId!, slot.batchSubmission);
-      await meter(slot, r);
-      return r;
-    } catch (error) {
+  // Every chunk's status, read side by side and bounded by the tick's time. Each read status is
+  // metered before the caller acts on it. A rate-limited read leaves its chunk for a later tick.
+  let rateLimited = false, unread = false;
+  const poll = async (polled: SearchSlot[]) => {
+    const read = await readStatuses(
+      polled,
+      (slot) => provider.status(slot.runpodId!, slot.providerSubmission, slot.submissionStartedAt),
+      clock,
+      (event.polls ?? 0) % Math.max(polled.length, 1),
+    );
+    if (read.limited) rateLimited = true;
+    if (!read.complete) unread = true;
+    return { order: read.order, observe: async (slot: SearchSlot): Promise<ComputeStatus | undefined> => {
+      const result = read.results.get(slot)!;
+      if (result.status === "fulfilled") {
+        await meter(slot, result.value);
+        return result.value;
+      }
+      const error = result.reason;
+      if (error instanceof ProviderRateLimited) return undefined;
       // Finished, but its output can't be read or checked: it still used the GPU. The original
       // error is what stops the tick for the operator, so a failed save is logged, not thrown.
       // The store client has already retried throttling and transient errors, and a conflict
@@ -194,28 +295,36 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
           ),
         );
       throw error;
-    }
+    } };
   };
 
   // Paused: stop running chunks and keep every provider ID for resume. Finished: stop
   // and drop leftover chunks (a later stage no longer needs them).
   if (job.status === "paused" || terminal) {
-    let running = false,
-      changed = false;
-    for (const slot of [...slots]) {
-      if (!slot.runpodId) continue;
-      const r = await observe(slot);
-      if (ACTIVE.includes(r.status)) {
+    let changed = false;
+    const active: string[] = [];
+    const polled = await poll(slots.filter((slot) => slot.runpodId));
+    let failed: { error: unknown } | undefined;
+    try {
+      for (const slot of polled.order) {
+        const r = await polled.observe(slot);
+        if (!r) continue;
         // A cancellation acknowledgement is not terminal: keep polling the ID.
-        await provider.cancel(slot.runpodId);
-        running = true;
-      } else if (terminal) {
-        remove(slots, slot);
-        changed = true;
+        if (ACTIVE.includes(r.status)) active.push(slot.runpodId!);
+        else if (terminal) {
+          remove(slots, slot);
+          changed = true;
+        }
       }
+    } catch (error) {
+      failed = { error };
     }
+    // The chunks seen running before a failed status read are still stopped.
+    await cancelAfterPoll(failed, active, (id) => provider.cancel(id), clock);
+    const running = active.length > 0;
     if (changed) await persist();
-    return running ? next(false) : { ...event, done: true };
+    // Chunks not read this tick are read on the next.
+    return running || unread ? next(false, rateLimited ? RATE_LIMIT_WAIT_SECONDS : 5) : { ...event, done: true };
   }
 
   const vaultRow = await store.get(pk, `VAULT#${job.vaultId}`);
@@ -226,26 +335,38 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
     slots.some(slot => Boolean(slot.runpodId)), job.status === "searching" && unknown());
   if (networkWait) return networkWait;
   event = { ...event, chainReadFailures: 0 };
-  if (vault.configuration && !job.solver) throw new Error("SolverPinRequired");
-  const selected = job.solver
-    ? assertSolverPin(job.solver, vault)
-    : solverRelease("qsb-config-a-ranked-v2-2791ed0");
-  assertSolverRuntime(selected);
-  const pqb = selected.protocol === "pqb-v1";
-  // Reconstruct the high-water mark for retained pinning state, before polling can
-  // remove slots or change stages. New intents advance it durably below.
-  if (pqb && job.stage === "pinning") {
-    job.pqbNextPinAttempt = Math.max(job.pqbNextPinAttempt ?? 0, job.attempt,
-      ...slots.filter(s => s.stage === "pinning").map(s => s.attempt + 1),
-      ...(job.completedAttempts ?? []).map(attempt => attempt + 1));
-  }
-  // A slot saved before a POST that never recorded its ID: never replay it.
-  if (job.status === "searching" && unknown()) {
+  // A slot saved before a POST that never recorded its ID: never replay it, whatever else
+  // would pause the withdrawal.
+  if (unknown()) {
     job.status = "paused";
     job.error = UNKNOWN_SUBMISSION;
     delete job.oneSubmissionAllowed;
     await persist();
     return { ...event, done: true };
+  }
+  // A pin that doesn't match its release or vault is an error. One that names a release this
+  // deployment no longer registers or searches, or no pin at all, pauses the withdrawal with
+  // nothing submitted; its chunks in flight are polled and cancelled by the paused ticks after.
+  let selected: GrinderDescriptor;
+  try {
+    if (!job.solver) throw new Error("SolverPinRequired");
+    const pinned = assertSolverPin(job.solver, vault);
+    assertSolverRuntime(pinned);
+    selected = pinned;
+  } catch (error) {
+    if (error instanceof Error && ["SolverReleaseMismatch", "SolverVaultProtocolMismatch", "SolverVaultMismatch"].includes(error.message))
+      throw error;
+    job.status = "paused";
+    job.error = SOLVER_NOT_SERVED;
+    await persist();
+    return slots.some((slot) => slot.runpodId) ? next(false) : { ...event, done: true };
+  }
+  // Reconstruct the high-water mark for retained pinning state, before polling can
+  // remove slots or change stages. New intents advance it durably below.
+  if (job.stage === "pinning") {
+    job.pqbNextPinAttempt = Math.max(job.pqbNextPinAttempt ?? 0, job.attempt,
+      ...slots.filter(s => s.stage === "pinning").map(s => s.attempt + 1),
+      ...(job.completedAttempts ?? []).map(attempt => attempt + 1));
   }
   const referenceInput = () => protocolReferenceInput(vault, job);
 
@@ -255,72 +376,95 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
     for (const s of slots) s.retryOnStop = true;
     delete job.retryRequested;
   }
-  // Poll every chunk. Results are credited only after the same checks as one GPU.
+  // Poll every chunk. A result is credited only after its output and CPU checks.
   let stop: { stage: string; error: string } | undefined;
   // A failed CPU check needs operator review: it outranks any other pause reason.
   let review: { stage: string; error: string } | undefined;
   const completed = new Set(job.completedAttempts ?? []);
-  for (const slot of [...slots]) {
-    const r = await observe(slot);
-    const current = slot.stage === job.stage && job.status !== "failed"
-      && (!pqb || (slot.searchEpoch ?? 0) === (job.searchEpoch ?? 0));
-    if (!current) {
-      // Superseded by a verified hit or a failed job: stop it, never credit it.
-      if (ACTIVE.includes(r.status)) await provider.cancel(slot.runpodId!);
-      else remove(slots, slot);
-      continue;
-    }
-    if (STOPPED.includes(r.status)) {
+  const polled = await poll(slots.filter((slot) => slot.runpodId));
+  // Chunks seen running while still current: a verified hit later in this tick supersedes them.
+  const running = new Set<SearchSlot>();
+  const isCurrent = (slot: SearchSlot) => slot.stage === job.stage && job.status !== "failed"
+    && (slot.searchEpoch ?? 0) === (job.searchEpoch ?? 0);
+  // Superseded chunks seen running: stopped after the poll, never credited.
+  const superseded: SearchSlot[] = [];
+  let failed: { error: unknown } | undefined;
+  try {
+    for (const slot of polled.order) {
+      const r = await polled.observe(slot);
+      if (!r) continue;
+      if (!isCurrent(slot)) {
+        // Superseded by a verified hit or a failed job: stop it, never credit it.
+        if (ACTIVE.includes(r.status)) superseded.push(slot);
+        else remove(slots, slot);
+        continue;
+      }
+      if (ACTIVE.includes(r.status)) running.add(slot);
+      if (STOPPED.includes(r.status)) {
+        remove(slots, slot);
+        if (!slot.retryOnStop)
+          stop ??= {
+            stage: slot.stage,
+            error: "Compute interrupted. Resume will repeat this bounded range without skipping it.",
+          };
+        continue;
+      }
+      if (r.status !== "COMPLETED") continue;
+      const { output, range: expectedRange } = checkedOutput(r.output, selected, job, slot.attempt, slot.providerSubmission);
+      // Every unit of a withdrawal must come from the grinder binary its first completed unit reported.
+      if (job.grinderSha256 !== undefined && output.grinderSha256 !== job.grinderSha256)
+        throw new Error("GrinderBinaryMismatch");
+      job.grinderSha256 = output.grinderSha256;
+      job.computeSeconds += (r.executionTime || 0) / 1000;
       remove(slots, slot);
-      if (!slot.retryOnStop)
+      // Every candidate is one the worker classed as a full solution, so a candidate the CPU
+      // doesn't accept means the worker and the CPU disagree. A CPU check that throws on a
+      // candidate counts as not accepting it.
+      let checked: Record<string, unknown> | undefined;
+      try {
+        checked = await cpu({
+          ...referenceInput(),
+          action: "verify",
+          candidates: output.candidates,
+        });
+      } catch (error) {
+        if (!output.candidates.length) throw error;
+      }
+      if (checked?.valid === true) {
+        applyVerifiedHit(job, checked, expectedRange, slot.attempt);
+        job.attempt = 0;
+        completed.clear();
+        job.status =
+          job.stage === "verification" ? "awaiting_authorization" : "queued";
+      } else if (output.candidates.length) {
+        // Never credited, never resubmitted: keep the chunk and its provider ID for the operator
+        // review this blocks resume on.
+        slots.push(slot);
+        review ??= { stage: slot.stage, error: "GPU candidates failed independent CPU verification." };
+      } else if (
+        output.status === "completed" &&
+        output.checkpoint === "range-complete"
+      ) {
+        // Chunks finish out of order: `attempt` only moves past contiguous completed ones.
+        completed.add(slot.attempt);
+        while (completed.has(job.attempt)) {
+          completed.delete(job.attempt);
+          job.attempt++;
+        }
+      } else if (!slot.retryOnStop) {
         stop ??= {
           stage: slot.stage,
-          error: "Compute interrupted. Resume will repeat this bounded range without skipping it.",
+          error: "Incomplete work unit. Resume repeats this bounded range; it has not been skipped.",
         };
-      continue;
-    }
-    if (r.status !== "COMPLETED") continue;
-    const { output, range: expectedRange } = checkedOutput(r.output, selected, job, slot.attempt);
-    job.computeSeconds += (r.executionTime || 0) / 1000;
-    remove(slots, slot);
-    // The historical worker truncates at 64 and still reports range-complete.
-    if (publishedHitRecords(output.candidates) >= HOST_HIT_CAPACITY) {
-      job.status = "failed";
-      job.error = "GPU hit output exceeds supported capacity.";
-      continue;
-    }
-    const checked = await cpu({
-      ...referenceInput(),
-      action: "verify",
-      candidates: output.candidates,
-    });
-    if (checked.valid === true) {
-      applyVerifiedHit(job, checked, expectedRange, slot.attempt);
-      job.attempt = 0;
-      completed.clear();
-      job.status =
-        job.stage === "verification" ? "awaiting_authorization" : "queued";
-    } else if (output.candidates.length && checked.derOnly !== true) {
-      // Keep the chunk and its provider ID for the operator review this blocks resume on.
-      slots.push(slot);
-      review ??= { stage: slot.stage, error: "GPU candidates failed independent CPU verification." };
-    } else if (
-      output.status === "completed" &&
-      output.checkpoint === "range-complete"
-    ) {
-      // Chunks finish out of order: `attempt` only moves past contiguous completed ones.
-      completed.add(slot.attempt);
-      while (completed.has(job.attempt)) {
-        completed.delete(job.attempt);
-        job.attempt++;
       }
-    } else if (!slot.retryOnStop) {
-      stop ??= {
-        stage: slot.stage,
-        error: "Incomplete work unit. Resume repeats this bounded range; it has not been skipped.",
-      };
     }
+  } catch (error) {
+    failed = { error };
   }
+  // A hit in this tick also supersedes the chunks seen running before it. Each stays a slot until
+  // it is seen stopped, so one not cancelled this tick, for lack of time, is cancelled on the next.
+  if (!failed) for (const slot of running) if (slots.includes(slot) && !isCurrent(slot)) superseded.push(slot);
+  await cancelAfterPoll(failed, superseded.map((slot) => slot.runpodId!), (id) => provider.cancel(id), clock);
   job.completedAttempts = [...completed].sort((a, b) => a - b);
   // A reason in a stage that a verified hit has already finished no longer matters.
   const reason = [review, stop].find((r) => r?.stage === job.stage);
@@ -330,25 +474,28 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
   }
 
   // Fill free GPUs with the lowest chunks not yet done or running. Superseded chunks
-  // still occupy a GPU until they stop, so they count against workersMax.
-  if (["queued", "searching"].includes(job.status)) {
+  // still occupy a GPU until they stop, so they count against workersMax. A rate-limited
+  // status read means no new work this tick.
+  if (["queued", "searching"].includes(job.status) && !rateLimited) {
     const assigned = new Set(
-      slots.filter((s) => s.stage === job.stage && (!pqb || (s.searchEpoch ?? 0) === (job.searchEpoch ?? 0))).map((s) => s.attempt),
+      slots.filter((s) => s.stage === job.stage && (s.searchEpoch ?? 0) === (job.searchEpoch ?? 0)).map((s) => s.attempt),
     );
     let attempt = job.attempt;
     let parameters: ReturnType<typeof parseParameters> | undefined;
-    let sent = 0;
     const ownerBudget = await OwnerGpuBudget.open(store, event.owner);
-    const parallelism = provider.parallelismLimit ?? gpuSpendLimits.workersMax;
-    if (!Number.isInteger(parallelism) || parallelism < 1 || parallelism > gpuSpendLimits.workersMax)
-      throw new Error("ProviderLimitsUnconfirmed");
-    while (slots.length < parallelism) {
-      if (Date.now() - tickStarted > FILL_DEADLINE_MS) break;
+    // Nothing is sent unless the provider's configuration, this withdrawal's price and cap, and its
+    // grinder image are confirmed. The configuration is read once, when the tick first has a chunk
+    // to send, and serves the price check and every submission of the tick.
+    let confirmation: ProviderConfirmation | undefined;
+    let usdPerHour = job.gpuUsdPerHour, priceReadAt = job.gpuPriceReadAt;
+    let capSeconds = 0;
+    while (slots.length < (confirmation?.parallelism ?? gpuSpendLimits.workersMax)) {
+      if (clock.remainingMs() < POST_NEEDS_MS) break;
       while (assigned.has(attempt) || completed.has(attempt)) attempt++;
       try {
-        workRange(job.stage, attempt, selected.protocol);
+        workRange(job.stage, attempt);
       } catch {
-        if (pqb && job.stage !== "pinning" && assigned.size === 0 && slots.length === 0) {
+        if (job.stage !== "pinning" && assigned.size === 0 && slots.length === 0) {
           job.searchEpoch = (job.searchEpoch ?? 0) + 1;
           job.stage = "pinning";
           job.attempt = job.pqbNextPinAttempt!;
@@ -365,15 +512,57 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
         }
         break;
       }
-      let reservedSeconds: number;
+      if (!confirmation) {
+        if (clock.remainingMs() < READ_NEEDS_MS) break;
+        try {
+          confirmation = await provider.confirm();
+          if (!Number.isInteger(confirmation.parallelism) || confirmation.parallelism < 1 ||
+            confirmation.parallelism > gpuSpendLimits.workersMax)
+            throw new Error("ProviderLimitsUnconfirmed");
+          // Every slot the endpoint allows is taken: nothing to price or check this tick.
+          if (slots.length >= confirmation.parallelism) break;
+          if (usdPerHour === undefined) {
+            usdPerHour = assertGpuPrice(confirmation.usdPerHour);
+            priceReadAt = new Date().toISOString();
+          }
+        } catch (error) {
+          // The provider asked for fewer requests: nothing is wrong, read again next tick.
+          if (error instanceof ProviderRateLimited) {
+            rateLimited = true;
+            break;
+          }
+          // Chunks already running are left to finish and are polled after a resume.
+          job.status = "paused";
+          job.error = PROVIDER_UNCONFIRMED;
+          break;
+        }
+        try {
+          // The cap is frozen with the price at the first paid submission: a later change of
+          // maxJobUsd doesn't move it.
+          capSeconds = job.gpuUsdPerHour === undefined
+            ? jobGpuSecondsCap(usdPerHour!)
+            : frozenGpuSecondsCap({ gpuUsdPerHour: job.gpuUsdPerHour, gpuCapSeconds: job.gpuCapSeconds });
+        } catch (error) {
+          job.status = "paused";
+          job.error = error instanceof Error ? error.message : "GPU-time accounting invalid.";
+          break;
+        }
+        // The grinder image is frozen at the first paid submission.
+        if (job.grinderImage !== undefined && job.grinderImage !== confirmation.image) {
+          job.status = "paused";
+          job.error = GRINDER_IMAGE_CHANGED;
+          break;
+        }
+      }
+      let reservation: number;
       try {
-        reservedSeconds = nextGpuReservation(job, gpuSpendLimits.executionTimeoutMs);
-        if (reservedSeconds > gpuSpendLimits.maxJobGpuSeconds)
+        reservation = nextGpuReservation(job);
+        if (reservation > capSeconds)
           throw new Error(
             "GPU-time budget reached. Further GPU work needs a reviewed budget change.",
           );
         // An owner budget only adds a refusal; the per-job cap above still applies.
-        ownerBudget?.check(job, reservedSeconds);
+        ownerBudget?.check(job, reservation);
       } catch (error) {
         // Let running chunks finish; pause once nothing else is in flight.
         if (slots.length === 0) {
@@ -383,56 +572,58 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
         break;
       }
       if (!parameters) {
-        parameters = parseParameters(await cpu({ ...referenceInput(), action: "export" }), pqb);
-        const key = pqb ? JSON.stringify([job.searchEpoch ?? 0, job.stage, job.solution])
-          : `${job.stage}:${job.solution?.sequence ?? ""}:${job.solution?.locktime ?? ""}`;
-        const digest = "problemSha256" in parameters ? parameters.problemSha256 : parameters.parameterSha256;
-        if (job.parameterHashes?.[key] && job.parameterHashes[key] !== digest)
+        parameters = parseParameters(await cpu({ ...referenceInput(), action: "export" }));
+        const key = JSON.stringify([job.searchEpoch ?? 0, job.stage, job.solution]);
+        if (job.parameterHashes?.[key] && job.parameterHashes[key] !== parameters.problemSha256)
           throw new Error("SolverParametersChanged");
-        job.parameterHashes = { ...job.parameterHashes, [key]: digest };
+        job.parameterHashes = { ...job.parameterHashes, [key]: parameters.problemSha256 };
       }
-      let submit: import("./aws-batch").PreparedRun;
+      let submit: PreparedRun;
       try {
         deployedSolver(selected.id);
         assertPaidSolverContract(selected);
-        submit = await provider.prepareRun(selected.image, workerInput(selected, job, attempt, parameters));
+        // The deployment's image is built from the commit of the release it serves.
+        if (process.env.QSB_GRINDER_COMMIT !== selected.grinderCommit) throw new Error("GrinderCommitMismatch");
+        submit = await provider.prepareRun(workerRequest(selected, job, attempt, parameters), confirmation);
       } catch {
         job.status = "paused";
         job.error =
-          "Solver contract, compute provider configuration or public input upload unconfirmed; nothing was submitted. Resume after correcting preparation.";
+          "Solver contract or compute provider configuration unconfirmed; nothing was submitted. Resume after correcting it.";
         break;
       }
-      // Preparation can be slow: once this tick has sent a chunk, re-check the deadline
-      // before committing to another paid POST (nothing is reserved or sent yet; the
-      // uploaded public input is simply unused). The first chunk always goes ahead, as on
-      // the single-GPU path, so a slow preparation can't stall the search.
-      if (sent > 0 && Date.now() - tickStarted > FILL_DEADLINE_MS) break;
-      // This slot, its reservation and the never-resubmit marker share one conditional
-      // write before the paid POST, with the owner's GPU budget when one is set. No
-      // result refunds time, including a lost response.
+      // Preparation can be slow: nothing is reserved or sent unless the tick still has time for
+      // the reservation, the POST and the save of its ID.
+      if (clock.remainingMs() < POST_NEEDS_MS) break;
+      // This slot, its reservation, the withdrawal's frozen GPU price, cap and grinder image, and
+      // the never-resubmit marker share one conditional write before the paid POST, with the owner's GPU budget when one is set.
+      // No result refunds time, including a lost response.
       const slot: SearchSlot = {
         stage: job.stage as SearchSlot["stage"],
         attempt,
-        ...(pqb ? { searchEpoch: job.searchEpoch ?? 0 } : {}),
-        batchSubmission: submit.identity,
+        searchEpoch: job.searchEpoch ?? 0,
+        providerSubmission: submit.identity,
         submissionStartedAt: new Date().toISOString(),
       };
+      const image = confirmation.image;
       const reserved = await saveGpuReservation(
         store,
         row,
         version,
         job,
-        reservedSeconds,
+        reservation,
         ownerBudget,
         (next) => {
-          next.gpuBudgetReservedSeconds = reservedSeconds;
+          next.gpuBudgetReservedSeconds = reservation;
           next.gpuSubmissions = (next.gpuSubmissions ?? 0) + 1;
           next.status = "searching";
-          next.computeProvider = "aws-batch";
+          next.computeProvider = COMPUTE_PROVIDER;
+          next.gpuUsdPerHour = usdPerHour;
+          next.gpuPriceReadAt = priceReadAt;
+          next.gpuCapSeconds = capSeconds;
+          next.grinderImage = image;
           next.parallelSlots!.push(slot);
-          if (pqb && slot.stage === "pinning")
+          if (slot.stage === "pinning")
             next.pqbNextPinAttempt = Math.max(next.pqbNextPinAttempt ?? 0, slot.attempt + 1);
-          delete next.batchReplacementFor;
           delete next.oneSubmissionAllowed;
         },
       );
@@ -450,7 +641,6 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
       const result = await submit();
       slot.runpodId = result.id;
       await persist();
-      sent++;
     }
   }
   job.updatedAt = new Date().toISOString();
@@ -461,5 +651,5 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
     (["failed", "awaiting_authorization"].includes(job.status) && !draining);
   return done
     ? { ...event, done: true, polls: (event.polls || 0) + 1 }
-    : next(false, job.status === "queued" && !draining ? 0 : 5);
+    : next(false, rateLimited ? RATE_LIMIT_WAIT_SECONDS : job.status === "queued" && !draining ? 0 : 5);
 }

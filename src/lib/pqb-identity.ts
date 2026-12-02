@@ -1,7 +1,7 @@
 import source from "../pqb-core/provenance.json" with { type: "json" };
 
 export const PQB_PROTOCOL = "pqb-v1" as const;
-export const PQB_SEARCH_VERSION = "pqb-ranked-v2" as const;
+export const PQB_SEARCH_VERSION = "pqb-grinder-v1" as const;
 export type PqbConstruction = keyof typeof source.constructions;
 /** Vaults made before constructions were versioned carry no version: they are v0. */
 export const PQB_LEGACY_CONSTRUCTION: PqbConstruction = "v0";

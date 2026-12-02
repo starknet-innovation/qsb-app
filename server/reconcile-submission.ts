@@ -3,18 +3,14 @@ import { pqbWorkerStage } from "./pqb-search";
 import { SFNClient, StartExecutionCommand } from "@aws-sdk/client-sfn";
 import { z } from "zod";
 import { reconciliationEnvironmentError } from "./reconciliation-environment";
-import {
-  release,
-  type Job,
-  type PublicVault,
-  type BatchSubmissionIdentity,
-  type SearchSlot,
-} from "../src/lib/model";
+import type { Job, ProviderSubmissionIdentity, PublicVault, SearchSlot } from "../src/lib/model";
 import { NETWORK_ID } from "../src/lib/network";
-import { assertSolverPin, solverRelease } from "../src/lib/provenance";
+import { assertSolverPin } from "../src/lib/provenance";
 import { transactionsEnabled } from "./network";
 import { configuredCompute } from "./compute-provider";
-import { searchVersion, workRange } from "./search-ranges";
+import { workRange } from "./pqb-search";
+import { retiredProviderWork } from "./parallel-search";
+import { runpodSettledAfterMs } from "./runpod";
 import { store as defaultStore, type AtomicWrite, type Store } from "./store";
 import { recordOwnerEvents } from "./owner-events";
 import { ACTIVE_JOBS_SK, claimWithdrawalSlot } from "./owner-limits";
@@ -43,11 +39,7 @@ export const reconciliationDecisionSchema = z.discriminatedUnion("kind", [
   z
     .object({
       kind: z.literal("not-submitted"),
-      reason: z.enum([
-        "rejected-before-acceptance",
-        "ttl-expired",
-        "batch-window-elapsed",
-      ]),
+      reason: z.enum(["rejected-before-acceptance", "ttl-expired"]),
       httpStatus: z.number().int().min(400).max(499).optional(),
       operator: evidence,
       evidence,
@@ -78,11 +70,11 @@ export type ReconciliationDecision = z.infer<
   typeof reconciliationDecisionSchema
 >;
 export type SubmissionLookup = {
-  findRequest?(identity: BatchSubmissionIdentity): Promise<string | null>;
   status(
     id: string,
-    identity?: BatchSubmissionIdentity,
-  ): Promise<{ id: string; status: string; output?: unknown }>;
+    identity: ProviderSubmissionIdentity | undefined,
+    submittedAt?: string,
+  ): Promise<{ id: string; status: string; output?: unknown; expired?: true }>;
   health(): Promise<{ jobs: { inQueue: number; inProgress: number } }>;
 };
 export type PollingStart = { started: boolean; reason?: string };
@@ -103,8 +95,11 @@ export type ReconciliationResult = {
 export function pollingStartAllowed(_owner: string): boolean {
   return transactionsEnabled;
 }
-/** Operator-only reconciliation. Never submits or cancels work. Attach only
- * positive evidence bound to the saved Batch request; list absence is not proof.
+/**
+ * Operator-only reconciliation of the one chunk whose paid POST has no recorded outcome. Never
+ * submits or cancels work. The provider has no lookup of a job by the request that made it, so a
+ * provider ID is the operator's evidence: the job must exist now, and its output is accepted
+ * later only if it echoes the saved request token and input digest.
  */
 export async function reconcileUnknownSubmission(input: {
   store: Store;
@@ -133,37 +128,24 @@ export async function reconcileUnknownSubmission(input: {
   if (!row || !job) throw new ReconciliationError("JobNotFound");
   if (job.owner !== owner || job.id !== jobId)
     throw new ReconciliationError("JobIdentityMismatch");
-  // A parallel search keeps each paid chunk in its own slot. The decision applies to
-  // the one slot whose POST outcome is unknown, or the slot already holding the ID.
-  const slots = job.parallelSlots;
-  const unknownSlots = slots?.filter((s) => !s.runpodId) ?? [];
-  if (slots && unknownSlots.length > 1)
+  if (retiredProviderWork(job)) throw new ReconciliationError("RetiredProviderWork");
+  // Each paid chunk has its own slot. The decision applies to the one slot whose POST
+  // outcome is unknown, or the slot already holding the ID.
+  const slots = job.parallelSlots ?? [];
+  const unknownSlots = slots.filter((s) => !s.runpodId);
+  if (unknownSlots.length > 1)
     throw new ReconciliationError("SingleUnknownSubmissionRequired");
   let target: SearchSlot | undefined = unknownSlots[0];
-  const identity = () => (slots ? target?.batchSubmission : job.batchSubmission);
-  if (decision.kind === "provider-id" && decision.providerId === "discover") {
-    if (!identity() || !lookup.findRequest)
-      throw new ReconciliationError("BatchRequestIdentityRequired");
-    const found = await lookup.findRequest(identity()!);
-    if (!found) throw new ReconciliationError("BatchRequestNotFound");
-    decision.providerId = found;
-  }
   const recordedSlot =
-    slots && decision.kind === "provider-id"
+    decision.kind === "provider-id"
       ? slots.find((s) => s.runpodId === decision.providerId)
       : undefined;
   const recorded =
-    decision.kind === "provider-id" &&
-    job.status === "searching" &&
-    (slots ? Boolean(recordedSlot) : job.runpodId === decision.providerId);
-  if (recorded && recordedSlot) target = recordedSlot;
+    decision.kind === "provider-id" && job.status === "searching" && Boolean(recordedSlot);
+  if (recorded) target = recordedSlot;
   if (
     !recorded &&
-    !(
-      job.status === "paused" &&
-      (slots ? Boolean(target) : !job.runpodId) &&
-      job.error?.includes("Submission outcome unknown")
-    )
+    !(job.status === "paused" && target && job.error?.includes("Submission outcome unknown"))
   )
     throw new ReconciliationError("UnknownSubmissionRequired");
   if (job.oneSubmissionAllowed)
@@ -172,23 +154,21 @@ export async function reconcileUnknownSubmission(input: {
   const vault = vaultRow?.vault as PublicVault | undefined;
   if (!vault || vault.network !== NETWORK_ID)
     throw new ReconciliationError("VaultNetworkMismatch");
-  if (vault.configuration && !job.solver)
-    throw new ReconciliationError("SolverPinRequired");
-  const selected = job.solver
-    ? assertSolverPin(job.solver, vault)
-    : solverRelease("qsb-config-a-ranked-v2-2791ed0");
+  if (!job.solver) throw new ReconciliationError("SolverPinRequired");
+  const selected = assertSolverPin(job.solver, vault);
   try { assertSolverRuntime(selected); } catch { throw new ReconciliationError("SolverRuntimeMismatch"); }
+  const identity = target?.providerSubmission;
+  if (!target || !identity) throw new ReconciliationError("RequestIdentityRequired");
   let replacementRequestKey: string | undefined;
-  let replacedRequest: BatchSubmissionIdentity | undefined;
   const now = input.now ?? new Date().toISOString();
   if (!Number.isFinite(Date.parse(now)))
     throw new ReconciliationError("InvalidTime");
   if (decision.kind === "provider-id") {
-    if (!identity())
-      throw new ReconciliationError("BatchRequestIdentityRequired");
-    const result = await lookup.status(decision.providerId, identity());
+    const result = await lookup.status(decision.providerId, identity, target.submissionStartedAt);
     if (result.id !== decision.providerId)
       throw new ReconciliationError("ProviderIdMismatch");
+    // A job the provider no longer holds proves nothing about this request.
+    if (result.expired) throw new ReconciliationError("ProviderJobExpired");
     if (
       ![
         "IN_QUEUE",
@@ -212,13 +192,11 @@ export async function reconcileUnknownSubmission(input: {
           workRange: z.record(z.string(), z.unknown()),
         })
         .parse(result.output);
-      const stage = slots ? target!.stage : job.stage,
-        attempt = slots ? target!.attempt : job.attempt;
-      const range = workRange(stage, attempt, selected.protocol);
+      const range = workRange(target.stage, target.attempt);
       if (
         output.manifestHash !== job.manifestHash ||
-        output.stage !== (selected.protocol === "pqb-v1" ? pqbWorkerStage(stage) : stage) ||
-        output.attempt !== attempt ||
+        output.stage !== pqbWorkerStage(target.stage) ||
+        output.attempt !== target.attempt ||
         output.kernelCommit !== selected.kernelCommit ||
         Object.entries(range).some(([k, v]) => output.workRange[k] !== v) ||
         Object.keys(output.workRange).some((k) => !(k in range))
@@ -229,53 +207,29 @@ export async function reconcileUnknownSubmission(input: {
     // STANDARD execution names cannot be reused after the execution closes.
     // Commit that revision and audit row atomically before starting the workflow.
     if (!recorded) {
-      if (slots) target!.runpodId = decision.providerId;
-      else job.runpodId = decision.providerId;
-      job.computeProvider = "aws-batch";
+      target.runpodId = decision.providerId;
       job.status = "searching";
       delete job.error;
     }
   } else {
-    // AWS has no submission TTL. The explicit Batch recovery policy requires
-    // the 30-minute watchdog ceiling plus one 5-minute interval, positive queue
-    // drain and discovery. After terminal retention expires, absence is not
-    // proof of non-acceptance; the explicitly accepted bounded risk still applies.
-    if (decision.reason === "ttl-expired")
-      throw new ReconciliationError("AwsBatchHasNoSubmissionTtl");
-    if (decision.reason === "batch-window-elapsed") {
-      const started = Date.parse(
-        (slots ? target?.submissionStartedAt : job.submissionStartedAt) ?? "",
-      );
-      const elapsed = Date.parse(now) - started;
-      if (!Number.isFinite(elapsed) || elapsed < 35 * 60 * 1000)
-        throw new ReconciliationError("BatchRecoveryWindowRequired");
-      if (!identity() || !lookup.findRequest)
-        throw new ReconciliationError("BatchRequestIdentityRequired");
-      replacementRequestKey = `RECONCILIATION_REQUEST#${jobId}#${identity()!.jobName}`;
-      if (await store.get(pk, replacementRequestKey))
-        throw new ReconciliationError("BatchReplacementAlreadyUsed");
-      const found = await lookup.findRequest(identity()!);
-      if (found)
-        return reconcileUnknownSubmission({
-          ...input,
-          decision: {
-            kind: "provider-id",
-            providerId: found,
-            operator: decision.operator,
-            evidence: decision.evidence,
-          },
-        });
+    // "ttl-expired": the provider deletes a job, in any state, once its TTL has passed, and a
+    // worker that took it just before runs at most one execution timeout, both as this request
+    // was sent with them. After that the request can't start or still be running, whether or
+    // not it was ever accepted. The chunk may be replaced once per request token.
+    if (decision.reason === "ttl-expired") {
+      const elapsed = Date.parse(now) - Date.parse(target.submissionStartedAt);
+      if (!Number.isFinite(elapsed) || elapsed < runpodSettledAfterMs(identity))
+        throw new ReconciliationError("SubmissionTtlNotElapsed");
     }
+    replacementRequestKey = `RECONCILIATION_REQUEST#${jobId}#${identity.requestToken}`;
+    if (await store.get(pk, replacementRequestKey))
+      throw new ReconciliationError("ReplacementAlreadyUsed");
     const health = await lookup.health();
     if (health.jobs.inQueue !== 0 || health.jobs.inProgress !== 0)
       throw new ReconciliationError("EndpointNotDrained");
-    const request = identity();
-    if (decision.reason === "batch-window-elapsed")
-      job.batchReplacementFor = request!.jobName;
     job.oneSubmissionAllowed = true;
     // The chunk goes back to the pool; resume submits it once more, with a new intent.
-    if (slots && target) slots.splice(slots.indexOf(target), 1);
-    replacedRequest = request;
+    slots.splice(slots.indexOf(target), 1);
   }
   // Attaching an ID to a paused job makes it searching again, so it re-claims the owner's
   // withdrawal slot in the same transaction, as resume does. Nothing is written at the limit.
@@ -308,7 +262,7 @@ export async function reconcileUnknownSubmission(input: {
           pk,
           sk: replacementRequestKey,
           version: 0,
-          request: replacedRequest ?? identity(),
+          request: identity,
           decision: job.submissionReconciliation,
         } }]
       : []),
@@ -349,10 +303,7 @@ export async function reconcileUnknownSubmission(input: {
 }
 
 async function startPolling(job: Job): Promise<PollingStart> {
-  const hasId = job.parallelSlots
-    ? job.parallelSlots.some((s) => s.runpodId)
-    : Boolean(job.runpodId);
-  if (!hasId) return { started: false, reason: "provider-id-missing" };
+  if (!job.parallelSlots?.some((s) => s.runpodId)) return { started: false, reason: "provider-id-missing" };
   if (!pollingStartAllowed(job.owner))
     return { started: false, reason: "transactions-disabled" };
   const arn = process.env.WORKFLOW_ARN;
@@ -440,8 +391,7 @@ export async function reconcileSubmissionCli(args: string[]): Promise<void> {
       decision,
       maxActiveJobs,
       lookup: {
-        findRequest: (identity) => endpoint.findRequest(identity),
-        status: (id, identity) => endpoint.status(id, identity),
+        status: (id, identity, submittedAt) => endpoint.status(id, identity, submittedAt),
         health: () => endpoint.health(),
       },
       log: (entry) => process.stderr.write(`${JSON.stringify(entry)}\n`),

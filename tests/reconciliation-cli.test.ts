@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Job } from "../src/lib/model";
+import type { Job, SearchSlot } from "../src/lib/model";
 import { reconciliationEnvironmentError } from "../server/reconciliation-environment";
 
 const mocks = vi.hoisted(() => ({
@@ -8,6 +8,10 @@ const mocks = vi.hoisted(() => ({
   workflow: vi.fn(),
   allowed: vi.fn(() => true),
 }));
+vi.mock("../src/lib/releases/registry.generated", async () => {
+  const { servedFixture, otherFixture } = await import("./solver-fixture");
+  return { default: [servedFixture, otherFixture] };
+});
 vi.mock("@aws-sdk/client-secrets-manager", () => ({
   GetSecretValueCommand: class {},
   SecretsManagerClient: class {
@@ -36,7 +40,9 @@ vi.mock("../server/store", async (original) => {
   return { ...actual, store: new actual.MemoryStore() };
 });
 import { store } from "../server/store";
-import { AwsBatch } from "../server/aws-batch";
+import { RunpodServerless, RUNPOD_RESULT_RETENTION_MS, runpodSettledAfterMs } from "../server/runpod";
+import { pinSolver } from "../src/lib/provenance";
+import { fixtureVault, servedFixture } from "./solver-fixture";
 import {
   reconcileSubmissionCli,
   reconcileUnknownSubmission,
@@ -45,10 +51,10 @@ import {
 const required = {
   TABLE_NAME: "dummy-table",
   AWS_REGION: "us-east-1",
-  AWS_BATCH_JOB_DEFINITION:
-    "arn:aws:batch:eu-west-1:123456789012:job-definition/qsb-gpu-solver:1",
-  AWS_BATCH_JOB_BUCKET: "qsb-gpu-jobs",
-  AWS_BATCH_JOB_QUEUE: "arn:aws:batch:eu-west-1:123456789012:job-queue/qsb-gpu",
+  RUNPOD_ENDPOINT_ID: "ep0synthetic01",
+  RUNPOD_API_KEY_SECRET_ARN:
+    "arn:aws:secretsmanager:eu-west-2:000000000000:secret:synthetic-runpod-key",
+  QSB_GRINDER_IMAGE: `ghcr.io/starknet-innovation/qsb-app-grinder@sha256:${"a".repeat(64)}`,
   WORKFLOW_ARN: "dummy-workflow",
   QSB_NETWORK: "mainnet",
   QSB_MAINNET_ENABLED: "true",
@@ -64,8 +70,46 @@ const args = [
   "--evidence",
   "audit://test",
 ];
+// A synthetic key in the shape the provider accepts; it must never reach the CLI's output.
+const KEY = "synthetic_test_key_0123456789abcdef";
+const identity = {
+  endpointId: required.RUNPOD_ENDPOINT_ID,
+  requestToken: "00000000-0000-4000-8000-000000000001",
+  inputSha256: "a".repeat(64),
+  executionTimeoutMs: 420_000,
+  ttlMs: 2_220_000,
+};
+/** One chunk whose paid POST has no recorded outcome, or the chunk holding `runpodId`. */
+const chunk = (submissionStartedAt: string, runpodId?: string): SearchSlot => ({
+  stage: "pinning",
+  attempt: 0,
+  providerSubmission: identity,
+  submissionStartedAt,
+  ...(runpodId ? { runpodId } : {}),
+});
+const unknownJob = (owner: string, id: string, submissionStartedAt: string) =>
+  ({
+    id,
+    owner,
+    vaultId: "v",
+    status: "paused",
+    stage: "pinning",
+    attempt: 0,
+    revision: 3,
+    computeSeconds: 0,
+    manifestHash: "a".repeat(64),
+    manifest: {},
+    error: "Submission outcome unknown. Reconcile compute provider before resuming.",
+    computeProvider: "runpod-serverless",
+    solver: pinSolver(fixtureVault, servedFixture.id),
+    parallelSlots: [chunk(submissionStartedAt)],
+    createdAt: "2026-09-25T00:00:00.000Z",
+    updatedAt: "2026-09-25T00:00:00.000Z",
+  }) as Job;
+const seedVault = (pk: string) => store.put({ pk, sk: "VAULT#v", version: 0, vault: fixtureVault });
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
   mocks.allowed.mockReturnValue(true);
   process.exitCode = undefined;
@@ -75,9 +119,9 @@ it.each(
   Object.entries({
     TABLE_NAME: "TableNameRequired",
     AWS_REGION: "AwsRegionRequired",
-    AWS_BATCH_JOB_DEFINITION: "BatchDefinitionRequired",
-    AWS_BATCH_JOB_BUCKET: "BatchBucketRequired",
-    AWS_BATCH_JOB_QUEUE: "BatchQueueRequired",
+    RUNPOD_ENDPOINT_ID: "RunpodEndpointRequired",
+    RUNPOD_API_KEY_SECRET_ARN: "RunpodApiKeySecretRequired",
+    QSB_GRINDER_IMAGE: "GrinderImageRequired",
     WORKFLOW_ARN: "WorkflowArnRequired",
     QSB_NETWORK: "QsbNetworkRequired",
     QSB_OWNER_MAX_ACTIVE_JOBS: "OwnerMaxActiveJobsRequired",
@@ -152,40 +196,13 @@ it("the library default also refuses disabled polling before any read", async ()
 });
 it("prints the polling refusal reason, exits nonzero and preserves the attached ID", async () => {
   for (const [key, value] of Object.entries(required)) vi.stubEnv(key, value);
-  const job = {
-    batchSubmission: {
-      jobName: "qsb-test",
-      inputSha256: "a".repeat(64),
-      inputKey: "inputs/test.json",
-      queue: "queue",
-      definition: "definition",
-    },
-    id: "job",
-    owner: "owner",
-    vaultId: "v",
-    status: "paused",
-    stage: "pinning",
-    attempt: 0,
-    revision: 3,
-    computeSeconds: 0,
-    manifestHash: "a".repeat(64),
-    manifest: {},
-    error: "Submission outcome unknown",
-  } as Job;
-  await store.put({ pk: "OWNER#owner", sk: "JOB#job", version: 0, job });
-  await store.put({
-    pk: "OWNER#owner",
-    sk: "VAULT#v",
-    version: 0,
-    vault: { network: "mainnet" },
-  });
-  mocks.secret.mockResolvedValue({
-    SecretString: JSON.stringify({ apiKey: "public-test-placeholder" }),
-  });
+  await store.put({ pk: "OWNER#owner", sk: "JOB#job", version: 0, job: unknownJob("owner", "job", "2026-09-25T00:00:00.000Z") });
+  await seedVault("OWNER#owner");
+  mocks.secret.mockResolvedValue({ SecretString: KEY });
   mocks.workflow.mockRejectedValue(
     Object.assign(new Error(), { name: "ExecutionAlreadyExists" }),
   );
-  vi.spyOn(AwsBatch.prototype, "status").mockResolvedValue({
+  const status = vi.spyOn(RunpodServerless.prototype, "status").mockResolvedValue({
     id: "provider-1",
     status: "IN_PROGRESS",
   });
@@ -198,8 +215,9 @@ it("prints the polling refusal reason, exits nonzero and preserves the attached 
     reason: "execution-already-exists",
     providerId: "provider-1",
   });
+  expect(status).toHaveBeenCalledWith("provider-1", identity, "2026-09-25T00:00:00.000Z");
   expect((await store.get("OWNER#owner", "JOB#job"))?.job).toMatchObject({
-    runpodId: "provider-1",
+    parallelSlots: [{ runpodId: "provider-1" }],
     status: "searching",
   });
 });
@@ -210,41 +228,17 @@ it.each(["400", "499"])(
     for (const [key, value] of Object.entries(required)) vi.stubEnv(key, value);
     const owner = `http-${status}`,
       pk = `OWNER#${owner}`;
-    const job = {
-      batchSubmission: {
-        jobName: "qsb-test",
-        inputSha256: "a".repeat(64),
-        inputKey: "inputs/test.json",
-        queue: "queue",
-        definition: "definition",
-      },
-      id: "job",
-      owner,
-      vaultId: "v",
-      status: "paused",
-      stage: "pinning",
-      attempt: 0,
-      revision: 3,
-      computeSeconds: 0,
-      manifestHash: "a".repeat(64),
-      manifest: {},
-      submissionStartedAt: new Date().toISOString(),
-      error: "Submission outcome unknown",
-    } as Job;
-    await store.put({ pk, sk: "JOB#job", version: 0, job });
-    await store.put({
-      pk,
-      sk: "VAULT#v",
-      version: 0,
-      vault: { network: "mainnet" },
-    });
-    mocks.secret.mockResolvedValue({
-      SecretString: JSON.stringify({ apiKey: "public-test-placeholder" }),
-    });
-    vi.spyOn(AwsBatch.prototype, "health").mockResolvedValue({
+    await store.put({ pk, sk: "JOB#job", version: 0, job: unknownJob(owner, "job", new Date().toISOString()) });
+    await seedVault(pk);
+    mocks.secret.mockResolvedValue({ SecretString: KEY });
+    vi.spyOn(RunpodServerless.prototype, "health").mockResolvedValue({
+      provider: "runpod-serverless",
+      endpointId: required.RUNPOD_ENDPOINT_ID,
       jobs: { inQueue: 0, inProgress: 0 },
       workers: {},
-    } as any);
+    });
+    const prepare = vi.spyOn(RunpodServerless.prototype, "prepareRun");
+    const cancel = vi.spyOn(RunpodServerless.prototype, "cancel");
     vi.spyOn(process.stdout, "write").mockReturnValue(true);
     vi.spyOn(process.stderr, "write").mockReturnValue(true);
     await reconcileSubmissionCli([
@@ -262,6 +256,11 @@ it.each(["400", "499"])(
     expect(process.exitCode).toBeUndefined();
     const stored = (await store.get(pk, "JOB#job"))!.job as Job;
     expect(stored.oneSubmissionAllowed).toBe(true);
+    expect(stored.status).toBe("paused");
+    expect(stored.parallelSlots).toEqual([]);
+    expect(await store.get(pk, `RECONCILIATION_REQUEST#job#${identity.requestToken}`)).toMatchObject({ request: identity });
+    expect(prepare).not.toHaveBeenCalled();
+    expect(cancel).not.toHaveBeenCalled();
     expect(stored.submissionReconciliation?.httpStatus).toBe(Number(status));
     expect((await store.list(pk, "RECONCILIATION#"))[0]!.decision).toEqual(
       stored.submissionReconciliation,
@@ -343,14 +342,9 @@ it("restarts a recorded paid job after its STANDARD execution closes under a new
     owner,
     vaultId: "v",
     status: "searching",
-    runpodId: "provider-1",
-    batchSubmission: {
-      jobName: "qsb-test",
-      inputSha256: "a".repeat(64),
-      inputKey: "inputs/test.json",
-      queue: required.AWS_BATCH_JOB_QUEUE,
-      definition: required.AWS_BATCH_JOB_DEFINITION,
-    },
+    computeProvider: "runpod-serverless",
+    solver: pinSolver(fixtureVault, servedFixture.id),
+    parallelSlots: [chunk("2026-09-25T00:00:00.000Z", "provider-1")],
     stage: "pinning",
     attempt: 7,
     revision: 3,
@@ -361,17 +355,11 @@ it("restarts a recorded paid job after its STANDARD execution closes under a new
     updatedAt: "2026-09-25T00:00:00.000Z",
     manifestHash: "a".repeat(64),
     manifest: {},
-    submissionStartedAt: "2026-09-25T00:00:00.000Z",
     retryRequested: true,
     error: "provider read unavailable",
   } as Job;
   await store.put({ pk, sk: "JOB#recorded-job", version: 0, job });
-  await store.put({
-    pk,
-    sk: "VAULT#v",
-    version: 0,
-    vault: { network: "mainnet" },
-  });
+  await seedVault(pk);
   const reservation = {
     pk,
     sk: "fixture-reservation",
@@ -379,9 +367,7 @@ it("restarts a recorded paid job after its STANDARD execution closes under a new
     jobId: job.id,
   };
   await store.put(reservation);
-  mocks.secret.mockResolvedValue({
-    SecretString: JSON.stringify({ apiKey: "public-test-placeholder" }),
-  });
+  mocks.secret.mockResolvedValue({ SecretString: KEY });
   // AWS Standard semantics: a closed name rejects even identical input.
   const closedNames = new Set(["recorded-job-r3"]);
   const starts: { name: string; input: string; stateMachineArn: string }[] = [];
@@ -393,15 +379,15 @@ it("restarts a recorded paid job after its STANDARD execution closes under a new
     starts.push(command.input);
     return { executionArn: "test-new-execution" };
   });
-  vi.spyOn(AwsBatch.prototype, "status").mockResolvedValue({
+  vi.spyOn(RunpodServerless.prototype, "status").mockResolvedValue({
     id: "provider-1",
     status: "IN_PROGRESS",
   });
   const prepare = vi
-    .spyOn(AwsBatch.prototype, "prepareRun")
+    .spyOn(RunpodServerless.prototype, "prepareRun")
     .mockRejectedValue(new Error("must not prepare paid work"));
   const cancel = vi
-    .spyOn(AwsBatch.prototype, "cancel")
+    .spyOn(RunpodServerless.prototype, "cancel")
     .mockRejectedValue(new Error("must not cancel"));
   const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
   vi.spyOn(process.stderr, "write").mockReturnValue(true);
@@ -440,30 +426,138 @@ it("restarts a recorded paid job after its STANDARD execution closes under a new
   expect(cancel).not.toHaveBeenCalled();
 });
 
+it.each(["batch-window-elapsed", "discover", "not-a-reason"])(
+  "CLI refuses the not-submitted reason %s before credential access or storage reads",
+  async (reason) => {
+    for (const [key, value] of Object.entries(required)) vi.stubEnv(key, value);
+    const calls = mocks.secret.mock.calls.length;
+    const get = vi.spyOn(store, "get");
+    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    await reconcileSubmissionCli(["owner", "job", "--not-submitted", reason, "--operator", "test", "--evidence", "audit://reason"]);
+    expect(process.exitCode).toBe(1);
+    expect(JSON.parse(String(stderr.mock.calls[0][0]))).toEqual({ action: "refuse", reason: "ReconciliationFailed" });
+    expect(stdout).not.toHaveBeenCalled();
+    expect(get).not.toHaveBeenCalled();
+    expect(mocks.secret.mock.calls.length).toBe(calls);
+  },
+);
+it.each(["ttl-expired"])("CLI refuses %s with an HTTP status", async (reason) => {
+  for (const [key, value] of Object.entries(required)) vi.stubEnv(key, value);
+  const get = vi.spyOn(store, "get");
+  vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  await reconcileSubmissionCli(["owner", "job", "--not-submitted", reason, "--http-status", "400", "--operator", "test", "--evidence", "audit://reason"]);
+  expect(process.exitCode).toBe(1);
+  expect(get).not.toHaveBeenCalled();
+});
+
+describe("through the provider's HTTP API", () => {
+  const owner = "http-owner",
+    pk = `OWNER#${owner}`;
+  const base = `https://api.runpod.ai/v2/${required.RUNPOD_ENDPOINT_ID}`;
+  /** Runpod as the CLI reaches it: no job is known, the endpoint is drained. */
+  function provider() {
+    const calls: { method: string; url: string; authorization?: string; body?: unknown }[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      calls.push({
+        method: String(init.method),
+        url,
+        authorization: (init.headers as Record<string, string>).authorization,
+        ...(init.body === undefined ? {} : { body: init.body }),
+      });
+      if (url === `${base}/health`)
+        return new Response(JSON.stringify({ jobs: { inQueue: 0, inProgress: 0 }, workers: {} }));
+      return new Response(JSON.stringify({ error: "job not found" }), { status: 404 });
+    });
+    return calls;
+  }
+  async function reconcile(startedAt: string, flags: string[]) {
+    for (const [key, value] of Object.entries(required)) vi.stubEnv(key, value);
+    (store as import("../server/store").MemoryStore).rows.clear();
+    await store.put({ pk, sk: "JOB#job", version: 0, job: unknownJob(owner, "job", startedAt) });
+    await seedVault(pk);
+    mocks.secret.mockResolvedValue({ SecretString: KEY });
+    mocks.workflow.mockReset();
+    const before = structuredClone([...(store as import("../server/store").MemoryStore).rows]);
+    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    await reconcileSubmissionCli([owner, "job", ...flags, "--operator", "test", "--evidence", "audit://http"]);
+    const printed = [...stderr.mock.calls, ...stdout.mock.calls].map((call) => String(call[0])).join("");
+    expect(printed).not.toContain(KEY);
+    return { printed, before, rows: () => [...(store as import("../server/store").MemoryStore).rows] };
+  }
+  const recent = () => new Date().toISOString();
+  const old = () => new Date(Date.now() - runpodSettledAfterMs(identity) - RUNPOD_RESULT_RETENTION_MS - 60_000).toISOString();
+
+  it("takes --provider-id discover as a job ID like any other, which the provider doesn't know", async () => {
+    const calls = provider();
+    const result = await reconcile(recent(), ["--provider-id", "discover"]);
+    expect(process.exitCode).toBe(1);
+    expect(JSON.parse(result.printed)).toEqual({ action: "refuse", reason: "ReconciliationFailed" });
+    expect(calls.map((call) => `${call.method} ${call.url}`)).toEqual([
+      `GET ${base}/status/discover`,
+      `GET ${base}/health`,
+    ]);
+    expect(result.rows()).toEqual(result.before);
+    expect(mocks.workflow).not.toHaveBeenCalled();
+  });
+  it("refuses a provider ID the provider no longer holds, however old the request", async () => {
+    const calls = provider();
+    const result = await reconcile(old(), ["--provider-id", "provider-1"]);
+    expect(process.exitCode).toBe(1);
+    expect(JSON.parse(result.printed)).toEqual({ action: "refuse", reason: "ProviderJobExpired" });
+    expect(calls.every((call) => call.method === "GET")).toBe(true);
+    expect(result.rows()).toEqual(result.before);
+    expect(mocks.workflow).not.toHaveBeenCalled();
+  });
+  it("grants a replacement with reads only: no job is submitted or cancelled, and the key is only a header", async () => {
+    const calls = provider();
+    const result = await reconcile(recent(), ["--not-submitted", "rejected-before-acceptance", "--http-status", "400"]);
+    expect(process.exitCode).toBeUndefined();
+    expect(calls).toEqual([{ method: "GET", url: `${base}/health`, authorization: `Bearer ${KEY}` }]);
+    expect(((await store.get(pk, "JOB#job"))!.job as Job)).toMatchObject({ oneSubmissionAllowed: true, status: "paused", parallelSlots: [] });
+    expect(JSON.stringify(result.rows())).not.toContain(KEY);
+    expect(mocks.workflow).not.toHaveBeenCalled();
+  });
+  it("refuses ttl-expired for a request that hasn't settled, before any provider call", async () => {
+    const calls = provider();
+    const secrets = mocks.secret.mock.calls.length;
+    const result = await reconcile(recent(), ["--not-submitted", "ttl-expired"]);
+    expect(process.exitCode).toBe(1);
+    expect(JSON.parse(result.printed)).toEqual({ action: "refuse", reason: "SubmissionTtlNotElapsed" });
+    expect(calls).toEqual([]);
+    expect(mocks.secret.mock.calls.length).toBe(secrets);
+    expect(result.rows()).toEqual(result.before);
+  });
+  it("refuses a job whose in-flight work a retired provider made, before any provider call", async () => {
+    const calls = provider();
+    for (const [key, value] of Object.entries(required)) vi.stubEnv(key, value);
+    (store as import("../server/store").MemoryStore).rows.clear();
+    const job = { ...unknownJob(owner, "job", old()), computeProvider: "aws-batch" } as Job;
+    await store.put({ pk, sk: "JOB#job", version: 0, job });
+    await seedVault(pk);
+    const before = structuredClone([...(store as import("../server/store").MemoryStore).rows]);
+    for (const flags of [["--provider-id", "provider-1"], ["--not-submitted", "ttl-expired"], ["--not-submitted", "rejected-before-acceptance", "--http-status", "400"]]) {
+      const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+      await reconcileSubmissionCli([owner, "job", ...flags, "--operator", "test", "--evidence", "audit://retired"]);
+      expect(process.exitCode).toBe(1);
+      expect(JSON.parse(String(stderr.mock.calls.at(-1)![0]))).toEqual({ action: "refuse", reason: "RetiredProviderWork" });
+      stderr.mockRestore();
+    }
+    expect(calls).toEqual([]);
+    expect([...(store as import("../server/store").MemoryStore).rows]).toEqual(before);
+  });
+});
+
 describe("owner active-withdrawal limit", () => {
   const owner = "limited-owner",
     pk = `OWNER#${owner}`;
   async function seed() {
     (store as import("../server/store").MemoryStore).rows.clear();
-    await store.put({
-      pk,
-      sk: "JOB#paused-job",
-      version: 2,
-      job: {
-        id: "paused-job", owner, vaultId: "v", status: "paused", stage: "pinning", attempt: 0,
-        revision: 3, computeSeconds: 0, manifestHash: "a".repeat(64), manifest: {},
-        error: "Submission outcome unknown. Reconcile compute provider before resuming.",
-        batchSubmission: {
-          jobName: "qsb-test", inputSha256: "a".repeat(64), inputKey: "inputs/test.json",
-          queue: required.AWS_BATCH_JOB_QUEUE, definition: required.AWS_BATCH_JOB_DEFINITION,
-        },
-        submissionStartedAt: "2026-09-25T00:00:00.000Z",
-        createdAt: "2026-09-25T00:00:00.000Z", updatedAt: "2026-09-25T00:00:00.000Z",
-      } as Job,
-    });
-    await store.put({ pk, sk: "VAULT#v", version: 0, vault: { network: "mainnet" } });
+    await store.put({ pk, sk: "JOB#paused-job", version: 2, job: unknownJob(owner, "paused-job", "2026-09-25T00:00:00.000Z") });
+    await seedVault(pk);
     await store.put({ pk, sk: "JOB#other", version: 0, job: { id: "other", status: "searching" } });
-    vi.spyOn(AwsBatch.prototype, "status").mockResolvedValue({ id: "provider-1", status: "IN_PROGRESS" });
+    vi.spyOn(RunpodServerless.prototype, "status").mockResolvedValue({ id: "provider-1", status: "IN_PROGRESS" });
     mocks.workflow.mockReset().mockResolvedValue({ executionArn: "test-execution" });
   }
   const reconcile = async (limit: string) => {
@@ -509,7 +603,7 @@ describe("owner active-withdrawal limit", () => {
     await seed();
     await reconcile("2");
     expect(process.exitCode).toBeUndefined();
-    expect((await store.get(pk, "JOB#paused-job"))!).toMatchObject({ version: 3, job: { status: "searching", runpodId: "provider-1" } });
+    expect((await store.get(pk, "JOB#paused-job"))!).toMatchObject({ version: 3, job: { status: "searching", parallelSlots: [{ runpodId: "provider-1" }] } });
     expect(await store.get(pk, "LIMIT#ACTIVE_JOBS")).toMatchObject({ version: 0, jobId: "paused-job", jobVersion: 3 });
   });
 

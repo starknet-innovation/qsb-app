@@ -13,6 +13,7 @@ import { issueExactSubmitPermit } from "../server/exact-submit-permit";
 import { transactionId } from "../server/miner-inclusion";
 import { BITCOIN_NETWORK } from "../src/lib/network";
 import type { PublicVault } from "../src/lib/model";
+import { pqbVaultFields } from "./pqb-vault-fixture";
 /** A real, opaque credential for tests; the placeholder is not a real key. */
 const credentialFor = (authorization?: string) =>
   new Slipstream("https://slipstream.mara.com", async () => authorization).credential();
@@ -22,7 +23,7 @@ const credentialFor = (authorization?: string) =>
 const opts = { allowUnknownOutputs: true, allowUnknownInputs: true };
 const address = btc.Address(BITCOIN_NETWORK).encode({ type: "wpkh", hash: new Uint8Array(20) });
 const owner = address;
-const scriptHex = "51".repeat(100);
+const scriptHex = pqbVaultFields().scriptHex;
 
 function deposit(value = 50_000n, script = scriptHex, seed = 1) {
   const tx = new btc.Transaction({ ...opts, version: 2 });
@@ -36,10 +37,7 @@ async function setup() {
   const store = new MemoryStore();
   const vault = {
     id: crypto.randomUUID(),
-    scriptHex,
-    config: "A",
-    publicStateJson: JSON.stringify({ config: "A", full_script_hex: scriptHex }),
-    scriptHash: createHash("sha256").update(Buffer.from(scriptHex, "hex")).digest("hex"),
+    ...pqbVaultFields(),
     paymentAddress: address,
     network: "mainnet",
     status: "unfunded",

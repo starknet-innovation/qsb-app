@@ -16,7 +16,7 @@ test("PQB generation and encrypted recovery stay local and work in a fresh brows
     fixture = await page.evaluate(async () => {
       const runtime = await import("/src/lib/qsb.ts" as string), backup = await import("/src/lib/backup.ts" as string);
       const { withVaultConfiguration } = await import("/src/lib/provenance.ts" as string);
-      const g = await runtime.generateQsb("PQB");
+      const g = await runtime.generateQsb();
       const r = { format: "qsb-recovery-v1", stateJson: g.stateJson, vault: withVaultConfiguration({
         id: crypto.randomUUID(), name: "Unfunded PQB browser fixture", createdAt: new Date().toISOString(),
         network: "mainnet", config: "PQB", scriptHex: g.scriptHex, scriptHash: g.scriptHash,

@@ -32,17 +32,27 @@ export const NO_DEPOSIT =
 export const NO_DEPOSIT_SENT =
   "Another vault on this server has this vault's script, so the app won't resend this deposit. It shows here once it's mined, and until then its checks fail. Keep this vault's recovery backup.";
 
+/** Why a Config A vault takes no deposit: this server searches no Config A withdrawal. */
+export const CONFIG_A_NO_DEPOSIT =
+  "This server serves PQB vaults only, so a Config A vault takes no deposit: the app could never withdraw it. Don't make a deposit for it.";
+/** For a Config A vault whose deposit was already sent: the app won't resend it, and only the chain shows it. */
+export const CONFIG_A_NO_DEPOSIT_SENT =
+  "This server serves PQB vaults only, so the app won't resend this Config A vault's deposit. It shows here once it's mined, and until then its checks fail. Keep this vault's recovery backup.";
+
 /**
- * A deposit route's refusal of a vault whose script another vault holds. It comes before this
- * request records or sends anything, and it's final: resending gets it again. An earlier
- * submission of the same bytes may still have reached MARA. `broadcast` is the txid of a deposit
- * Xverse broadcast, which the server refused to record.
+ * A deposit route's refusal of a vault that takes no deposit: one whose script another vault
+ * holds, or a Config A vault. It comes before this request records or sends anything, and it's
+ * final: resending gets it again. An earlier submission of the same bytes may still have reached
+ * MARA. `broadcast` is the txid of a deposit Xverse broadcast, which the server refused to record.
  */
 export function depositRefusal(error: unknown, broadcast?: string): Error | undefined {
-  if (!(error instanceof ApiRequestError && error.status === 409 && error.code === "vault_script_registered")) return;
+  if (!(error instanceof ApiRequestError && error.status === 409)) return;
+  const reason = error.code === "vault_script_registered" ? NO_DEPOSIT
+    : error.code === "vault_not_served" ? CONFIG_A_NO_DEPOSIT : undefined;
+  if (!reason) return;
   return new Error(
     broadcast
-      ? `${NO_DEPOSIT} The app won't record the transaction Xverse broadcast, ${broadcast}: it may still confirm, and the app never spends it. Keep this vault's recovery backup: its secrets are what can spend that payment.`
-      : `${NO_DEPOSIT} This request sent nothing. If you submitted this deposit before, it may still confirm: the vault shows it once it's mined, so keep this vault's recovery backup.`,
+      ? `${reason} The app won't record the transaction Xverse broadcast, ${broadcast}: it may still confirm, and the app never spends it. Keep this vault's recovery backup: its secrets are what can spend that payment.`
+      : `${reason} This request sent nothing. If you submitted this deposit before, it may still confirm: the vault shows it once it's mined, so keep this vault's recovery backup.`,
   );
 }

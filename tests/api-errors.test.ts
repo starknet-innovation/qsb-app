@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as btc from "@scure/btc-signer";
 import { hex } from "@scure/base";
 import { z } from "zod";
+import { SFNClient } from "@aws-sdk/client-sfn";
 import { createApp } from "../server/app";
 import type { ServiceFeeDependencies } from "../server/service-fee";
 import { SERVICE_FEE_KEY } from "./service-fee-fixture";
@@ -32,11 +33,13 @@ import {
 } from "../server/job-spend-record";
 import { BITCOIN_NETWORK, NETWORK_CONFIG } from "../src/lib/network";
 import { outputScript } from "../src/lib/transactions";
-import type { Job, PublicVault, Withdrawal } from "../src/lib/model";
+import { canonicalManifest, type Job, type PublicVault, type Withdrawal } from "../src/lib/model";
 import { withVaultConfiguration } from "../src/lib/provenance";
 import { adoptPqb } from "../src/lib/pqb";
 import { GPU_SECONDS_SK, type OwnerLimits } from "../server/owner-limits";
-import servedRelease from "../src/lib/releases/qsb-solver-aws-v0-1-0.json";
+import { grinderRelease as servedRelease } from "../src/lib/releases/registry.generated";
+import qsbSolverRelease from "../src/lib/releases/qsb-solver-pqb-aws-sm86-v0-2-0.json";
+import { pqbVaultFields } from "./pqb-vault-fixture";
 
 // Hermetic: the chain is a real Esplora over an in-memory fetch, the miner and
 // consensus are fakes, and a seeded session stands in for sign-in.
@@ -48,7 +51,7 @@ const pk = `OWNER#${owner}`;
 const token = "A".repeat(43);
 const vaultId = "11111111-1111-4111-8111-111111111111";
 const jobId = "22222222-2222-4222-8222-222222222222";
-const scriptHex = "51".repeat(100);
+const { scriptHex } = pqbVaultFields();
 const manifest: Withdrawal = {
   vaultId,
   funding: { txid: "33".repeat(32), vout: 0, value: "100000" },
@@ -73,22 +76,28 @@ function vault(overrides: Partial<PublicVault> = {}): PublicVault {
     name: "cold",
     createdAt: "2026-09-24T00:00:00.000Z",
     network: "mainnet",
-    config: "A",
-    scriptHex,
-    scriptHash: createHash("sha256")
-      .update(Buffer.from(scriptHex, "hex"))
-      .digest("hex"),
+    ...pqbVaultFields(),
     paymentAddress: owner,
-    publicStateJson: JSON.stringify({ config: "A", full_script_hex: scriptHex }),
     status: "unfunded",
     }),
     ...overrides,
   };
 }
 /** A vault the server would register: its public state passes validation. */
-function registrable(): PublicVault {
-  const publicStateJson = JSON.stringify({ config: "A", hash_mode: "sha256", n: 150, round_sigs: [], full_script_hex: scriptHex });
-  return withVaultConfiguration({ ...vault(), publicStateJson });
+const registrable = vault;
+/** A Config A vault: a row that predates this deployment, or a registration it refuses. */
+function configAVault(overrides: Partial<PublicVault> = {}): PublicVault {
+  const script = "51".repeat(100);
+  return {
+    ...withVaultConfiguration({
+      ...vault(),
+      config: "A",
+      scriptHex: script,
+      scriptHash: createHash("sha256").update(Buffer.from(script, "hex")).digest("hex"),
+      publicStateJson: JSON.stringify({ config: "A", hash_mode: "sha256", n: 150, round_sigs: [], full_script_hex: script }),
+    }),
+    ...overrides,
+  };
 }
 function job(overrides: Partial<Job> & Record<string, unknown> = {}): Job {
   return {
@@ -211,7 +220,8 @@ const confirmedVault = { status: "confirmed" as const, funding: manifest.funding
 const readyToSubmit = async (f: Fixture, overrides: Partial<Job> = {}) => {
   const stored = job({ solution, ...overrides });
   await f.store.put({ pk, sk: `JOB#${jobId}`, version: 0, job: stored });
-  await f.putVault(confirmedVault);
+  // The stored solution is a Config A one, so its vault is a Config A row.
+  await f.putVault(configAVault(confirmedVault));
   vi.spyOn(f.chain, "unspent").mockResolvedValue({ previousTxHex: "00", confirmations: 1 });
   return { rawTxHex: signedWithdrawal(buildStoredSpendRecord(stored)) };
 };
@@ -348,6 +358,23 @@ const cases: [ApiErrorCode, number, (f: Fixture) => Response | Promise<Response>
     );
     return f.call("POST", "/vaults", registrable());
   }],
+  ["vault_not_served", 409, (f) => f.call("POST", "/vaults", configAVault())],
+  ["vault_not_served", 409, async (f) => {
+    await f.putVault(configAVault());
+    return f.call("POST", `/vaults/${vaultId}/fund`, { txid: "ab".repeat(32), amount: "50000", costAccepted: true });
+  }],
+  ["vault_not_served", 409, async (f) => {
+    await f.putVault(configAVault());
+    return f.call("POST", `/vaults/${vaultId}/fund/submit`, { rawTxHex: deposit(), amount: "50000", costAccepted: true });
+  }],
+  ["vault_not_served", 409, async (f) => {
+    await f.putVault(configAVault({ status: "submitted", funding: { txid: "ab".repeat(32), vout: 0, value: "50000" } }), { fundingRawTxHex: "00" });
+    return f.call("POST", `/vaults/${vaultId}/fund/resubmit`, {});
+  }],
+  ["vault_not_served", 409, async (f) => {
+    await f.putVault(configAVault({ status: "submitted", funding: { txid: "ab".repeat(32), vout: 0, value: "50000" } }), { fundingRawTxHex: "00" });
+    return f.call("GET", `/vaults/${vaultId}/fund/signed`);
+  }],
   ["operations_disabled", 503, (f) => f.call("POST", `/vaults/${vaultId}/fund`, {}, { app: { enabled: false } })],
   ["submit_disabled", 503, (f) => f.call("POST", `/vaults/${vaultId}/fund/submit`, {}, { app: { exactSubmit: false } })],
   ["vault_not_found", 404, (f) => f.call("GET", `/vaults/${other}/funding`)],
@@ -413,6 +440,16 @@ const cases: [ApiErrorCode, number, (f: Fixture) => Response | Promise<Response>
     vi.stubEnv("SOLVER_RELEASE_ID", "");
     await f.putVault(confirmedVault);
     return f.call("POST", "/jobs", manifest);
+  }],
+  ["solver_not_served", 503, async (f) => {
+    vi.stubEnv("SOLVER_RELEASE_ID", servedRelease.id);
+    await f.putVault(configAVault(confirmedVault));
+    return f.call("POST", "/jobs", manifest);
+  }],
+  ["solver_not_served", 503, async (f) => {
+    vi.stubEnv("SOLVER_RELEASE_ID", servedRelease.id);
+    await f.putVault(confirmedVault);
+    return f.call("POST", "/jobs", { ...manifest, solverReleaseId: qsbSolverRelease.id });
   }],
   ["idempotency_conflict", 409, async (f) => {
     await f.putJob();
@@ -768,7 +805,7 @@ describe("client refusals before any side effect", () => {
   it("refuses a vault whose public state fails validation with 400 vault_invalid", async () => {
     const f = await setup();
     const untouched = watch(f);
-    for (const publicStateJson of ["not json", JSON.stringify({ config: "A", secret: "x" }), JSON.stringify({ config: "B", full_script_hex: scriptHex })])
+    for (const publicStateJson of ["not json", JSON.stringify({ config: "PQB", secret: "x" }), JSON.stringify({ config: "B", full_script_hex: scriptHex })])
       await expectRefusal(await f.call("POST", "/vaults", vault({ publicStateJson })), 400, "vault_invalid", "Vault public state or configuration is invalid.");
     untouched();
   });
@@ -786,12 +823,207 @@ describe("client refusals before any side effect", () => {
     await f.putVault();
     const untouched = watch(f);
     const large = btc.Transaction.fromRaw(hex.decode(deposit()), opts);
-    large.addOutput({ amount: 1n, script: new Uint8Array(76_000) });
+    // Padded past the transaction limit, and still under the request body's.
+    large.addOutput({ amount: 1n, script: new Uint8Array(76_000 - deposit().length / 2) });
     const rawTxHex = hex.encode(large.toBytes(true, false));
     expect(rawTxHex.length).toBeGreaterThan(150_000);
+    expect(rawTxHex.length).toBeLessThan(155_000);
     const response = await f.call("POST", `/vaults/${vaultId}/fund/submit`, { rawTxHex, amount: "50000", costAccepted: true });
     await expectRefusal(response, 409, "funding_transaction_invalid", "ExactSpendMismatch");
     untouched();
+  });
+});
+
+// The deployment serves PQB vaults with one grinder release. A Config A vault, and a qsb-solver
+// release, are refused before anything is written, reserved, started or sent; rows that exist stay readable.
+describe("a deployment that serves PQB vaults only", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
+  const notServed = "This deployment serves PQB vaults only: a Config A vault takes no deposit and its withdrawals are not searched.";
+  const rows = (f: Fixture) => structuredClone([...f.store.rows.entries()]);
+  /** Watches the store's writes, the chain and the miner; the returned check fails if any was used. */
+  const watch = (f: Fixture) => {
+    const spies = [
+      vi.spyOn(f.store, "put"), vi.spyOn(f.store, "atomicPut"), vi.spyOn(f.store, "delete"),
+      vi.spyOn(f.chain, "raw"), vi.spyOn(f.chain, "unspent"), vi.spyOn(f.chain, "status"), vi.spyOn(f.chain, "scriptFunded"),
+      ...Object.values(f.miner),
+    ];
+    return () => {
+      for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+    };
+  };
+  const answer = async (response: Response) => ({ status: response.status, body: await response.json() });
+
+  it("registers no Config A vault: no vault row, no script reservation, no chain lookup", async () => {
+    const f = await setup();
+    const refused = configAVault();
+    const before = rows(f);
+    const untouched = watch(f);
+    expect(await answer(await f.call("POST", "/vaults", refused))).toEqual({ status: 409, body: { error: notServed, code: "vault_not_served" } });
+    untouched();
+    expect(rows(f)).toEqual(before);
+    expect(await f.store.list(pk, "VAULT#")).toEqual([]);
+    expect(await f.store.get(`SCRIPT#${refused.scriptHash}`, "RESERVATION")).toBeUndefined();
+    // The same request for a PQB vault is registered, with its script's reservation.
+    vi.restoreAllMocks();
+    genesis(f);
+    f.routes.set(`/scripthash/${vault().scriptHash}`, () =>
+      Response.json({ chain_stats: { funded_txo_count: 0 }, mempool_stats: { funded_txo_count: 0 } }),
+    );
+    expect((await f.call("POST", "/vaults", vault())).status).toBe(201);
+    expect(await f.store.get(`SCRIPT#${vault().scriptHash}`, "RESERVATION")).toMatchObject({ owner, vaultId });
+  });
+
+  it("takes no deposit for an existing Config A vault: nothing recorded, reserved or sent to the miner", async () => {
+    const f = await setup();
+    const existing = configAVault();
+    await f.putVault(existing);
+    const paying = new btc.Transaction({ ...opts, version: 2 });
+    paying.addInput({ txid: new Uint8Array(32).fill(9), index: 0 });
+    paying.addOutput({ amount: 50_000n, script: hex.decode(existing.scriptHex) });
+    const rawTxHex = hex.encode(paying.toBytes(true, false));
+    const before = rows(f);
+    const untouched = watch(f);
+    for (const [path, body] of [
+      [`/vaults/${vaultId}/fund`, { txid: paying.id, amount: "50000", costAccepted: true }],
+      [`/vaults/${vaultId}/fund/submit`, { rawTxHex, amount: "50000", costAccepted: true }],
+    ] as const)
+      expect(await answer(await f.call("POST", path, body)), path).toEqual({ status: 409, body: { error: notServed, code: "vault_not_served" } });
+    untouched();
+    expect(rows(f)).toEqual(before);
+    expect(await f.store.get(`SCRIPT#${existing.scriptHash}`, "RESERVATION")).toBeUndefined();
+  });
+
+  it("won't resend or hand out a Config A vault's stored deposit, and still reports it from the chain alone", async () => {
+    const f = await setup();
+    const existing = configAVault();
+    const paying = new btc.Transaction({ ...opts, version: 2 });
+    paying.addInput({ txid: new Uint8Array(32).fill(9), index: 0 });
+    paying.addOutput({ amount: 50_000n, script: hex.decode(existing.scriptHex) });
+    const raw = hex.encode(paying.toBytes(true, false));
+    // A deposit recorded and sent before this deployment, not yet mined.
+    await f.putVault(configAVault({ status: "submitted", funding: { txid: paying.id, vout: 0, value: "50000" } }), { fundingRawTxHex: raw });
+    const before = rows(f);
+    const untouched = watch(f);
+    expect(await answer(await f.call("POST", `/vaults/${vaultId}/fund/resubmit`, {}))).toEqual({ status: 409, body: { error: notServed, code: "vault_not_served" } });
+    expect(await answer(await f.call("GET", `/vaults/${vaultId}/fund/signed`))).toEqual({ status: 409, body: { error: notServed, code: "vault_not_served" } });
+    untouched();
+    expect(rows(f)).toEqual(before);
+    // Listed, but never as resendable.
+    expect(await answer(await f.call("GET", "/vaults"))).toMatchObject({ status: 200, body: { resendable: [], noDeposit: [] } });
+    // Its status comes from the chain only: no stored bytes stand in for an unmined deposit.
+    genesis(f);
+    f.routes.set(`/tx/${paying.id}/status`, () => new Response("", { status: 404 }));
+    f.routes.set(`/tx/${paying.id}/hex`, () => new Response("", { status: 404 }));
+    const status = await answer(await f.call("GET", `/vaults/${vaultId}/funding`));
+    expect(status).toMatchObject({ status: 409, body: { code: "chain_transaction_not_found" } });
+    expect(JSON.stringify(status)).not.toContain(raw);
+    expect(rows(f)).toEqual(before);
+  });
+
+  it("creates no withdrawal for an existing funded Config A vault: no job, no outpoint reservation, no workflow", async () => {
+    vi.stubEnv("SOLVER_RELEASE_ID", servedRelease.id);
+    vi.stubEnv("WORKFLOW_ARN", "arn:aws:states:eu-west-1:123456789012:stateMachine:test");
+    const workflow = vi.spyOn(SFNClient.prototype, "send").mockResolvedValue({} as never);
+    const f = await setup();
+    await f.putVault(configAVault(confirmedVault));
+    const { helper: _helper, ...withoutHelper } = manifest;
+    const before = rows(f);
+    const untouched = watch(f);
+    for (const body of [manifest, { ...withoutHelper, outputValue: "80000" }])
+      expect(await answer(await f.call("POST", "/jobs", body, { app: { ownerLimits: ownerOff } }))).toEqual({
+        status: 503,
+        body: {
+          error: "This deployment serves PQB vaults only: no solver here searches a Config A withdrawal. No withdrawal was reserved.",
+          code: "solver_not_served",
+        },
+      });
+    untouched();
+    expect(workflow).not.toHaveBeenCalled();
+    expect(rows(f)).toEqual(before);
+    expect(await f.store.list(pk, "JOB#")).toEqual([]);
+    expect(await f.store.reservationRows()).toEqual([]);
+  });
+
+  it("keeps existing Config A vault and job rows listable and readable", async () => {
+    const f = await setup();
+    const existing = configAVault(confirmedVault);
+    await f.putVault(existing);
+    const manifestHash = createHash("sha256").update(JSON.stringify(canonicalManifest(manifest))).digest("hex");
+    const solved = job({ status: "awaiting_authorization", solution, manifestHash });
+    await f.store.put({ pk, sk: `JOB#${jobId}`, version: 0, job: solved });
+    const searching = job({ id: other, status: "paused", stage: "pinning", manifest: { ...manifest, idempotencyKey: other } });
+    await f.store.put({ pk, sk: `JOB#${other}`, version: 0, job: searching });
+    const stored = JSON.parse(JSON.stringify({ existing, solved, searching }));
+    expect(await answer(await f.call("GET", "/vaults"))).toMatchObject({ status: 200, body: { vaults: [stored.existing], noDeposit: [] } });
+    expect(await answer(await f.call("GET", "/jobs"))).toEqual({ status: 200, body: { jobs: [stored.solved, stored.searching] } });
+    for (const [id, expected] of [[jobId, stored.solved], [other, stored.searching]] as const)
+      expect(await answer(await f.call("GET", `/jobs/${id}/status`))).toEqual({ status: 200, body: { job: expected } });
+    // The solved result of a Config A withdrawal is still delivered for signing.
+    const result = await answer(await f.call("GET", `/jobs/${jobId}/solved-result`));
+    expect(result).toMatchObject({ status: 200, body: { jobId, vaultId, manifestHash, manifest: stored.solved.manifest, solution } });
+  });
+
+  it.each([
+    ["the request names a registered qsb-solver release", servedRelease.id, qsbSolverRelease.id],
+    ["the deployment's SOLVER_RELEASE_ID is a registered qsb-solver release", qsbSolverRelease.id, undefined],
+    ["the request names the qsb-solver release the deployment is set to", qsbSolverRelease.id, qsbSolverRelease.id],
+  ])("creates no withdrawal for a PQB vault when %s", async (_name, deployed, requested) => {
+    expect(qsbSolverRelease).toMatchObject({ schemaVersion: 3, protocol: "pqb-v1" });
+    vi.stubEnv("SOLVER_RELEASE_ID", deployed);
+    vi.stubEnv("WORKFLOW_ARN", "arn:aws:states:eu-west-1:123456789012:stateMachine:test");
+    const workflow = vi.spyOn(SFNClient.prototype, "send").mockResolvedValue({} as never);
+    const f = await setup();
+    await f.putVault(confirmedVault);
+    const before = rows(f);
+    const untouched = watch(f);
+    const body = { ...manifest, ...(requested ? { solverReleaseId: requested } : {}) };
+    expect(await answer(await f.call("POST", "/jobs", body, { app: { ownerLimits: ownerOff } }))).toEqual({
+      status: 503,
+      body: { error: "The requested solver is not served by this deployment. No withdrawal was reserved.", code: "solver_not_served" },
+    });
+    untouched();
+    expect(workflow).not.toHaveBeenCalled();
+    expect(rows(f)).toEqual(before);
+    expect(await f.store.list(pk, "JOB#")).toEqual([]);
+    expect(await f.store.reservationRows()).toEqual([]);
+  });
+
+  it("creates the withdrawal for a PQB vault on the served grinder release, reserving its inputs with the job", async () => {
+    vi.stubEnv("SOLVER_RELEASE_ID", servedRelease.id);
+    vi.stubEnv("WORKFLOW_ARN", "arn:aws:states:eu-west-1:123456789012:stateMachine:test");
+    const workflow = vi.spyOn(SFNClient.prototype, "send").mockResolvedValue({} as never);
+    const f = await setup();
+    await f.putVault(confirmedVault);
+    vi.spyOn(f.chain, "unspent").mockResolvedValue({ previousTxHex: "00", confirmations: 1 });
+    const atomicPut = vi.spyOn(f.store, "atomicPut");
+    const created = await answer(await f.call("POST", "/jobs", { ...manifest, solverReleaseId: servedRelease.id }, { app: { ownerLimits: ownerOff } }));
+    expect(created).toMatchObject({ status: 201, body: { job: { id: jobId, solver: { descriptor: { id: servedRelease.id, schemaVersion: 4 } } } } });
+    // The job row, its event and both outpoint reservations commit in one transaction.
+    expect(atomicPut).toHaveBeenCalledOnce();
+    expect(atomicPut.mock.calls[0][0].map((write) => `${write.row.pk.split("#")[0]}|${write.row.sk.split("#")[0]}`).sort()).toEqual(
+      ["OUTPOINT|RESERVATION", "OUTPOINT|RESERVATION", "OWNER|EVENT", "OWNER|JOB"],
+    );
+    for (const point of [manifest.funding, manifest.helper!])
+      expect(await f.store.get(`OUTPOINT#${point.txid}:${point.vout}`, "RESERVATION")).toMatchObject({ jobId });
+    expect(workflow).toHaveBeenCalledOnce();
+  });
+
+  it("reports the served solver in GET /config: the grinder release and pqb-v1, or null without a served release", async () => {
+    const f = await setup();
+    const config = async () => {
+      const { solverReleaseId, solverProtocol } = await (await f.call("GET", "/config", undefined, { auth: null })).json();
+      return { solverReleaseId, solverProtocol };
+    };
+    vi.stubEnv("SOLVER_RELEASE_ID", servedRelease.id);
+    expect(servedRelease.id).toMatch(/^pqb-grinder-v1-[0-9a-f]{12}$/);
+    expect(await config()).toEqual({ solverReleaseId: servedRelease.id, solverProtocol: "pqb-v1" });
+    for (const unserved of ["", qsbSolverRelease.id, "qsb-config-a-ranked-v2-2791ed0", "unknown-release"]) {
+      vi.stubEnv("SOLVER_RELEASE_ID", unserved);
+      expect(await config(), unserved).toEqual({ solverReleaseId: null, solverProtocol: null });
+    }
   });
 });
 

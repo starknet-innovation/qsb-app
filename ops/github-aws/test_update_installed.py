@@ -21,7 +21,7 @@ ACCOUNT = '123456789012'
 INVENTORY = dict(account=ACCOUNT, region='eu-west-2', subject='repo:example/qsb:ref:refs/heads/main',
                  state_bucket='qsb-test-state', distributions=['TESTCDN'], apis=['testapi'],
                  origin_access_controls=['TESTOAC'], response_headers_policies=['TESTHEADERS'], api_functions=['qsb-test-api'],
-                 operator_user='qsb-operator-user', gpu_vpc='vpc-0test')
+                 operator_user='qsb-operator-user')
 SSO_INVENTORY = {**{k: v for k, v in INVENTORY.items() if k != 'operator_user'},
                  'operator_sso_permission_set': 'QsbOperator'}
 WRITES = {'create-policy-version', 'put-role-policy', 'put-user-policy', 'update-assume-role-policy', 'update-role'}
@@ -33,7 +33,7 @@ class UpdateInstalled(unittest.TestCase):
     def installed(self):
         """IAM exactly as this commit renders it; tests then introduce drift."""
         rendered, human = render(self.inventory), access(self.inventory)
-        policies = {'qsb-runtime-boundary': rendered['boundary'], 'qsb-gpu-boundary': human['gpu_boundary']['document']}
+        policies = {'qsb-runtime-boundary': rendered['boundary']}
         for role in ('viewonly', 'operator'):
             for i, doc in enumerate(human[role]['policies'], 1):
                 policies[f'qsb-{role}-{i}'] = doc
@@ -81,7 +81,8 @@ class UpdateInstalled(unittest.TestCase):
             elif (service, operation) == ('lambda', 'list-functions'):
                 if iam.get('functions_denied'):
                     return subprocess.CompletedProcess(command, 254, '', 'An error occurred (AccessDenied) when calling')
-                functions = iam.get('functions', {'qsb-test-api': f'arn:aws:iam::{ACCOUNT}:role/qsb/runtime/qsb-test-api'})
+                functions = iam.get('functions', {name: f'arn:aws:iam::{ACCOUNT}:role/qsb/runtime/{name}'
+                                                  for name in ('qsb-test-api', 'qsb-test-coordinator')})
                 out = {'Functions': [{'FunctionName': n, 'Role': r} for n, r in functions.items()]}
             elif operation == 'list-policies':
                 out = {'Policies': [{'PolicyName': n, 'Arn': f'arn:aws:iam::{ACCOUNT}:policy/qsb/bootstrap/{n}',
@@ -178,10 +179,26 @@ class UpdateInstalled(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, 'api_functions: qsb-test-api is not a deployed function'):
                     self.run_update(iam)
                 self.assertEqual(self.writes(), [])
-        # Before an app stack exists (a new account's GPU step), the function can't be deployed yet: the run goes
-        # ahead, a changed boundary included.
+        # The coordinator derived from the API function must be deployed with its own role too, or the boundary
+        # would lock it out of the Runpod API key.
+        api = {'qsb-test-api': role + 'qsb-test-api'}
+        for functions in (api, {**api, 'qsb-test-coordinator': role + 'qsb-test-api'}):
+            iam = self.installed()
+            iam['functions'] = functions
+            with self.subTest(functions=functions):
+                with self.assertRaisesRegex(SystemExit, 'api_functions: qsb-test-coordinator is not a deployed function'):
+                    self.run_update(iam, apply=False)
+                self.assertEqual(self.writes(), [])
+        # The AWS GPU stack's functions (qsb-gpu-*) don't make an app stack.
         iam = self.installed()
-        iam['functions'] = {'qsb-gpu-watchdog': role + 'qsb-gpu-watchdog'}
+        iam['functions'] = {'qsb-gpu-x-coordinator': role + 'qsb-gpu-x-coordinator'}
+        iam['policies']['qsb-runtime-boundary'][-1] = {'Version': '2012-10-17', 'Statement': []}
+        self.run_update(iam)
+        self.assertIn('create-policy-version', self.writes())
+        # Before an app stack exists, the function can't be deployed yet: the run goes ahead, a changed boundary
+        # included. A function that isn't an app stack's API or coordinator doesn't count as one.
+        iam = self.installed()
+        iam['functions'] = {'qsb-test-webhooks': role + 'qsb-test-webhooks'}
         iam['policies']['qsb-runtime-boundary'][-1] = {'Version': '2012-10-17', 'Statement': []}
         self.run_update(iam)
         self.assertIn('create-policy-version', self.writes())
@@ -261,7 +278,7 @@ class UpdateInstalled(unittest.TestCase):
     def test_refusals_happen_before_any_write(self):
         iam = self.installed()
         iam['deploy']['Statement'].append({'Sid': 'EcrQsb', 'Effect': 'Allow', 'Action': ['ecr:*'], 'Resource': ['*']})
-        iam['policies']['qsb-gpu-boundary'] = [{'Version': '2012-10-17', 'Statement': []}] * 5
+        iam['policies']['qsb-operator-1'] = [{'Version': '2012-10-17', 'Statement': []}] * 5
         with self.assertRaisesRegex(SystemExit, 'already has 5 versions'):
             self.run_update(iam)
         self.assertEqual(self.writes(), [])
@@ -273,7 +290,7 @@ class UpdateInstalled(unittest.TestCase):
             self.run_update(iam)
         self.assertEqual(self.writes(), [])
         iam = self.installed()
-        del iam['policies']['qsb-gpu-boundary']
+        del iam['policies']['qsb-runtime-boundary']
         with self.assertRaisesRegex(SystemExit, 'run the bootstrap first'):
             self.run_update(iam)
         self.assertEqual(self.writes(), [])
@@ -315,8 +332,8 @@ class UpdateInstalled(unittest.TestCase):
             (no_mfa('qsb-operator'), 'qsb-operator trust'),
             (lambda iam: iam['roles']['qsb-github-deploy']['trust']['Statement'][0].update(Action='sts:AssumeRole'),
              'qsb-github-deploy trust'),
-            (lambda iam: iam['policies']['qsb-gpu-boundary'].__setitem__(0, {'Version': '2012-10-17', 'Statement': []}),
-             'qsb-gpu-boundary'),
+            (lambda iam: iam['policies']['qsb-runtime-boundary'].__setitem__(0, {'Version': '2012-10-17', 'Statement': []}),
+             'qsb-runtime-boundary'),
             (lambda iam: iam['deploy']['Statement'].pop(), 'qsb-github-deploy'),
             (lambda iam: iam['user']['Statement'].pop(), 'qsb-operator-user/assume-qsb-roles'),
         ]
@@ -326,7 +343,7 @@ class UpdateInstalled(unittest.TestCase):
 
     def test_new_default_version_is_set_and_read_back(self):
         iam = self.installed()
-        iam['policies']['qsb-gpu-boundary'][0] = {'Version': '2012-10-17', 'Statement': []}
+        iam['policies']['qsb-operator-1'][0] = {'Version': '2012-10-17', 'Statement': []}
         self.run_update(iam)
         create = next(args for args in self.args if args[1] == 'create-policy-version')
         self.assertIn('--set-as-default', create)

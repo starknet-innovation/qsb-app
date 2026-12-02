@@ -67,7 +67,6 @@ plan = {
     'user': out['user']['path'] + out['user']['name'] if out['user']
     else f"none: Identity Center permission set {out['permission_set']['name']}",
     'roles': {'qsb-viewonly': ['ViewOnlyAccess', *viewonly_names], 'qsb-operator': operator_names},
-    'gpu_boundary': 'qsb-gpu-boundary',
     'external_access_analyzer': 'qsb-external-access (created only if the account has none)',
     'policy_sizes': {n: size(d) for n, d in zip(viewonly_names + operator_names,
                                                 out['viewonly']['policies'] + out['operator']['policies'])},
@@ -85,8 +84,7 @@ roles = {r['RoleName']: r for r in aws('iam', 'list-roles')['Roles']}
 policies = {x['PolicyName']: x for x in aws('iam', 'list-policies', '--scope', 'Local')['Policies']}
 users = {u['UserName']: u for u in aws('iam', 'list-users')['Users']}
 user = out['user']
-documents = {'qsb-gpu-boundary': out['gpu_boundary']['document'],
-             **dict(zip(viewonly_names, out['viewonly']['policies'])),
+documents = {**dict(zip(viewonly_names, out['viewonly']['policies'])),
              **dict(zip(operator_names, out['operator']['policies']))}
 clash = ({'qsb-viewonly', 'qsb-operator'} & set(roles)) | (set(documents) & set(policies)) \
     | ({user['name']} & set(users) if user else set())
@@ -111,15 +109,14 @@ for name in sorted(set(documents) & set(policies)):
     # A hidden extra version could be made default later; the bootstrap only ever creates one.
     if len(aws('iam', 'list-policy-versions', '--policy-arn', listed['Arn'])['Versions']) != 1:
         drift(name, 'has more than one version')
-    # Attached anywhere but its own role, or used as a boundary outside the GPU roles, means someone else uses it.
+    # Attached anywhere but its own role, or used as a boundary at all, means someone else uses it.
     used = aws('iam', 'list-entities-for-policy', '--policy-arn', listed['Arn'], '--policy-usage-filter', 'PermissionPolicy')
-    owners = {'qsb-viewonly'} if name.startswith('qsb-viewonly-') else {'qsb-operator'} if name.startswith('qsb-operator-') else set()
+    owners = {'qsb-viewonly'} if name.startswith('qsb-viewonly-') else {'qsb-operator'}
     if used['PolicyUsers'] or used['PolicyGroups'] or not {r['RoleName'] for r in used['PolicyRoles']} <= owners:
         drift(name, 'is attached outside its own role')
     bounded = aws('iam', 'list-entities-for-policy', '--policy-arn', listed['Arn'], '--policy-usage-filter', 'PermissionsBoundary')
-    allowed = (lambda r: r.startswith('qsb-gpu-')) if name == 'qsb-gpu-boundary' else (lambda r: False)
-    if bounded['PolicyUsers'] or not all(allowed(r['RoleName']) for r in bounded['PolicyRoles']):
-        drift(name, 'is used as a permissions boundary outside the GPU roles')
+    if bounded['PolicyUsers'] or bounded['PolicyRoles']:
+        drift(name, 'is used as a permissions boundary')
 if user and user['name'] in users:
     if users[user['name']].get('Path') != user['path']:
         drift(user['name'], 'is not under ' + user['path'])
@@ -177,13 +174,11 @@ def create_policy(name, document, description):
 
 
 arns = {name: policies[name]['Arn'] for name in documents if name in policies}
-for name in ['qsb-gpu-boundary', *viewonly_names, *operator_names]:
+for name in [*viewonly_names, *operator_names]:
     if name in arns:
         print('kept identical policy ' + name, flush=True)
         continue
-    purpose = 'Maximum permissions of QSB GPU runtime roles' if name == 'qsb-gpu-boundary' \
-        else f"QSB {name.split('-')[1]} access; administrator-managed"
-    arns[name] = create_policy(name, documents[name], purpose)
+    arns[name] = create_policy(name, documents[name], f"QSB {name.split('-')[1]} access; administrator-managed")
     print('created policy ' + name, flush=True)
 
 if user is None:

@@ -7,8 +7,8 @@ import { hex } from "@scure/base";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { SFNClient } from "@aws-sdk/client-sfn";
 vi.mock("../src/lib/releases/registry.generated", async () => {
-  const { servedFixture, pqbFixture } = await import("./solver-fixture");
-  return { default: [servedFixture, pqbFixture] };
+  const { servedFixture, retiredFixture } = await import("./solver-fixture");
+  return { default: [servedFixture, retiredFixture] };
 });
 vi.mock("../sdk/public-runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../sdk/public-runtime")>();
@@ -33,7 +33,7 @@ import { Esplora } from "../server/chain";
 import { createApp } from "../server/app";
 import { MemoryStore } from "../server/store";
 import { NETWORK_CONFIG } from "../src/lib/network";
-import { fixtureVault, pqbFixture, servedFixture } from "./solver-fixture";
+import { fixtureVault, servedFixture } from "./solver-fixture";
 import { managedProviders, solve, wallet, world } from "./sdk-fixture";
 import { QsbClient } from "../sdk/index";
 import { coordinatorSignedResultSchema } from "../src/mainnet/coordinatorResult";
@@ -212,7 +212,7 @@ describe("one-input exact-spend binding", () => {
 
 describe("POST /api/jobs without a helper", () => {
   async function setup(config: "A" | "PQB") {
-    vi.stubEnv("SOLVER_RELEASE_ID", config === "PQB" ? pqbFixture.id : servedFixture.id);
+    vi.stubEnv("SOLVER_RELEASE_ID", servedFixture.id);
     vi.stubEnv("WORKFLOW_ARN", "arn:aws:states:eu-west-1:123456789012:stateMachine:test");
     const store = new MemoryStore(), token = "a".repeat(43);
     const key = hex.decode("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798");
@@ -222,7 +222,7 @@ describe("POST /api/jobs without a helper", () => {
       ? withVaultConfiguration({ id: crypto.randomUUID(), name: "pqb", network: "mainnet", config: "PQB",
         createdAt: "2026-11-11T00:00:00.000Z", paymentAddress: owner, scriptHex: generated.scriptHex,
         scriptHash: generated.scriptHash, publicStateJson: generated.publicStateJson, status: "confirmed", funding })
-      : { ...fixtureVault, id: crypto.randomUUID(), status: "confirmed", funding };
+      : { ...fixtureVault, config: "A", publicStateJson: '{"config":"A"}', id: crypto.randomUUID(), status: "confirmed", funding };
     const vault = base as PublicVault;
     await store.put({ pk: `OWNER#${owner}`, sk: `VAULT#${vault.id}`, version: 0, vault });
     await store.put({ pk: `SESSION#${createHash("sha256").update(token).digest("hex")}`, sk: "AUTH", version: 0,
@@ -243,7 +243,7 @@ describe("POST /api/jobs without a helper", () => {
     expect(response.status).toBe(201);
     const { job } = await response.json();
     expect(job.manifest).not.toHaveProperty("helper");
-    expect(job.solver).toEqual(pinSolver(f.vault, pqbFixture.id));
+    expect(job.solver).toEqual(pinSolver(f.vault, servedFixture.id));
     expect(f.unspent).toHaveBeenCalledTimes(1);
     expect(f.unspent).toHaveBeenCalledWith(f.manifest.funding, f.vault.scriptHex);
     expect([...f.store.rows.values()].filter(row => row.pk.startsWith("OUTPOINT#")).map(row => row.pk))
@@ -263,13 +263,15 @@ describe("POST /api/jobs without a helper", () => {
     expect(f.unspent).not.toHaveBeenCalled();
   });
 
-  it("refuses a Config A withdrawal without a helper, writing nothing", async () => {
+  it("refuses a Config A withdrawal, with a helper or without one, writing nothing", async () => {
     const f = await setup("A");
     const before = structuredClone([...f.store.rows]);
-    const response = await f.post(f.manifest);
-    expect(response.status).toBe(400);
-    expect(await response.json()).toMatchObject({ code: "withdrawal_invalid",
-      error: "A Config A withdrawal needs a helper input." });
+    for (const body of [f.manifest, { ...f.manifest, helper: { txid: "22".repeat(32), vout: 0, value: "500" }, outputValue: "99500" }]) {
+      const response = await f.post(body);
+      expect(response.status).toBe(503);
+      expect(await response.json()).toMatchObject({ code: "solver_not_served",
+        error: "This deployment serves PQB vaults only: no solver here searches a Config A withdrawal. No withdrawal was reserved." });
+    }
     expect([...f.store.rows]).toEqual(before);
     expect(f.unspent).not.toHaveBeenCalled();
     expect(f.workflow).not.toHaveBeenCalled();
@@ -277,7 +279,7 @@ describe("POST /api/jobs without a helper", () => {
 });
 
 describe("SDK one-input withdrawal", () => {
-  beforeEach(() => vi.stubEnv("SOLVER_RELEASE_ID", pqbFixture.id));
+  beforeEach(() => vi.stubEnv("SOLVER_RELEASE_ID", servedFixture.id));
 
   it("creates, prepares, assembles and submits a PQB withdrawal whose custody returns the complete transaction", async () => {
     // Hermetic chain/miner and public planner double: not a real GPU solve or mainnet spend.
@@ -343,16 +345,14 @@ describe("SDK one-input withdrawal", () => {
     expect(w.consensus.verified).toContain(signed.rawTxHex);
   }, 60000);
 
-  it("still requires a helper for a Config A vault", async () => {
-    vi.stubEnv("SOLVER_RELEASE_ID", servedFixture.id);
+  it("creates no Config A vault, so no withdrawal of one", async () => {
     const w = world(), owner = wallet(w.chain), manager = await managedProviders(w, owner);
     const client = new QsbClient({ baseUrl: "http://127.0.0.1:8787", fetch: w.fetch, ...manager.providers });
-    const { vault } = await client.vaults.create({ name: "config a", descriptor: await manager.generate("A") });
-    const prepared = await client.deposits.prepare(vault.id, { amount: 200000n, feeRate: "2",
-      utxos: [{ txid: owner.fundingTxid, vout: 0 }] });
-    w.chain.mine((await client.deposits.submit(prepared,
-      await manager.signer.signPsbt(owner.address, prepared.psbt, prepared.signInputs), { costAccepted: true })).txid);
-    await expect(client.withdrawals.create({ vaultId: vault.id, destination: owner.address, feeRate: "3",
-      costAccepted: true })).rejects.toThrow("Choose a helper output");
+    const confirm = vi.spyOn(manager.providers.custody, "confirmVault");
+    await expect(client.vaults.create({ name: "config a", descriptor: await manager.generate("A") }))
+      .rejects.toThrow("Only PQB vaults can be created. Nothing was registered.");
+    expect(confirm).not.toHaveBeenCalled();
+    expect(w.requests.filter(r => r.method === "POST" && r.url.endsWith("/vaults"))).toHaveLength(0);
+    expect([...w.store.rows.values()].filter(row => row.vault)).toHaveLength(0);
   }, 60000);
 });

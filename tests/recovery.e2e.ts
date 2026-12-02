@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import configAVault from "./fixtures/config-a-vault/vault.json" with { type: "json" };
 
 test("cold recovery restores an encrypted disposable vault locally in a fresh browser context", async ({
   browser,
@@ -13,16 +14,17 @@ test("cold recovery restores an encrypted disposable vault locally in a fresh br
   try {
     const page = await generation.newPage();
     await page.goto("/");
-    fixture = await page.evaluate(async (password) => {
+    fixture = await page.evaluate(async ({ password, generated }) => {
       const qsbPath = "/src/lib/qsb.ts",
         backupPath = "/src/lib/backup.ts",
         provenancePath = "/src/lib/provenance.ts";
       const qsb = await import(qsbPath),
         backup = await import(backupPath),
         provenance = await import(provenancePath);
-      // Generate real disposable HORS state in the application's Pyodide worker.
-      // Only encrypted backup text and public identifiers leave this context.
-      const generated = await qsb.generateQsb();
+      // Real disposable Config A state from tests/fixtures/config-a-vault, checked by the
+      // application's Pyodide worker. Only encrypted backup text and public identifiers leave this context.
+      if ((await qsb.validateRecovery(generated.stateJson)) !== generated.scriptHash)
+        throw new Error("fixture state doesn't validate");
       const id = crypto.randomUUID();
       const recovery = {
         format: "qsb-recovery-v1",
@@ -43,7 +45,7 @@ test("cold recovery restores an encrypted disposable vault locally in a fresh br
       const encrypted = await backup.encryptRecovery(recovery, password);
       qsb.lockQsb();
       return { backup: encrypted, id, fingerprint: generated.scriptHash };
-    }, password);
+    }, { password, generated: configAVault });
   } finally {
     // Destroy the entire original context, including workers, cookies and storage.
     await generation.close();

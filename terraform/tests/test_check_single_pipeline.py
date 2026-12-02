@@ -18,6 +18,13 @@ OPERATOR = 'arn:aws:iam::123456789012:role/qsb/bootstrap/qsb-operator'
 MINER = 'arn:aws:secretsmanager:eu-west-1:123456789012:secret:qsb/slipstream-AbC123'
 # The API function, in the secret's account and Region, as the miner credential grant names it.
 SOURCE_FUNCTION = 'arn:aws:lambda:eu-west-1:123456789012:function:qsb-app-api'
+# The coordinator's Runpod API key, and the provider settings it receives with it.
+RUNPOD = 'arn:aws:secretsmanager:eu-west-1:123456789012:secret:qsb/runpod-AbC123'
+COORDINATOR_FUNCTION = 'arn:aws:lambda:eu-west-1:123456789012:function:qsb-app-coordinator'
+PQB_COMMIT = json.loads((Path(__file__).resolve().parents[2] / 'src/pqb-core/provenance.json').read_text())['commit']
+PROVIDER = {'RUNPOD_ENDPOINT_ID': 'abcdefghij1234', 'RUNPOD_API_KEY_SECRET_ARN': RUNPOD,
+            'QSB_GRINDER_IMAGE': 'ghcr.io/starknet-innovation/qsb-app-grinder@sha256:' + '1' * 64,
+            'QSB_GRINDER_COMMIT': PQB_COMMIT}
 
 
 # What each role trusts in the real stack: the Lambda and workflow roles their AWS service, the reconcile role
@@ -83,15 +90,13 @@ def plan():
     rows += [{'type': 'aws_lambda_permission', 'name': name, 'mode': 'managed',
               'values': {'principal': 'cloudfront.amazonaws.com', 'action': action, 'source_arn': DISTRIBUTION}}
              for name, action in (('api_url', 'lambda:InvokeFunctionUrl'), ('api_invoke', 'lambda:InvokeFunction'))]
-    # Like the real stack: api and coordinator read the table; the reference Lambda has no environment.
+    # Like the real stack: api and coordinator read the table.
     rows += [{'type': 'aws_lambda_function', 'name': f, 'mode': 'managed',
               'values': {'function_name': f'qsb-app-{f}', 'environment': [{'variables': {'TABLE_NAME': 'qsb-app-records'}}]}}
              for f in ('api', 'coordinator')]
-    rows += [{'type': 'aws_lambda_function', 'name': 'reference', 'mode': 'managed',
-              'values': {'function_name': 'qsb-app-reference'}}]
-    # The validator expects five aws_iam_role rows in an expanded plan (a real plan has three `lambda`
-    # roles, one `workflow` and one `operator_reconcile`); any five with those names satisfy it.
-    rows += [role('lambda'), role('workflow'), role('operator_reconcile'), role('lambda'), role('workflow')]
+    # The validator expects four aws_iam_role rows in an expanded plan (a real plan has two `lambda`
+    # roles, one `workflow` and one `operator_reconcile`); any four with those names satisfy it.
+    rows += [role('lambda'), role('workflow'), role('operator_reconcile'), role('lambda')]
     # An existing stack: its state already holds resources (a first apply's state is empty).
     existing = [{'type': 'aws_dynamodb_table', 'name': 'records', 'mode': 'managed',
                  'values': {'arn': 'arn:aws:dynamodb:eu-west-2:123456789012:table/qsb-app-records'}}]
@@ -167,13 +172,11 @@ class DeployChecks(unittest.TestCase):
         self.refused(no_boundary, 'qsb-runtime-boundary', '--deploy')
 
     def test_stack_name_must_be_covered_by_the_scoped_roles(self):
-        for name in ('app', 'qsb-gpu-app'):
-            doc = plan()
-            for r in doc['planned_values']['root_module']['resources']:
-                if r['type'] == 'aws_lambda_function':
-                    r['values']['function_name'] = f'{name}-x'
-            with self.subTest(name=name):
-                self.refused(doc, 'name must start with qsb-', '--deploy')
+        doc = plan()
+        for r in doc['planned_values']['root_module']['resources']:
+            if r['type'] == 'aws_lambda_function':
+                r['values']['function_name'] = 'app-x'
+        self.refused(doc, 'name must start with qsb-', '--deploy')
 
     def test_reconcile_role_must_trust_only_qsb_operator(self):
         doc = plan()
@@ -240,24 +243,20 @@ class DeployChecks(unittest.TestCase):
                 r['values'].pop('environment')
         doc['resource_changes'] += [
             {'type': 'aws_lambda_function', 'name': 'api', 'mode': 'managed',
-             'change': {'actions': ['create'], 'after_unknown': {'environment': [{'variables': True}]}}},
-            {'type': 'aws_lambda_function', 'name': 'reference', 'mode': 'managed',
-             'change': {'actions': ['create'], 'after_unknown': {'environment': []}}}]
+             'change': {'actions': ['create'], 'after_unknown': {'environment': [{'variables': True}]}}}]
         if refs is None:
             refs = ['aws_dynamodb_table.records', 'aws_dynamodb_table.records.name', 'var.mainnet_enabled']
         doc['configuration'] = {'root_module': {'resources': [
             {'address': 'aws_lambda_function.api', 'expressions': {'environment': [{'variables': {'references': refs}}]}}]}}
         return doc
 
-    def test_absent_environment_is_known_and_empty(self):
-        # The CI mock-plan case: the reference Lambda has no environment block and there's no configuration.
-        self.assertEqual(self.run_check(plan(), '--deploy')[0], 0)
-
     def test_unknown_api_environment_is_checked_against_reviewed_references(self):
         self.assertEqual(self.run_check(self.unknown_api_env(), '--deploy', '--first-apply')[0], 0)
-        self.refused(self.unknown_api_env(refs=['aws_dynamodb_table.records.name', 'var.batch_job_queue']),
+        self.refused(self.unknown_api_env(refs=['aws_dynamodb_table.records.name', 'var.runpod_endpoint_id']),
                      'not reviewed')
-        self.refused(self.unknown_api_env(refs=['aws_dynamodb_table.records.name', 'local.batch_env']), 'not reviewed')
+        self.refused(self.unknown_api_env(refs=['aws_dynamodb_table.records.name', 'var.runpod_api_key_secret_arn']),
+                     'not reviewed')
+        self.refused(self.unknown_api_env(refs=['aws_dynamodb_table.records.name', 'local.runpod_bindings']), 'not reviewed')
         self.refused(self.unknown_api_env(refs=['var.network']), 'must use the same table')
         # CloudFront's API origin is the function's own URL, so the API can't draw on CloudFront (terraform/web.tf).
         self.refused(self.unknown_api_env(refs=['aws_dynamodb_table.records.name',
@@ -282,8 +281,10 @@ class DeployChecks(unittest.TestCase):
         # The CI mock-plan shape: every key is named and one value is unknown at plan; no configuration needed.
         doc = self.with_unknown(plan(), 'api', [{'variables': {'WORKFLOW_ARN': True}}])
         self.assertEqual(self.run_check(doc, '--deploy')[0], 0)
-        doc = self.with_unknown(plan(), 'api', [{'variables': {'AWS_BATCH_JOB_QUEUE': True}}])
-        self.refused(doc, 'Only coordinator may receive')
+        for key in PROVIDER:
+            with self.subTest(key=key):
+                doc = self.with_unknown(plan(), 'api', [{'variables': {key: True}}])
+                self.refused(doc, 'Only the coordinator may receive the Runpod endpoint')
         doc = self.with_unknown(plan(), 'api', [{'variables': {'SUPERVISED_ROUTE': True}}])
         self.refused(doc, 'No supervised routing')
         doc = plan()
@@ -295,7 +296,7 @@ class DeployChecks(unittest.TestCase):
     def test_only_the_api_environment_may_be_wholly_unknown(self):
         for shape in (True, [True], [{'variables': True}]):
             with self.subTest(shape=shape):
-                self.refused(self.with_unknown(self.unknown_api_env(), 'reference', shape), 'only the API environment')
+                self.refused(self.with_unknown(self.unknown_api_env(), 'coordinator', shape), 'only the API environment')
         self.refused(self.with_unknown(plan(), 'api', [{'variables': {'X': 'odd'}}]), 'unrecognised after_unknown shape')
 
     def test_known_coordinator_table_is_checked_while_the_api_is_unknown(self):
@@ -417,7 +418,7 @@ class DeployChecks(unittest.TestCase):
         self.assertEqual(self.run_check(self.with_miner_credential(), '--deploy')[0], 0)
 
     def test_the_miner_credential_grant_is_exactly_scoped(self):
-        self.refused(self.with_miner_credential(policy_name='records'), 'Only the miner_credential policy')
+        self.refused(self.with_miner_credential(policy_name='records'), 'Only the miner_credential and runpod_credential policies')
         for grant in ({'Effect': 'Allow', 'Action': 'secretsmanager:*', 'Resource': MINER},
                       {'Effect': 'Allow', 'Action': ['secretsmanager:GetSecretValue'], 'Resource': MINER},
                       {'Effect': 'Allow', 'Action': 'secretsmanager:GetSecretValue', 'Resource': '*'},
@@ -435,6 +436,91 @@ class DeployChecks(unittest.TestCase):
             with self.subTest(condition=condition):
                 self.refused(self.with_miner_credential(grant=grant(condition)), 'only to calls from the API function')
 
+    def with_runpod(self, arn=RUNPOD, grant=None, env=None, policy_name='runpod_credential', doc=None):
+        doc = doc or plan()
+        rows = doc['planned_values']['root_module']['resources']
+        variables = next(r for r in rows if r['type'] == 'aws_lambda_function' and r['name'] == 'coordinator')['values']['environment'][0]['variables']
+        variables.update(dict(PROVIDER, RUNPOD_API_KEY_SECRET_ARN=arn) if env is None else env)
+        statement = grant or {'Effect': 'Allow', 'Action': 'secretsmanager:GetSecretValue', 'Resource': arn,
+                              'Condition': {'ArnLike': {'lambda:SourceFunctionArn': COORDINATOR_FUNCTION}}}
+        rows.append({'type': 'aws_iam_role_policy', 'name': policy_name, 'mode': 'managed',
+                     'values': {'policy': json.dumps({'Version': '2012-10-17', 'Statement': [statement]})}})
+        return doc
+
+    def test_the_coordinator_runpod_credential_passes(self):
+        self.assertEqual(self.run_check(self.with_runpod(), '--deploy')[0], 0)
+        # Both credentials together: each function reads its own secret only.
+        both = self.with_runpod(doc=self.with_miner_credential())
+        self.assertEqual(self.run_check(both, '--deploy')[0], 0)
+
+    def test_the_runpod_grant_is_exactly_scoped(self):
+        self.refused(self.with_runpod(policy_name='coordinator_records'), 'Only the miner_credential and runpod_credential policies')
+        for grant in ({'Effect': 'Allow', 'Action': 'secretsmanager:*', 'Resource': RUNPOD},
+                      {'Effect': 'Allow', 'Action': ['secretsmanager:GetSecretValue'], 'Resource': RUNPOD},
+                      {'Effect': 'Allow', 'Action': 'secretsmanager:GetSecretValue', 'Resource': '*'},
+                      # The API's secret is not the coordinator's, and the other way round.
+                      {'Effect': 'Allow', 'Action': 'secretsmanager:GetSecretValue', 'Resource': MINER},
+                      {'Effect': 'Allow', 'Action': 'secretsmanager:GetSecretValue', 'Resource': [RUNPOD]}):
+            with self.subTest(grant=grant):
+                self.refused(self.with_runpod(grant=grant), 'qsb/runpod secret only')
+        self.refused(self.with_miner_credential(arn=RUNPOD), 'qsb/slipstream secret only')
+
+    def test_the_runpod_key_is_read_only_from_the_coordinator_function(self):
+        grant = lambda condition: dict({'Effect': 'Allow', 'Action': 'secretsmanager:GetSecretValue', 'Resource': RUNPOD},
+                                       **({'Condition': condition} if condition is not None else {}))
+        for condition in (None, {'ArnLike': {'lambda:SourceFunctionArn': SOURCE_FUNCTION}},
+                          {'ArnLike': {'lambda:SourceFunctionArn': 'arn:aws:lambda:eu-west-1:123456789012:function:*'}},
+                          {'ArnLike': {'aws:PrincipalArn': COORDINATOR_FUNCTION}}):
+            with self.subTest(condition=condition):
+                self.refused(self.with_runpod(grant=grant(condition)), 'only to calls from the coordinator function')
+
+    def test_the_coordinator_gets_the_provider_settings_together_with_its_grant(self):
+        for missing in PROVIDER:
+            with self.subTest(missing=missing):
+                self.refused(self.with_runpod(env={k: v for k, v in PROVIDER.items() if k != missing}),
+                             'together, or none')
+        self.refused(self.with_runpod(env=dict(PROVIDER, RUNPOD_API_KEY='x')), 'together, or none')
+        # The settings without the grant, and the grant without the settings.
+        doc = plan()
+        next(r for r in doc['planned_values']['root_module']['resources'] if r['name'] == 'coordinator')['values']['environment'][0]['variables'].update(PROVIDER)
+        self.refused(doc, 'exactly when its read grant exists')
+        self.refused(self.with_runpod(env={}), 'exactly when its read grant exists')
+        doc = self.with_runpod()
+        next(r for r in doc['planned_values']['root_module']['resources'] if r['name'] == 'coordinator')['values']['environment'][0]['variables']['RUNPOD_API_KEY_SECRET_ARN'] = RUNPOD.replace('AbC123', 'XyZ789')
+        self.refused(doc, 'exactly the secret the coordinator is given')
+
+    def test_the_provider_settings_name_an_endpoint_and_a_pinned_grinder_image(self):
+        for image in ('ghcr.io/starknet-innovation/qsb-app-grinder:latest',
+                      'ghcr.io/starknet-innovation/qsb-solver@sha256:' + '1' * 64,
+                      'ghcr.io/someone-else/qsb-app-grinder@sha256:' + '1' * 64):
+            with self.subTest(image=image):
+                self.refused(self.with_runpod(env=dict(PROVIDER, QSB_GRINDER_IMAGE=image)), 'by digest')
+        self.refused(self.with_runpod(env=dict(PROVIDER, RUNPOD_ENDPOINT_ID='https://api.runpod.ai/v2/x')), 'must be an endpoint ID')
+        self.refused(self.with_runpod(env=dict(PROVIDER, QSB_GRINDER_COMMIT='0' * 40)), 'provenance.json pins')
+
+    def test_only_the_coordinator_receives_the_provider_settings(self):
+        for function in ('api',):
+            for key, value in PROVIDER.items():
+                doc = self.with_runpod()
+                next(r for r in doc['planned_values']['root_module']['resources'] if r['type'] == 'aws_lambda_function' and r['name'] == function)['values']['environment'][0]['variables'][key] = value
+                with self.subTest(function=function, key=key):
+                    self.refused(doc, 'Only the coordinator may receive the Runpod endpoint')
+
+    def test_the_runpod_policy_must_belong_to_the_coordinator_role(self):
+        doc = self.with_runpod()
+        rows = doc['planned_values']['root_module']['resources']
+        lambdas = [r for r in rows if r['type'] == 'aws_iam_role' and r['name'] == 'lambda']
+        for r, index in zip(lambdas, ('api', 'coordinator')):
+            r['index'], r['values']['name'] = index, f'qsb-app-{index}'
+        policy = next(r for r in rows if r['name'] == 'runpod_credential')
+        policy['values']['role'] = 'qsb-app-coordinator'
+        self.assertEqual(self.run_check(doc, '--deploy')[0], 0)
+        policy['values']['role'] = 'qsb-app-api'
+        self.refused(doc, 'must belong to the coordinator role')
+        doc = self.with_runpod()
+        next(r for r in doc['planned_values']['root_module']['resources'] if r['name'] == 'runpod_credential')['values'].pop('policy')
+        self.refused(doc, 'must be known at plan')
+
     def test_runtime_roles_trust_only_their_service(self):
         for name, principal in (('lambda', {'AWS': 'arn:aws:iam::999999999999:root'}), ('workflow', {'Service': 'lambda.amazonaws.com'}),
                                 ('lambda', {'Service': ['lambda.amazonaws.com', 'ec2.amazonaws.com']})):
@@ -448,7 +534,7 @@ class DeployChecks(unittest.TestCase):
 
     def test_a_wildcard_action_counts_as_a_secret_grant(self):
         self.refused(self.with_miner_credential(grant={'Effect': 'Allow', 'Action': '*', 'Resource': '*'}, policy_name='start'),
-                     'Only the miner_credential policy')
+                     'Only the miner_credential and runpod_credential policies')
 
     def test_the_api_gets_the_reference_exactly_with_its_grant(self):
         self.refused(self.with_miner_credential(env=False), 'exactly when its read grant exists')
@@ -495,7 +581,7 @@ class DeployChecks(unittest.TestCase):
                        'secretsmanager:PutResourcePolicy'):
             with self.subTest(action=action):
                 self.refused(self.with_miner_credential(grant={'Effect': 'Allow', 'Action': action, 'Resource': '*'},
-                                                        policy_name='logs'), 'Only the miner_credential policy')
+                                                        policy_name='logs'), 'Only the miner_credential and runpod_credential policies')
 
     def test_a_region_change_on_an_existing_stack_is_refused(self):
         # Resources in state that refresh no longer finds would be recreated silently.
@@ -706,7 +792,8 @@ class DeployChecks(unittest.TestCase):
                     {'TABLE_NAME': 'qsb-app-records', 'WORKFLOW_ARN': 'x'}, {'TABLE_NAME': 'qsb-other'}):
             with self.subTest(env=env):
                 self.refused(with_dispatcher(env=env), 'gets only TABLE_NAME')
-        self.refused(with_dispatcher(env={'TABLE_NAME': 'qsb-app-records', 'AWS_BATCH_JOB_QUEUE': 'x'}), 'Only coordinator')
+        self.refused(with_dispatcher(env={'TABLE_NAME': 'qsb-app-records', 'RUNPOD_ENDPOINT_ID': 'abcdefghij1234'}),
+                     'Only the coordinator may receive the Runpod endpoint')
         self.refused(with_dispatcher(env={'TABLE_NAME': 'qsb-app-records', 'SLIPSTREAM_SECRET_ARN': MINER}), 'Only the API')
 
     def test_the_due_index_is_the_tables_only_index_and_returns_keys_only(self):
@@ -768,6 +855,10 @@ class SourceRules(unittest.TestCase):
             for path in [*source.glob('*.tf'), *(source / 'policies').glob('*.json')]:
                 (root / path.relative_to(source)).write_text(path.read_text())
             (root / 'tests' / SCRIPT.name).write_text(SCRIPT.read_text())
+            # The repository files the script reads besides the Terraform source.
+            for name in ('server/grinder-identifiers.json', 'src/pqb-core/provenance.json'):
+                (Path(tmp) / name).parent.mkdir(parents=True, exist_ok=True)
+                (Path(tmp) / name).write_text((source.parent / name).read_text())
             if edit:
                 name, old, new = edit
                 if old is None:  # append, creating the file if needed
@@ -788,10 +879,10 @@ class SourceRules(unittest.TestCase):
     def test_the_current_source_passes(self):
         self.assertEqual(self.check(None), (0, ''))
 
-    def test_secret_access_outside_the_miner_policy_is_refused(self):
+    def test_secret_access_outside_the_credential_policies_is_refused(self):
         logs = 'Action = ["logs:CreateLogStream", "logs:PutLogEvents"]'
         self.refused(('compute.tf', logs, 'Action = ["logs:CreateLogStream", "secretsmanager:GetSecretValue"]'),
-                     'only aws_iam_role_policy.miner_credential may mention Secrets Manager')
+                     'only the miner_credential and runpod_credential policies may mention Secrets Manager')
         self.refused(('compute.tf', logs, 'Action = ["logs:CreateLogStream", "s*:*"]'), 'would grant Secrets Manager access')
         self.refused(('compute.tf', logs, 'Action = ["logs:CreateLogStream", "*"]'), 'wildcard IAM action')
         self.refused(('compute.tf', logs, 'Action = "*"'), 'wildcard IAM action')
@@ -822,6 +913,33 @@ class SourceRules(unittest.TestCase):
                       'role   = aws_iam_role.lambda["coordinator"].id\n  policy = jsonencode({ Version = "2012-10-17", Statement = [{ Effect = "Allow", Action = "secretsmanager'),
                      'one statement on the API role')
         self.refused(('compute.tf', 'Resource = var.slipstream_secret_arn', 'Resource = "*"'), 'one statement on the API role')
+
+    def test_the_runpod_policy_stays_on_the_coordinator_role_and_secret(self):
+        self.refused(('compute.tf', 'role   = aws_iam_role.lambda["coordinator"].id\n  policy = jsonencode({ Version = "2012-10-17", Statement = [{ Effect = "Allow", Action = "secretsmanager',
+                      'role   = aws_iam_role.lambda["api"].id\n  policy = jsonencode({ Version = "2012-10-17", Statement = [{ Effect = "Allow", Action = "secretsmanager'),
+                     'one statement on the coordinator role')
+        self.refused(('compute.tf', 'Resource = var.runpod_api_key_secret_arn', 'Resource = "*"'), 'one statement on the coordinator role')
+        self.refused(('compute.tf', ':function:${var.name}-coordinator" } } }] })', ':function:${var.name}-*" } } }] })'),
+                     'read only from the coordinator function')
+
+    def test_only_the_coordinator_receives_the_runpod_key_reference(self):
+        api = 'QSB_API_KEYS_ENABLED = tostring(var.api_keys_enabled)'
+        self.refused(('compute.tf', api, api + ', RUNPOD_API_KEY_SECRET_ARN = "x"'),
+                     'only the coordinator Lambda may receive RUNPOD_API_KEY_SECRET_ARN')
+        self.refused(('compute.tf', api, api + ', X = var.runpod_api_key_secret_arn'), 'may feed only the coordinator')
+        self.refused(('variables.tf', None, '\nvariable "x" {\n  default = var.runpod_api_key_secret_arn\n}\n'),
+                     'may feed only the coordinator')
+        # The settings list is only counted (terraform/data.tf): its elements reach nothing.
+        self.refused(('compute.tf', api, api + ', X = local.runpod_bindings[1]'), 'may only be counted')
+        self.refused(('data.tf', None, '\nlocals {\n  other = [var.runpod_api_key_secret_arn]\n}\n'), 'may feed only the coordinator')
+
+    def test_file_inputs_stay_the_reviewed_ones(self):
+        self.refused(('data.tf', '"${path.module}/../server/gpu-spend.json"', '"${path.module}/../server/other.json"'),
+                     'reads an unreviewed input')
+        self.refused(('data.tf', '"${path.module}/../src/pqb-core/provenance.json"', '"${path.module}/../src/pqb-core/other.json"'),
+                     'reads an unreviewed input')
+        self.refused(('data.tf', '"${path.module}/../server/grinder-identifiers.json"', '"${path.module}/../server/other.json"'),
+                     'reads an unreviewed input')
 
     def test_the_dispatcher_roles_are_used_only_by_their_own_resources(self):
         self.refused(('compute.tf', 'role   = aws_iam_role.lambda["api"].id\n  policy = jsonencode({ Version = "2012-10-17", Statement = [{ Effect = "Allow", Action = "states:StartExecution"',
@@ -860,11 +978,10 @@ class SourceRules(unittest.TestCase):
                      'aws_s3_object.frontend and aws_s3_object.index only')
 
     def test_only_the_api_receives_the_secret_reference(self):
-        self.refused(('compute.tf', 'REFERENCE_FUNCTION = aws_lambda_function.reference.function_name',
-                      'REFERENCE_FUNCTION = aws_lambda_function.reference.function_name, SLIPSTREAM_SECRET_ARN = var.slipstream_secret_arn'),
+        coordinator = 'QSB_MAINNET_ENABLED = tostring(var.mainnet_enabled) }, local.gpu_limit_env'
+        self.refused(('compute.tf', coordinator, coordinator.replace(' }', ', SLIPSTREAM_SECRET_ARN = var.slipstream_secret_arn }')),
                      'only the API Lambda may receive SLIPSTREAM_SECRET_ARN')
-        self.refused(('compute.tf', 'REFERENCE_FUNCTION = aws_lambda_function.reference.function_name',
-                      'REFERENCE_FUNCTION = aws_lambda_function.reference.function_name, X = var.slipstream_secret_arn'),
+        self.refused(('compute.tf', coordinator, coordinator.replace(' }', ', X = var.slipstream_secret_arn }')),
                      'may feed only the API')
 
 

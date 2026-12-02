@@ -29,20 +29,14 @@ account, region = c['account'], c['region']
 arn = lambda service, resource: f'arn:aws:{service}:{region}:{account}:{resource}'
 iam = lambda resource: f'arn:aws:iam::{account}:{resource}'
 ctx = lambda key, *values: {'ContextKeyName': key, 'ContextKeyValues': list(values), 'ContextKeyType': 'string'}
-tagged = [ctx('aws:ResourceTag/Project', 'qsb-gpu')]
-request_tag = [ctx('aws:RequestTag/Project', 'qsb-gpu')]
-region_ctx = [ctx('aws:RequestedRegion', region)]
-gpu_bound = [ctx('iam:PermissionsBoundary', iam('policy/qsb/bootstrap/qsb-gpu-boundary'))]
-gpu_role = iam('role/qsb/runtime/qsb-gpu-job')
-queue = arn('batch', 'job-queue/qsb-gpu')
+runtime_bound = [ctx('iam:PermissionsBoundary', iam('policy/qsb/bootstrap/qsb-runtime-boundary'))]
+runtime_role = iam('role/qsb/runtime/qsb-research-coordinator')
 
 operator_cases = [
     ('allow cloudfront invocation permission', 'lambda:AddPermission', arn('lambda', 'function:qsb-research-api'), True,
      [ctx('lambda:Principal', 'cloudfront.amazonaws.com')]),
     ('deny api gateway principal', 'lambda:AddPermission', arn('lambda', 'function:qsb-research-api'), 'explicitDeny',
      [ctx('lambda:Principal', 'apigateway.amazonaws.com')]),
-    ('allow watchdog invocation permission', 'lambda:AddPermission', arn('lambda', 'function:qsb-gpu-watchdog'), True,
-     [ctx('lambda:Principal', 'events.amazonaws.com')]),
     ('deny external lambda principal', 'lambda:AddPermission', arn('lambda', 'function:qsb-research-api'), 'explicitDeny',
      [ctx('lambda:Principal', '999999999999')]),
     ('deny missing lambda principal', 'lambda:AddPermission', arn('lambda', 'function:qsb-research-api'), 'explicitDeny', []),
@@ -59,48 +53,38 @@ operator_cases = [
     ('deny table resource policy', 'dynamodb:PutResourcePolicy', arn('dynamodb', 'table/qsb-records'), 'explicitDeny', []),
     ('silence the analyzer', 'access-analyzer:DeleteAnalyzer', arn('access-analyzer', 'analyzer/qsb-external-access'),
      'explicitDeny', []),
-    ('deny registry resource policy', 'ecr:SetRepositoryPolicy', arn('ecr', 'repository/qsb-solver'), 'explicitDeny', []),
-    ('submit smoke job', 'batch:SubmitJob', queue, True, []),
-    ('submit to other queue', 'batch:SubmitJob', arn('batch', 'job-queue/other'), False, []),
-    ('update compute environment', 'batch:UpdateComputeEnvironment', arn('batch', 'compute-environment/qsb-gpu'), True, []),
-    ('terminate tagged job', 'batch:TerminateJob', arn('batch', 'job/abc'), True, tagged),
-    ('terminate untagged job', 'batch:TerminateJob', arn('batch', 'job/abc'), False, []),
-    ('push solver image', 'ecr:PutImage', arn('ecr', 'repository/qsb-solver'), True, []),
-    ('push other image', 'ecr:PutImage', arn('ecr', 'repository/other'), False, []),
-    ('tagged security group', 'ec2:CreateSecurityGroup', arn('ec2', 'security-group/*'), True, request_tag),
-    ('untagged security group', 'ec2:CreateSecurityGroup', arn('ec2', 'security-group/*'), False, []),
-    ('gpu egress rule', 'ec2:AuthorizeSecurityGroupEgress', arn('ec2', 'security-group/sg-1'), True, tagged),
-    ('any ingress rule', 'ec2:AuthorizeSecurityGroupIngress', arn('ec2', 'security-group/sg-1'), False, tagged),
-    ('launch instance directly', 'ec2:RunInstances', arn('ec2', 'instance/*'), False, request_tag),
-    ('watchdog rule', 'events:PutRule', arn('events', 'rule/qsb-gpu-watchdog'), True, []),
-    ('other rule', 'events:PutRule', arn('events', 'rule/other'), False, []),
-    ('bounded gpu role', 'iam:CreateRole', gpu_role, True, gpu_bound),
-    ('unbounded gpu role', 'iam:CreateRole', gpu_role, False, []),
-    ('gpu role with runtime boundary', 'iam:CreateRole', gpu_role, 'explicitDeny',
-     [ctx('iam:PermissionsBoundary', iam('policy/qsb/bootstrap/qsb-runtime-boundary'))]),
-    ('assume a runtime role', 'sts:AssumeRole', iam('role/qsb/runtime/qsb-research-api'), 'explicitDeny', []),
-    ('pass non-gpu role to tasks', 'iam:PassRole', iam('role/qsb/runtime/qsb-research-api'), False,
+    ('deny eventbridge principal', 'lambda:AddPermission', arn('lambda', 'function:qsb-research-api'), 'explicitDeny',
+     [ctx('lambda:Principal', 'events.amazonaws.com')]),
+    ('any ingress rule', 'ec2:AuthorizeSecurityGroupIngress', arn('ec2', 'security-group/sg-1'), 'explicitDeny', []),
+    ('launch instance directly', 'ec2:RunInstances', arn('ec2', 'instance/*'), 'explicitDeny', []),
+    ('create security group', 'ec2:CreateSecurityGroup', arn('ec2', 'security-group/*'), False, []),
+    ('submit batch job', 'batch:SubmitJob', arn('batch', 'job-queue/any'), False, []),
+    ('push image', 'ecr:PutImage', arn('ecr', 'repository/any'), False, []),
+    ('create event rule', 'events:PutRule', arn('events', 'rule/qsb-any'), False, []),
+    # Reconciliation reads the Runpod key directly; nothing else in Secrets Manager.
+    ('read the runpod key', 'secretsmanager:GetSecretValue', arn('secretsmanager', 'secret:qsb/runpod-AbC123'), True,
+     [{**ctx('aws:ViaAWSService', 'false'), 'ContextKeyType': 'boolean'}]),
+    ('read the runpod key through a service', 'secretsmanager:GetSecretValue',
+     arn('secretsmanager', 'secret:qsb/runpod-AbC123'), False, [{**ctx('aws:ViaAWSService', 'true'), 'ContextKeyType': 'boolean'}]),
+    ('read the miner credential', 'secretsmanager:GetSecretValue', arn('secretsmanager', 'secret:qsb/slipstream-AbC123'),
+     False, [{**ctx('aws:ViaAWSService', 'false'), 'ContextKeyType': 'boolean'}]),
+    ('change the runpod key', 'secretsmanager:PutSecretValue', arn('secretsmanager', 'secret:qsb/runpod-AbC123'), False, []),
+    ('bounded runtime role', 'iam:CreateRole', runtime_role, True, runtime_bound),
+    ('unbounded runtime role', 'iam:CreateRole', runtime_role, False, []),
+    ('pass runtime role to tasks', 'iam:PassRole', runtime_role, False,
      [ctx('iam:PassedToService', 'ecs-tasks.amazonaws.com')]),
-    ('terminate job with other tag', 'batch:TerminateJob', arn('batch', 'job/abc'), False,
-     [ctx('aws:ResourceTag/Project', 'other')]),
-    ('pass gpu role to lambda', 'iam:PassRole', gpu_role, True, [ctx('iam:PassedToService', 'lambda.amazonaws.com')]),
-    ('pass gpu role to batch', 'iam:PassRole', gpu_role, False, [ctx('iam:PassedToService', 'batch.amazonaws.com')]),
-    ('add gpu boundary', 'iam:PutRolePermissionsBoundary', gpu_role, True, gpu_bound),
-    ('remove boundary', 'iam:DeleteRolePermissionsBoundary', gpu_role, False, []),
-    ('pass gpu role to tasks', 'iam:PassRole', gpu_role, True, [ctx('iam:PassedToService', 'ecs-tasks.amazonaws.com')]),
-    ('pass gpu role to backup', 'iam:PassRole', gpu_role, False, [ctx('iam:PassedToService', 'backup.amazonaws.com')]),
-    ('edit operator role', 'iam:PutRolePolicy', iam('role/qsb/bootstrap/qsb-operator'), False, gpu_bound),
-    ('edit gpu boundary', 'iam:CreatePolicyVersion', iam('policy/qsb/bootstrap/qsb-gpu-boundary'), False, []),
+    ('pass runtime role to lambda', 'iam:PassRole', runtime_role, True, [ctx('iam:PassedToService', 'lambda.amazonaws.com')]),
+    ('assume a runtime role', 'sts:AssumeRole', iam('role/qsb/runtime/qsb-research-api'), 'explicitDeny', []),
+    ('remove boundary', 'iam:DeleteRolePermissionsBoundary', runtime_role, False, []),
+    ('edit operator role', 'iam:PutRolePolicy', iam('role/qsb/bootstrap/qsb-operator'), False, runtime_bound),
     ('edit operator user', 'iam:AttachUserPolicy', iam('user/qsb/operators/' + (c.get('operator_user') or 'anyone')), False, []),
     ('create access key', 'iam:CreateAccessKey', iam('user/anyone'), False, []),
     ('create user', 'iam:CreateUser', iam('user/anyone'), False, []),
     ('qsb function deploy', 'lambda:UpdateFunctionCode', arn('lambda', 'function:qsb-research-api'), True, []),
-    ('state write', 's3:PutObject', f"arn:aws:s3:::{c['state_bucket']}/qsb/gpu/terraform.tfstate", True, []),
-    ('gpu job input', 's3:PutObject', f'arn:aws:s3:::qsb-gpu-{account}-{region}-jobs/inputs/x', True, []),
+    ('state write', 's3:PutObject', f"arn:aws:s3:::{c['state_bucket']}/qsb/main/terraform.tfstate", True, []),
     ('unrelated bucket', 's3:PutObject', 'arn:aws:s3:::unrelated/x', False, []),
 ]
 viewonly_cases = [
-    ('describe queues', 'batch:DescribeJobQueues', '*', True, []),
     ('list schedules', 'scheduler:ListSchedules', '*', True, []),
     ('simulate policy', 'iam:SimulateCustomPolicy', '*', True, []),
     ('list analyzer findings', 'access-analyzer:ListFindingsV2', '*', True, []),
@@ -108,17 +92,9 @@ viewonly_cases = [
     ('read item', 'dynamodb:GetItem', arn('dynamodb', 'table/qsb-records'), False, []),
     ('read secret', 'secretsmanager:GetSecretValue', arn('secretsmanager', 'secret:any'), False, []),
     ('read logs', 'logs:GetLogEvents', arn('logs', 'log-group:any:*'), False, []),
-    ('submit job', 'batch:SubmitJob', queue, False, []),
     ('read object version', 's3:GetObjectVersion', 'arn:aws:s3:::any/x', False, []),
     ('read stack template', 'cloudformation:GetTemplate', arn('cloudformation', 'stack/any/*'), 'explicitDeny', []),
     ('assume any role', 'sts:AssumeRole', iam('role/any'), 'explicitDeny', []),
-]
-gpu_cases = [
-    ('boundary: job input read', 's3:GetObject', f'arn:aws:s3:::qsb-gpu-{account}-{region}-jobs/inputs/x', True, []),
-    ('boundary: job input write', 's3:PutObject', f'arn:aws:s3:::qsb-gpu-{account}-{region}-jobs/inputs/x', False, []),
-    ('boundary: ecs agent', 'ecs:Poll', '*', True, region_ctx),
-    ('boundary: submit job', 'batch:SubmitJob', queue, False, []),
-    ('boundary: secret', 'secretsmanager:GetSecretValue', arn('secretsmanager', 'secret:any'), False, []),
 ]
 
 
@@ -144,7 +120,6 @@ def simulate(label, documents, principal, cases):
 
 simulate('operator', out['operator']['policies'], iam('role/qsb/bootstrap/qsb-operator'), operator_cases)
 simulate('viewonly', out['viewonly']['policies'], iam('role/qsb/bootstrap/qsb-viewonly'), viewonly_cases)
-simulate('gpu-boundary', [out['gpu_boundary']['document']], None, gpu_cases)
 # The IAM user's inline policy, or in an Identity Center account the permission-set policy: same limits.
 human = out['user'] or out['permission_set']
 user_cases = [
@@ -173,5 +148,5 @@ elif a.live:
     simulate('permission set', [human['inline']], matches[0], user_cases)
 else:
     simulate('permission set (rendered)', [human['inline']], None, user_cases)
-total = len(operator_cases) + len(viewonly_cases) + len(gpu_cases) + len(user_cases)
+total = len(operator_cases) + len(viewonly_cases) + len(user_cases)
 print(f'Passed {total} IAM simulations.', flush=True)

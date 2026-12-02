@@ -24,6 +24,8 @@ import { solverServesVault, vaultConfiguration, withVaultConfiguration } from ".
 import { PQB_CONSTRUCTION_COMMITS, pqbConstructionOf } from "../src/lib/pqb-identity";
 import pqbV020 from "../src/lib/releases/qsb-solver-pqb-aws-sm86-v0-2-0.json";
 import pqbV010 from "../src/lib/releases/qsb-solver-pqb-aws-sm86-v0-1-0.json";
+import configARelease from "../src/lib/releases/qsb-solver-aws-v0-1-0.json";
+import { grinderRelease } from "../src/lib/releases/registry.generated";
 import { servedFixture } from "./solver-fixture";
 
 const state = (seed: string, version?: string) =>
@@ -110,7 +112,12 @@ describe("compatible solver set", () => {
       expect(solverServesVault(pqbV020, configuration)).toBe(true);
       expect(solverServesVault({ ...pqbV020, generatorCommit: PQB_CONSTRUCTION_COMMITS.v1 }, configuration)).toBe(true);
       expect(solverServesVault({ ...pqbV020, generatorCommit: "ab".repeat(20) }, configuration)).toBe(false);
-      expect(solverServesVault(servedFixture, configuration)).toBe(false);
+      // The grinder release names v1's generator and serves vaults of both constructions.
+      expect(solverServesVault(grinderRelease, configuration)).toBe(true);
+      expect(solverServesVault(servedFixture, configuration)).toBe(true);
+      expect(solverServesVault({ ...grinderRelease, generatorCommit: "ab".repeat(20) }, configuration)).toBe(false);
+      // A Config A release serves no PQB vault.
+      expect(solverServesVault(configARelease, configuration)).toBe(false);
     }
   });
 
@@ -122,6 +129,11 @@ describe("compatible solver set", () => {
     expect(solverServesVault(pqbV010, v1Vault)).toBe(false);
     expect(solverServesVault(pqbV020, v1Vault)).toBe(true);
     expect(solverServesVault({ ...pqbV010, generatorCommit: PQB_CONSTRUCTION_COMMITS.v1 }, v1Vault)).toBe(true);
+    // A release naming v0's generator, without such a kernel, serves v0 vaults only.
+    const v0Only = { ...servedFixture, generatorCommit: PQB_CONSTRUCTION_COMMITS.v0 };
+    expect(solverServesVault(v0Only, v0Vault)).toBe(true);
+    expect(solverServesVault(v0Only, v1Vault)).toBe(false);
+    expect(grinderRelease.generatorCommit).toBe(PQB_CONSTRUCTION_COMMITS.v1);
   });
 });
 

@@ -1,29 +1,40 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import published from "../src/lib/releases/qsb-solver-aws-v0-1-0.json";
 import archived from "../src/lib/releases/qsb-config-a-ranked-v2.json";
-import { assertSolverPin, pinSolver, solverRelease } from "../src/lib/provenance";
-import { deployedSolver } from "../server/solver-deployment";
+import { assertPaidSolverContract, assertSolverPin, externalSolverDescriptorSchema, pinSolver, solverRelease, solverReleases } from "../src/lib/provenance";
+import { solverSearchContracts } from "../src/lib/search-contracts.generated";
+import { deployedSolver, deployedSolverId, deployedSolverProtocol } from "../server/solver-deployment";
 import { buildIdentities } from "../server/build-identities";
-import { batchImageMatches } from "../server/aws-batch";
-import { fixtureVault } from "./solver-fixture";
+import { assertSolverRuntime } from "../server/search-protocol";
+
+/** A Config A vault, as the rows that pinned this release hold one. */
+const configAVault = { network: "mainnet", config: "A", scriptHex: "51",
+  scriptHash: createHash("sha256").update(Buffer.from("51", "hex")).digest("hex"),
+  publicStateJson: JSON.stringify({ config: "A", full_script_hex: "51", n: 150 }) };
 
 afterEach(() => vi.unstubAllEnvs());
-it("selects the enrolled AWS release while existing archived pins still verify", () => {
-  vi.stubEnv("SOLVER_RELEASE_ID", published.id);
-  const selected = deployedSolver();
-  expect(selected).toEqual(published);
-  expect(assertSolverPin(pinSolver(fixtureVault, selected.id), fixtureVault)).toEqual(published);
-  expect(assertSolverPin(pinSolver(fixtureVault, archived.id), fixtureVault)).toEqual(archived);
+it("keeps the enrolled AWS release registered exactly as its descriptor file states it", () => {
+  const file = JSON.parse(readFileSync("src/lib/releases/qsb-solver-aws-v0-1-0.json", "utf8"));
+  expect(solverRelease(published.id)).toEqual(file);
+  expect(solverReleases().filter((release) => release.id === published.id)).toEqual([file]);
+  expect(externalSolverDescriptorSchema.parse(file)).toEqual(file);
+  expect(file.searchContract).toBe(solverSearchContracts["ranked-v2"]);
+  expect(() => assertPaidSolverContract(solverRelease(published.id))).not.toThrow();
+});
+it("verifies the pins that name it and the archived release, for the jobs that hold them", () => {
+  expect(assertSolverPin(pinSolver(configAVault, published.id), configAVault)).toEqual(published);
+  expect(assertSolverPin(pinSolver(configAVault, archived.id), configAVault)).toEqual(archived);
   expect(solverRelease(archived.id)).toEqual(archived);
 });
-it("generates deployment identities from the enrolled producer asset", () => {
-  const identities = buildIdentities(published.id, "e".repeat(40), "f".repeat(64));
-  expect(identities.solver).toMatchObject({id: published.id, image: published.image, solverCommit: published.solverCommit});
-  expect(identities.reference.appCommit).not.toBe(published.solverCommit);
-});
-it("binds the enrolled canonical manifest to a same-digest AWS mirror only", () => {
-  const queue = "arn:aws:batch:eu-west-1:123456789012:job-queue/qsb-gpu";
-  const digest = published.image.split("@")[1];
-  expect(batchImageMatches(published.image, `123456789012.dkr.ecr.eu-west-1.amazonaws.com/qsb-solver@${digest}`, queue)).toBe(true);
-  expect(batchImageMatches(published.image, `123456789012.dkr.ecr.eu-west-1.amazonaws.com/qsb-solver@sha256:${"0".repeat(64)}`, queue)).toBe(false);
+it("is never the deployed solver, a build identity or a searched release", () => {
+  vi.stubEnv("SOLVER_RELEASE_ID", published.id);
+  expect(() => deployedSolver()).toThrow("SolverDeploymentContractRequired");
+  expect(() => deployedSolver(published.id)).toThrow("SolverDeploymentContractRequired");
+  expect(deployedSolverId()).toBeNull();
+  expect(deployedSolverProtocol()).toBeNull();
+  expect(() => buildIdentities(published.id)).toThrow("SolverDeploymentContractRequired");
+  expect(() => assertSolverRuntime(solverRelease(published.id))).toThrow("SolverRuntimeMismatch");
+  expect(() => assertSolverRuntime(solverRelease(archived.id))).toThrow("SolverRuntimeMismatch");
 });

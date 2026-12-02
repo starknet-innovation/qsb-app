@@ -17,7 +17,6 @@ export const QSB_SOURCES = [
  * take commitments and, at `finish`, only the preimages a withdrawal discloses (qsb-operations.ts).
  */
 export const QSB_METHODS = [
-  "generate",
   "adopt",
   "validate",
   "assemble",

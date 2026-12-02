@@ -50,7 +50,7 @@ PATTERNS = [
     (re.compile(r's3://[^\s/"\']+'), 's3://<bucket>'),
 ]
 # Values of these variables are shown in the summary; they're public (the app's /api/config serves them).
-SWITCHES = ['network', 'solver_release_id', 'mainnet_enabled', 'exact_submit_enabled', 'api_keys_enabled',
+SWITCHES = ['network', 'mainnet_enabled', 'exact_submit_enabled', 'api_keys_enabled',
             'webhook_dispatcher_enabled']
 MAX_ERROR_LINES = 60
 ENVIRONMENT = 'qsb-deploy'
@@ -96,8 +96,14 @@ def record(values):
     return [f'::add-mask::{v}' for v in values]
 
 
+# tfvars whose value names a resource without looking like one: the Runpod endpoint's ID is letters and digits only.
+OPAQUE_IDS = ['runpod_endpoint_id']
+
+
 def masks(tfvars_path):
-    return record(sorted({v for v in strings(json.loads(Path(tfvars_path).read_text())) if identifying(v)}))
+    tfvars = json.loads(Path(tfvars_path).read_text())
+    opaque = {tfvars[k] for k in OPAQUE_IDS if isinstance(tfvars.get(k), str) and len(tfvars[k]) >= 6}
+    return record(sorted({v for v in strings(tfvars) if identifying(v)} | opaque))
 
 
 def output_masks(outputs_path):

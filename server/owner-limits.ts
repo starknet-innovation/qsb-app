@@ -1,5 +1,5 @@
 import type { Job } from "../src/lib/model";
-import { gpuSpendLimits } from "./gpu-spend";
+import { SUBMISSION_RESERVATION_SECONDS } from "./gpu-spend";
 import { Conflict, type AtomicWrite, type Row, type Store } from "./store";
 
 /**
@@ -27,8 +27,8 @@ function positive(env: Env, name: string): number | null {
   return Number(value);
 }
 
-/** One paid submission's reservation. A smaller owner budget could never admit a withdrawal. */
-export const MIN_OWNER_GPU_SECONDS = Math.ceil(gpuSpendLimits.executionTimeoutMs / 1000);
+/** One submission's reservation. A smaller owner budget could never admit a withdrawal. */
+export const MIN_OWNER_GPU_SECONDS = SUBMISSION_RESERVATION_SECONDS;
 
 function gpuSeconds(env: Env): number | null {
   const max = positive(env, "QSB_OWNER_MAX_GPU_SECONDS");

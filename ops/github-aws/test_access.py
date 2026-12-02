@@ -21,11 +21,12 @@ def matches(action, patterns):
 
 class HumanAccess(unittest.TestCase):
     def setUp(self):
-        self.out = access(dict(
+        self.inventory = dict(
             account=ACCOUNT, region='eu-west-2', subject='repo:example/qsb:ref:refs/heads/main',
             state_bucket='qsb-test-state', distributions=['TESTCDN'], apis=['testapi'],
             origin_access_controls=['TESTOAC'], response_headers_policies=['TESTHEADERS'], api_functions=['qsb-test-api'],
-            operator_user='qsb-operator-user', gpu_vpc='vpc-0test'))
+            operator_user='qsb-operator-user')
+        self.out = access(self.inventory)
         self.operator = [s for d in self.out['operator']['policies'] for s in d['Statement']]
         self.viewonly = [s for d in self.out['viewonly']['policies'] for s in d['Statement']]
 
@@ -70,7 +71,7 @@ class HumanAccess(unittest.TestCase):
         inventory = dict(account=ACCOUNT, region='eu-west-2', subject='repo:example/qsb:ref:refs/heads/main',
                          state_bucket='qsb-test-state', distributions=['TESTCDN'], apis=['testapi'],
                          origin_access_controls=['TESTOAC'], response_headers_policies=['TESTHEADERS'], api_functions=['qsb-test-api'],
-                         gpu_vpc='vpc-0test', **extra)
+                         **extra)
         return access(inventory)
 
     def test_an_identity_center_permission_set_can_be_the_trusted_principal(self):
@@ -152,96 +153,59 @@ class HumanAccess(unittest.TestCase):
         self.assertEqual(self.sid(self.operator, 'NeverRemoveBoundaries')['Resource'],
                          [f'arn:aws:iam::{ACCOUNT}:role/qsb/runtime/*'])
 
-    def test_gpu_roles_require_the_gpu_boundary_and_limited_pass_role(self):
-        create = self.sid(self.operator, 'CreateBoundedGpuRoles')
-        self.assertEqual(create['Resource'], [f'arn:aws:iam::{ACCOUNT}:role/qsb/runtime/qsb-gpu-*'])
-        self.assertEqual(create['Condition'], {'StringEquals': {
-            'iam:PermissionsBoundary': f'arn:aws:iam::{ACCOUNT}:policy/qsb/bootstrap/qsb-gpu-boundary'}})
-        passing = self.sid(self.operator, 'PassGpuRoles')
-        self.assertEqual(passing['Condition'], {'StringEquals': {
-            'iam:PassedToService': ['ec2.amazonaws.com', 'ecs-tasks.amazonaws.com']}})
+    def test_operator_is_the_deploy_scope_plus_the_reconcile_key_and_guards_and_nothing_else(self):
+        from render import render
+        deploy = [s for s in render(self.inventory)['deploy']['Statement'] if s['Effect'] == 'Allow']
+        self.assertEqual([s for s in self.operator if s['Effect'] == 'Allow'],
+                         deploy + [self.sid(self.operator, 'ReconcileGpuProviderKey')])
+        self.assertEqual([s['Sid'] for s in self.operator if s['Effect'] == 'Deny'], [
+            'OnlyRequiredLambdaPrincipals', 'OnlyIamFunctionUrls', 'NoExternalResourcePolicies', 'ProtectAccessAnalyzer',
+            'ProtectBootstrapIdentities', 'NeverRemoveBoundaries', 'NoRoleChaining', 'NoStaticCredentialsOrUsers',
+            'NoIngressOrInstances'])
+        self.assertEqual(set(self.out), {'user', 'permission_set', 'viewonly', 'operator', 'runtime_boundary'})
+
+    def test_operator_reads_only_the_runpod_key_and_only_directly(self):
+        # Reconciliation runs as qsb-operator and reads the Runpod key itself; no other secret, no KMS decrypt.
+        secret = [(a, s) for a, s in self.allowed(self.operator) if a.startswith('secretsmanager:')]
+        # The deploy scope's only KMS grant reads the fee key's public key; nothing decrypts.
+        self.assertEqual({a for a, _ in self.allowed(self.operator) if a.startswith('kms:')}, {'kms:GetPublicKey'})
+        self.assertEqual(secret, [('secretsmanager:GetSecretValue', {
+            'Sid': 'ReconcileGpuProviderKey', 'Effect': 'Allow', 'Action': ['secretsmanager:GetSecretValue'],
+            'Resource': [f'arn:aws:secretsmanager:eu-west-2:{ACCOUNT}:secret:qsb/runpod-??????'],
+            'Condition': {'Bool': {'aws:ViaAWSService': 'false'}}})])
+        # The same for an Identity Center operator, and never for the view-only role.
+        sso = [s for d in self.sso(operator_sso_permission_set='QsbOperator')['operator']['policies'] for s in d['Statement']]
+        self.assertIn(self.sid(self.operator, 'ReconcileGpuProviderKey'), sso)
+        self.assertFalse(any(a.startswith('secretsmanager:') for a, _ in self.allowed(self.viewonly)))
+        self.assertTrue(matches('secretsmanager:GetSecretValue', self.denied(self.viewonly)))
+
+    def test_no_gpu_stack_services_are_granted_to_people(self):
+        gpu_services = {'batch', 'ecr', 'ecs', 'ec2', 'events'}
+        for action, statement in self.allowed(self.operator) + self.allowed(self.viewonly):
+            self.assertNotIn(action.split(':')[0], gpu_services, (action, statement['Sid']))
+        text = str(self.out)
+        for name in ('qsb-gpu', 'qsb-solver', 'gpu_vpc'):
+            self.assertNotIn(name, text)
+
+    def test_runtime_roles_need_the_runtime_boundary_and_limited_pass_role(self):
         for action, statement in self.allowed(self.operator):
             if action in ('iam:CreateRole', 'iam:PutRolePolicy', 'iam:AttachRolePolicy'):
-                self.assertIn('iam:PermissionsBoundary', statement['Condition']['StringEquals'], statement['Sid'])
-
-    def test_gpu_roles_can_only_carry_the_gpu_boundary(self):
-        # The inherited deploy grant (qsb-* with the runtime boundary) also matches qsb-gpu-*.
-        guard = self.sid(self.operator, 'GpuRolesOnlyWithGpuBoundary')
-        self.assertEqual(guard['Effect'], 'Deny')
-        self.assertEqual(guard['Resource'], [f'arn:aws:iam::{ACCOUNT}:role/qsb/runtime/qsb-gpu-*'])
-        self.assertEqual(set(guard['Action']), {'iam:CreateRole', 'iam:PutRolePermissionsBoundary', 'iam:PutRolePolicy',
-                                                'iam:AttachRolePolicy', 'iam:UpdateAssumeRolePolicy'})
-        self.assertEqual(guard['Condition'], {'StringNotEquals': {
-            'iam:PermissionsBoundary': f'arn:aws:iam::{ACCOUNT}:policy/qsb/bootstrap/qsb-gpu-boundary'}})
+                self.assertEqual(statement['Condition']['StringEquals']['iam:PermissionsBoundary'],
+                                 f'arn:aws:iam::{ACCOUNT}:policy/qsb/bootstrap/qsb-runtime-boundary', statement['Sid'])
+            if action == 'iam:PassRole':
+                self.assertEqual(statement['Condition'], {'StringEquals': {'iam:PassedToService': [
+                    'lambda.amazonaws.com', 'states.amazonaws.com', 'scheduler.amazonaws.com']}}, statement['Sid'])
+                self.assertEqual(statement['Resource'], [f'arn:aws:iam::{ACCOUNT}:role/qsb/runtime/qsb-*'])
 
     def test_operator_cannot_chain_into_other_roles(self):
         guard = self.sid(self.operator, 'NoRoleChaining')
         self.assertEqual((guard['Effect'], guard['Action'], guard['Resource']), ('Deny', ['sts:AssumeRole'], ['*']))
 
-    def test_smoke_jobs_and_role_passing_stay_exact(self):
-        smoke = self.sid(self.operator, 'GpuSmokeJobs')
-        self.assertEqual(smoke['Resource'], [f'arn:aws:batch:eu-west-2:{ACCOUNT}:job/*'])
-        self.assertEqual(smoke['Condition'], {'StringEquals': {'aws:ResourceTag/Project': 'qsb-gpu'}})
-        tags = self.sid(self.operator, 'GpuSmokeJobTags')
-        self.assertEqual(tags['Condition'], {'StringEquals': {'aws:RequestTag/Project': 'qsb-gpu'}})
-        passing = self.sid(self.operator, 'PassGpuRoles')
-        self.assertEqual((passing['Action'], passing['Resource']),
-                         (['iam:PassRole'], [f'arn:aws:iam::{ACCOUNT}:role/qsb/runtime/qsb-gpu-*']))
-        for action, statement in self.allowed(self.operator):
-            if action == 'iam:PassRole':
-                self.assertIn('iam:PassedToService', statement['Condition']['StringEquals'], statement['Sid'])
-                self.assertNotIn('*', statement['Resource'], statement['Sid'])
-
-    def test_network_objects_need_the_gpu_tag(self):
-        self.assertEqual(self.sid(self.operator, 'CreateTaggedSecurityGroup')['Condition'],
-                         {'StringEquals': {'aws:RequestTag/Project': 'qsb-gpu'}})
-        self.assertEqual(self.sid(self.operator, 'CreateTaggedLaunchTemplate')['Condition'],
-                         {'StringEquals': {'aws:RequestTag/Project': 'qsb-gpu'}})
-        manage = self.sid(self.operator, 'ManageGpuNetworkObjects')
-        self.assertEqual(manage['Condition'], {'StringEquals': {'aws:ResourceTag/Project': 'qsb-gpu'}})
-        self.assertFalse(any('Ingress' in a for a in manage['Action']))
-        for action, statement in self.allowed(self.operator):
-            if statement['Sid'] == 'SecurityGroupInGpuVpc':
-                self.assertEqual(statement['Resource'], [f'arn:aws:ec2:eu-west-2:{ACCOUNT}:vpc/vpc-0test'])
-            elif action.startswith('ec2:') and not action.startswith(('ec2:Describe', 'ec2:GetLaunchTemplateData')):
-                self.assertIn('Condition', statement, (action, statement['Sid']))
-            if action.startswith('ec2:Describe'):
-                self.assertEqual(statement['Condition'], {'StringEquals': {'aws:RequestedRegion': 'eu-west-2'}})
-
-    def test_paid_work_is_limited_to_the_qsb_queue(self):
-        batch = self.sid(self.operator, 'GpuBatch')
-        self.assertEqual(batch['Resource'], [
-            f'arn:aws:batch:eu-west-2:{ACCOUNT}:compute-environment/qsb-gpu',
-            f'arn:aws:batch:eu-west-2:{ACCOUNT}:job-queue/qsb-gpu',
-            f'arn:aws:batch:eu-west-2:{ACCOUNT}:job-definition/qsb-gpu-solver',
-            f'arn:aws:batch:eu-west-2:{ACCOUNT}:job-definition/qsb-gpu-solver:*'])
-        for action, statement in self.allowed(self.operator):
-            if action in ('batch:*', 'batch:SubmitJob'):
-                self.assertTrue(all('qsb-gpu' in r for r in statement['Resource']), statement['Sid'])
-
-    def test_gpu_boundary_covers_the_gpu_stack_and_nothing_paid(self):
-        boundary = self.out['gpu_boundary']['document']['Statement']
-        granted = [a for s in boundary for a in actions(s)]
-        # AmazonEC2ContainerServiceforEC2Role and the terraform/gpu job, execution and watchdog policies.
-        needed = ['ec2:DescribeTags', 'ecs:CreateCluster', 'ecs:DeregisterContainerInstance', 'ecs:DiscoverPollEndpoint',
-                  'ecs:Poll', 'ecs:RegisterContainerInstance', 'ecs:StartTelemetrySession',
-                  'ecs:UpdateContainerInstancesState', 'ecs:SubmitTaskStateChange', 'ecs:TagResource',
-                  'ecr:GetAuthorizationToken', 'ecr:BatchCheckLayerAvailability', 'ecr:GetDownloadUrlForLayer',
-                  'ecr:BatchGetImage', 'logs:CreateLogStream', 'logs:PutLogEvents', 's3:GetObject', 's3:PutObject',
-                  'batch:ListJobs', 'batch:DescribeJobs', 'batch:TerminateJob']
-        for action in needed:
-            self.assertTrue(matches(action, granted), action)
-        for action in ('batch:SubmitJob', 'ec2:RunInstances', 'iam:PassRole', 'secretsmanager:GetSecretValue', 's3:*'):
-            self.assertFalse(matches(action, granted), action)
-        inputs = self.sid(boundary, 'JobInputs')
-        self.assertEqual(inputs['Resource'], [f'arn:aws:s3:::qsb-gpu-{ACCOUNT}-eu-west-2-jobs/inputs/*'])
-
     def test_operator_cannot_add_external_resource_grants(self):
         guard = self.sid(self.operator, 'OnlyRequiredLambdaPrincipals')
         self.assertEqual((guard['Effect'], guard['Action'], guard['Resource']),
                          ('Deny', ['lambda:AddPermission'], ['*']))
-        self.assertEqual(guard['Condition'], {'StringNotEquals': {
-            'lambda:Principal': ['cloudfront.amazonaws.com', 'events.amazonaws.com']}})
+        self.assertEqual(guard['Condition'], {'StringNotEquals': {'lambda:Principal': ['cloudfront.amazonaws.com']}})
         guard = self.sid(self.operator, 'OnlyIamFunctionUrls')
         self.assertEqual((guard['Effect'], guard['Resource']), ('Deny', ['*']))
         self.assertEqual(set(guard['Action']), {'lambda:CreateFunctionUrlConfig', 'lambda:UpdateFunctionUrlConfig'})
@@ -249,7 +213,7 @@ class HumanAccess(unittest.TestCase):
                                               'Null': {'lambda:FunctionUrlAuthType': 'false'}})
         guard = self.sid(self.operator, 'NoExternalResourcePolicies')
         self.assertEqual((guard['Effect'], guard['Resource']), ('Deny', ['*']))
-        self.assertEqual(set(guard['Action']), {'dynamodb:PutResourcePolicy', 'ecr:SetRepositoryPolicy'})
+        self.assertEqual(guard['Action'], ['dynamodb:PutResourcePolicy'])
 
     def test_access_analyzer_is_readable_but_out_of_operator_reach(self):
         guard = self.sid(self.operator, 'ProtectAccessAnalyzer')
@@ -263,7 +227,6 @@ class HumanAccess(unittest.TestCase):
             self.assertLessEqual(len(docs) + len(self.out[role]['managed']), 10)
             for doc in docs:
                 self.assertLessEqual(size(doc), MANAGED_POLICY_LIMIT)
-        self.assertLessEqual(size(self.out['gpu_boundary']['document']), MANAGED_POLICY_LIMIT)
         self.assertLessEqual(size(self.out['user']['inline']), 2048)
         sids = [s['Sid'] for s in self.operator]
         self.assertEqual(len(sids), len(set(sids)))

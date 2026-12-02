@@ -5,8 +5,9 @@ type Run = (method: LocalQsbMethod, args?: string[]) => Promise<string>;
 /** Typed bridge calls over a runtime: this browser worker, or the Node SDK's loader. */
 export function qsbOperations(run: Run) {
   return {
-    async generateQsb(config: "A" | "PQB" = "A") {
-      return JSON.parse(await run(config === "PQB" ? "pqb_generate" : "generate")) as {
+    /** A new PQB vault's state. No deployment serves a new Config A vault, so none is generated. */
+    async generateQsb() {
+      return JSON.parse(await run("pqb_generate")) as {
         stateJson: string;
         publicStateJson: string;
         scriptHex: string;

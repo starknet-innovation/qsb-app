@@ -66,9 +66,9 @@ it("documents one mainnet pipeline through createApp, startWorkflow, and the coo
   expect(lambda).toContain("return createApp(records, { versionedAlias: true })");
   expect(app).toContain("await startWorkflow(job)");
   expect(workflow).toContain("function:${var.name}-coordinator");
-  // Three application Lambdas; the webhook dispatcher is added only by its own switch.
+  // Two application Lambdas; the webhook dispatcher is added only by its own switch.
   expect(releaseGate).toContain(
-    'toset(concat(["api", "coordinator", "reference"], var.webhook_dispatcher_enabled ? ["webhooks"] : []))',
+    'toset(concat(["api", "coordinator"], var.webhook_dispatcher_enabled ? ["webhooks"] : []))',
   );
   expect(releaseGate).not.toContain("provision_runtime");
   expect(release.mainnetEnabled).toBe(false);

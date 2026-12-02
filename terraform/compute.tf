@@ -39,22 +39,12 @@ resource "aws_iam_role_policy" "coordinator_records" {
     ]
   })
 }
-resource "aws_iam_role_policy" "batch" {
-  count = local.compute ? 1 : 0
-  role  = aws_iam_role.lambda["coordinator"].id
-  policy = jsonencode({ Version = "2012-10-17", Statement = [
-    { Effect = "Allow", Action = ["batch:DescribeJobs", "batch:DescribeJobDefinitions", "batch:DescribeJobQueues", "batch:DescribeComputeEnvironments", "batch:ListJobs"], Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = var.region } } },
-    { Effect = "Allow", Action = "batch:SubmitJob", Resource = [var.batch_job_queue, var.batch_job_definition] },
-    # Tagging on SubmitJob is authorized against the queue and job definition too, not only the new job.
-    { Effect = "Allow", Action = "batch:TagResource", Resource = ["arn:aws:batch:${var.region}:${var.aws_account_id}:job/*", var.batch_job_queue, var.batch_job_definition], Condition = { StringEquals = { "aws:RequestTag/Project" = "qsb-gpu" }, "ForAllValues:StringEquals" = { "aws:TagKeys" = ["Project", "QsbRequest", "InputSha256"] } } },
-    { Effect = "Allow", Action = ["batch:CancelJob", "batch:TerminateJob"], Resource = "arn:aws:batch:${var.region}:${var.aws_account_id}:job/*", Condition = { StringEquals = { "aws:ResourceTag/Project" = "qsb-gpu" } } },
-    { Effect = "Allow", Action = "s3:PutObject", Resource = "arn:aws:s3:::${var.batch_job_bucket}/inputs/*" },
-    { Effect = "Allow", Action = "s3:GetObject", Resource = "arn:aws:s3:::${var.batch_job_bucket}/outputs/*" }
-  ] })
-}
-resource "aws_iam_role_policy" "reference" {
+# Only the coordinator calls Runpod, so only it may read the Runpod API key, when a provider is configured, and only
+# with the credentials Lambda issues to it (lambda:SourceFunctionArn), as for the miner credential below.
+resource "aws_iam_role_policy" "runpod_credential" {
+  count  = local.compute ? 1 : 0
   role   = aws_iam_role.lambda["coordinator"].id
-  policy = jsonencode({ Version = "2012-10-17", Statement = [{ Effect = "Allow", Action = "lambda:InvokeFunction", Resource = aws_lambda_function.reference.arn }] })
+  policy = jsonencode({ Version = "2012-10-17", Statement = [{ Effect = "Allow", Action = "secretsmanager:GetSecretValue", Resource = var.runpod_api_key_secret_arn, Condition = { ArnLike = { "lambda:SourceFunctionArn" = "arn:aws:lambda:${var.region}:${var.aws_account_id}:function:${var.name}-coordinator" } } }] })
 }
 # Only the API calls MARA Slipstream, so only it may read the one miner credential, when configured, and only with
 # the credentials Lambda issues to it: they carry lambda:SourceFunctionArn, and a session of the API role assumed
@@ -80,19 +70,6 @@ resource "aws_iam_role_policy" "start" {
   role   = aws_iam_role.lambda["api"].id
   policy = jsonencode({ Version = "2012-10-17", Statement = [{ Effect = "Allow", Action = "states:StartExecution", Resource = local.workflow_arn }] })
 }
-resource "aws_lambda_function" "reference" {
-  function_name                  = "${var.name}-reference"
-  role                           = aws_iam_role.lambda["reference"].arn
-  runtime                        = "python3.13"
-  architectures                  = ["arm64"]
-  handler                        = "handler.handler"
-  filename                       = "${local.artifacts}/reference.zip"
-  source_code_hash               = filebase64sha256("${local.artifacts}/reference.zip")
-  timeout                        = 25
-  memory_size                    = 1024
-  reserved_concurrent_executions = var.lambda_concurrency
-  depends_on                     = [terraform_data.release, aws_iam_role_policy.logs]
-}
 resource "aws_lambda_function" "coordinator" {
   function_name                  = "${var.name}-coordinator"
   role                           = aws_iam_role.lambda["coordinator"].arn
@@ -105,9 +82,9 @@ resource "aws_lambda_function" "coordinator" {
   memory_size                    = 512
   reserved_concurrent_executions = var.lambda_concurrency
   environment {
-    variables = merge({ TABLE_NAME = aws_dynamodb_table.records.name, QSB_NETWORK = var.network, SOLVER_RELEASE_ID = local.solver_release_id, QSB_MAINNET_ENABLED = tostring(var.mainnet_enabled), REFERENCE_FUNCTION = aws_lambda_function.reference.function_name }, local.gpu_limit_env, local.owner_limit_env, local.compute ? { AWS_BATCH_JOB_QUEUE = var.batch_job_queue, AWS_BATCH_JOB_DEFINITION = var.batch_job_definition, AWS_BATCH_JOB_BUCKET = var.batch_job_bucket } : {})
+    variables = merge({ TABLE_NAME = aws_dynamodb_table.records.name, QSB_NETWORK = var.network, SOLVER_RELEASE_ID = local.solver_release_id, QSB_MAINNET_ENABLED = tostring(var.mainnet_enabled) }, local.gpu_limit_env, local.owner_limit_env, local.compute ? { RUNPOD_ENDPOINT_ID = var.runpod_endpoint_id, RUNPOD_API_KEY_SECRET_ARN = var.runpod_api_key_secret_arn, QSB_GRINDER_IMAGE = var.grinder_image, QSB_GRINDER_COMMIT = var.grinder_commit } : {})
   }
-  depends_on = [terraform_data.release, aws_iam_role_policy.logs, aws_iam_role_policy.coordinator_records, aws_iam_role_policy.reference, aws_iam_role_policy.batch]
+  depends_on = [terraform_data.release, aws_iam_role_policy.logs, aws_iam_role_policy.coordinator_records, aws_iam_role_policy.runpod_credential]
 }
 resource "aws_lambda_function" "api" {
   function_name                  = "${var.name}-api"

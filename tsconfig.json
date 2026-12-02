@@ -18,7 +18,6 @@
     "sdk",
     "scripts",
     "tests",
-    "ops/pqb-serving",
     "vite.config.ts",
     "playwright.config.ts"
   ],

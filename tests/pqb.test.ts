@@ -1,13 +1,11 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
-import vectors from "../contracts/pqb-ranked-v2.json";
 import reference from "./fixtures/pqb-reference.json";
-import { adoptPqb, assemblePqb, pqbPacket, pqbProblem, pqbPublicStateSchema, PQB_MAX_SCRIPTSIG } from "../src/lib/pqb";
+import { adoptPqb, assemblePqb, checkPqbHit, pqbPacket, pqbProblem, pqbPublicStateSchema, PQB_MAX_SCRIPTSIG } from "../src/lib/pqb";
 import { solutionSchema } from "../src/lib/solution";
 import { withdrawalSchema } from "../src/lib/model";
-import { pqbWorkRange } from "../server/pqb-search";
 import { pqbReference } from "../server/pqb-reference";
-import { comb, evaluate, parseStrictDer, solves } from "../src/pqb-core/grind";
+import { evaluate, parseStrictDer, problemFromPacket, problemTxt, solves } from "../src/pqb-core/grind";
 import { pinFields } from "../src/pqb-core/spend";
 import { buildLock } from "../src/pqb-core/lock";
 import { assemble } from "../src/pqb-core/spend";
@@ -62,10 +60,24 @@ describe("PQB generator and independent Python reference", () => {
 
   it("exports only the worker's public problem fields and refuses false or partial candidates", () => {
     const base = { action: "export", publicStateJson: generated.publicStateJson, manifest, stage: "pinning" };
-    expect(Object.keys(pqbReference(base)).sort()).toEqual(["problemBase64", "problemSha256"]);
+    const out = pqbReference(base) as { problemBase64: string; problemSha256: string; packetJson: string };
+    expect(Object.keys(out).sort()).toEqual(["packetJson", "problemBase64", "problemSha256"]);
+    // The problem is the one the exported packet derives, and neither carries the seed.
+    expect(Buffer.from(out.problemBase64, "base64").toString()).toBe(pqbProblem(generated.publicStateJson, manifest, 0));
+    expect(problemTxt(problemFromPacket(JSON.parse(out.packetJson)))).toBe(pqbProblem(generated.publicStateJson, manifest, 0));
+    // The packet, with the layout number and nonce-space size upstream's reader requires.
+    const { pqb_packet, nonce_space, ...packet } = JSON.parse(out.packetJson);
+    expect(packet).toEqual(JSON.parse(JSON.stringify(pqbPacket(generated.publicStateJson, manifest, 0))));
+    expect(pqb_packet).toBe(3);
+    expect(nonce_space).toMatch(/^[1-9][0-9]*$/);
+    expect(out.packetJson).not.toContain(reference.seed);
+    for (const field of ["seed", "s", "sigs", "preimages", "cosig", "privateKey"]) expect(out.packetJson).not.toContain(`"${field}":`);
     expect(() => pqbReference({ ...base, seed: reference.seed })).toThrow();
-    expect(() => pqbReference({ ...base, action: "verify", candidates: ["2147483648 500000000 0 0 0 1"] })).toThrow("CPU verification");
-    expect(pqbReference({ ...base, action: "verify", candidates: [] })).toEqual({ valid: false, derOnly: true });
+    // A line that fails a CPU gate, or isn't even a hit line, is refused, never thrown: the caller
+    // decides what a refused candidate means. Only a verdict with no accepted line says valid: false.
+    expect(() => checkPqbHit(pqbPacket(generated.publicStateJson, manifest, 0), "2147483648 500000000 0 0 0 1")).toThrow("CPU verification");
+    for (const candidates of [["2147483648 500000000 0 0 0 1"], ["not a hit line"], []])
+      expect(pqbReference({ ...base, action: "verify", candidates })).toEqual({ valid: false });
     expect(() => assemblePqb(generated.stateJson, manifest, { ...prior, pqb: { pinning: "2147483648 500000000 0 0 0 1" } })).toThrow("Incomplete");
   });
 
@@ -98,32 +110,5 @@ describe("PQB generator and independent Python reference", () => {
     expect(sig.at(-1)).toBe(1);
     expect(secp256k1.verify(sig.subarray(0, -1), legacySighashAll(out.tx, 1, lock.script), pk,
       { format: "der", prehash: false, lowS: true })).toBe(true);
-  });
-});
-
-describe("pqb-ranked-v2 partition", () => {
-  const appStage = (s: string) => s === "round0" ? "round1" : s === "round1" ? "round2" : s === "pinning" ? s : "unsupported";
-  it("matches every published valid solver vector", () => {
-    for (const v of vectors.cases) expect(pqbWorkRange(appStage(v.stage), v.attempt)).toEqual(v.range);
-    for (const v of vectors.invalid) {
-      // JSON.parse turns Python's 1.0 into JS's integer 1; JS emits it as 1 on the worker wire.
-      if (v.stage === "round1" && v.attempt === 1) continue;
-      expect(() => pqbWorkRange(appStage(v.stage), v.attempt as number)).toThrow();
-    }
-    expect(JSON.stringify({ attempt: 1.0 })).toBe('{"attempt":1}');
-  });
-  it("covers every round subset exactly once, including each short final unit", () => {
-    for (const [stage, n, t, count] of [["round1", 109, 8, 70], ["round2", 101, 9, 174]] as const) {
-      let end = 0n;
-      for (let attempt = 0; attempt < count; attempt++) {
-        const unit = pqbWorkRange(stage, attempt);
-        expect(BigInt(unit.start)).toBe(end); end += BigInt(unit.count);
-      }
-      expect(end).toBe(comb(n, t));
-      expect(() => pqbWorkRange(stage, count)).toThrow("exhausted");
-    }
-    const last = pqbWorkRange("pinning", 153391688);
-    expect(last.sequence! + last.sequenceCount! - 1).toBe(0xfffffffd);
-    expect(BigInt(last.start) + BigInt(last.count)).toBe(BigInt(vectors.shapes.pinning.sequenceCount) * 1200000000n);
   });
 });

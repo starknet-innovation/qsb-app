@@ -1,6 +1,6 @@
 # First mainnet withdrawal
 
-The first end-to-end QSB run, #22: one small deposit into a new vault, then a withdrawal from that vault, both on Bitcoin mainnet. It ran on the earlier eu-west-1 stack, through the Step Functions coordinator, AWS Batch GPUs and the CPU verifier ([README](../README.md#how-a-withdrawal-runs)).
+The first end-to-end QSB run, #22: one small deposit into a new vault, then a withdrawal from that vault, both on Bitcoin mainnet. It ran on the earlier eu-west-1 stack, through the Step Functions coordinator, AWS Batch GPUs and the CPU verifier of that code.
 
 ## On chain
 
@@ -40,7 +40,7 @@ These stay out of Git, like the other deployment settings and records (see the [
 
 ## Not confirmed here
 
-Both items are tracked under Open in [STATUS.md](STATUS.md#open).
+This record doesn't include:
 
 - **Image pull by digest:** that Batch pulled the solver image by digest. It would come from this run's Batch job record.
-- **Legal:** whether the redistribution approval covers the combined solver images; see the legal item in [STATUS.md](STATUS.md#open). It is still open and needs legal review.
+- **Legal:** whether the redistribution approval covered the combined solver images this run used. That needs legal review ([status](STATUS.md#open)).

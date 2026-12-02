@@ -38,35 +38,43 @@ variable "network" {
     error_message = "Set network to mainnet."
   }
 }
-variable "batch_job_queue" {
-  type    = string
-  default = ""
+variable "runpod_endpoint_id" {
+  description = "ID of the Runpod serverless endpoint the coordinator submits GPU searches to. An operator creates the endpoint (terraform/README.md, \"Runpod endpoint\"); Terraform creates nothing at Runpod. Set it with runpod_api_key_secret_arn, grinder_image and grinder_commit, or leave all four empty: without them the stack serves no solver release and refuses new withdrawals."
+  type        = string
+  default     = ""
   validation {
-    condition = var.batch_job_queue == "" || (
-      can(regex("^arn:aws:batch:[a-z0-9-]+:[0-9]{12}:job-queue/qsb-[a-z0-9-]+$", var.batch_job_queue)) &&
-      try(split(":", var.batch_job_queue)[3] == var.region && split(":", var.batch_job_queue)[4] == var.aws_account_id, false)
-    )
-    error_message = "Use an exact QSB AWS Batch binding in this stack's account and region."
+    condition     = var.runpod_endpoint_id == "" || can(regex(local.grinder_identifiers.endpointIdPattern, var.runpod_endpoint_id))
+    error_message = "Use the endpoint's ID (lowercase letters and digits), not its name or URL."
   }
 }
-variable "batch_job_definition" {
-  type    = string
-  default = ""
+variable "runpod_api_key_secret_arn" {
+  description = "Existing Secrets Manager secret qsb/runpod, created by an administrator in this account and region with the default aws/secretsmanager key and holding the Runpod API key as its plain string value. It can be read by the coordinator function, when it calls Runpod; by a qsb-operator session, for reconciliation; by the account administrator; and by anyone who can deploy runtime code to the coordinator. Terraform only references it: the value never enters state or plans."
+  type        = string
+  default     = ""
   validation {
-    condition = var.batch_job_definition == "" || (
-      can(regex("^arn:aws:batch:[a-z0-9-]+:[0-9]{12}:job-definition/qsb-[a-z0-9-]+:[0-9]+$", var.batch_job_definition)) &&
-      try(split(":", var.batch_job_definition)[3] == var.region && split(":", var.batch_job_definition)[4] == var.aws_account_id, false)
+    condition = var.runpod_api_key_secret_arn == "" || (
+      can(regex("^arn:aws:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:qsb/runpod-[A-Za-z0-9]{6}$", var.runpod_api_key_secret_arn)) &&
+      try(split(":", var.runpod_api_key_secret_arn)[3] == var.region && split(":", var.runpod_api_key_secret_arn)[4] == var.aws_account_id, false)
     )
-    error_message = "Use an exact QSB AWS Batch binding in this stack's account and region."
+    error_message = "Supply the full ARN of the qsb/runpod secret in this stack's account and region, or leave it empty."
   }
 }
-variable "batch_job_bucket" {
-  type    = string
-  default = ""
+variable "grinder_image" {
+  description = "The grinder worker image the Runpod endpoint runs, by digest, as .github/workflows/grinder-image.yml pushed it. Before every paid submission the coordinator requires the endpoint's own image, as Runpod's endpoint API reports it, to be exactly this one."
+  type        = string
+  default     = ""
   validation {
-    # The runtime boundary grants job input/output access to this bucket name only.
-    condition     = var.batch_job_bucket == "" || var.batch_job_bucket == "qsb-gpu-${var.aws_account_id}-${var.region}-jobs"
-    error_message = "Use this stack's account and region job bucket, qsb-gpu-<account>-<region>-jobs."
+    condition     = var.grinder_image == "" || can(regex(local.grinder_identifiers.grinderImagePattern, var.grinder_image))
+    error_message = "Use ghcr.io/starknet-innovation/qsb-app-grinder@sha256:<64 hex>: a digest, never a tag."
+  }
+}
+variable "grinder_commit" {
+  description = "The pqb commit grinder_image was built from: its io.starknet-innovation.qsb.pqb-commit label, also in the image workflow's job summary. It must equal the commit src/pqb-core/provenance.json pins; the coordinator receives it as QSB_GRINDER_COMMIT and submits nothing unless it equals the served release's grinder commit."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.grinder_commit == "" || var.grinder_commit == local.pqb_commit
+    error_message = "Use the pqb commit src/pqb-core/provenance.json pins, which the grinder image must have been built from, or leave it empty."
   }
 }
 variable "lambda_concurrency" {
@@ -134,15 +142,6 @@ variable "service_fee_enabled" {
   type        = bool
   default     = false
 }
-variable "solver_release_id" {
-  description = "Enrolled schema-v3 solver release served by the configured endpoint. Empty refuses new jobs."
-  type        = string
-  default     = ""
-  validation {
-    condition     = var.solver_release_id == "" || can(regex("^[a-z0-9][a-z0-9-]{0,127}$", var.solver_release_id))
-    error_message = "solver_release_id must be an enrolled release ID, not an image/tag or URL."
-  }
-}
 variable "mainnet_enabled" {
   description = "Enable mainnet funding/search routes and coordinator. Changing it needs the user's explicit approval (AGENTS.md); miner submission has a separate switch, exact_submit_enabled."
   type        = bool
@@ -174,11 +173,11 @@ variable "owner_max_active_jobs" {
   }
 }
 variable "owner_max_gpu_seconds" {
-  description = "GPU seconds one owner may reserve across all of its withdrawals, never refunded (QSB_OWNER_MAX_GPU_SECONDS). It only adds to the per-job cap in server/gpu-spend.json, and must cover at least one submission's reservation. Null: no owner budget."
+  description = "GPU seconds one owner may reserve across all of its withdrawals, never refunded (QSB_OWNER_MAX_GPU_SECONDS). It only adds to the per-withdrawal USD cap in server/gpu-spend.json, and must cover at least one submission's reservation: a worker start-up, the execution timeout and the idle wait. Null: no owner budget."
   type        = number
   default     = null
   validation {
-    condition     = var.owner_max_gpu_seconds == null ? true : var.owner_max_gpu_seconds >= ceil(local.gpu_spend.executionTimeoutMs / 1000) && var.owner_max_gpu_seconds <= 9007199254740991 && floor(var.owner_max_gpu_seconds) == var.owner_max_gpu_seconds
-    error_message = "Use an integer number of seconds of at least one submission's reservation (executionTimeoutMs in server/gpu-spend.json), or null for no owner budget."
+    condition     = var.owner_max_gpu_seconds == null ? true : var.owner_max_gpu_seconds >= local.submission_reservation_seconds && var.owner_max_gpu_seconds <= 9007199254740991 && floor(var.owner_max_gpu_seconds) == var.owner_max_gpu_seconds
+    error_message = "Use an integer number of seconds of at least one submission's reservation (maxInitSeconds + executionTimeoutMs / 1000 + maxIdleSeconds in server/gpu-spend.json), or null for no owner budget."
   }
 }

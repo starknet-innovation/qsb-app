@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import configAVault from "./fixtures/config-a-vault/vault.json" with { type: "json" };
 test("working surface, navigation, wallet absence and readiness", async ({
   page,
 }) => {
@@ -45,18 +46,17 @@ test("working surface, navigation, wallet absence and readiness", async ({
   });
   expect(paths.filter((p) => p === "/api" || p.startsWith("/api/"))).toEqual([]);
 });
-test("real browser QSB generation, backup encryption and restore", async ({
+test("real browser QSB validation, backup encryption and restore", async ({
   page,
 }) => {
   await page.goto("/");
-  const result = await page.evaluate(async () => {
+  const result = await page.evaluate(async (r) => {
     const qsbPath = "/src/lib/qsb.ts",
       backupPath = "/src/lib/backup.ts",
       provenancePath = "/src/lib/provenance.ts";
     const qsb = await import(qsbPath);
     const backup = await import(backupPath);
     const provenance = await import(provenancePath);
-    const r = await qsb.generateQsb();
     const digest = await qsb.validateRecovery(r.stateJson);
     const state = JSON.parse(r.stateJson);
     const publicState = JSON.parse(r.publicStateJson);
@@ -92,9 +92,10 @@ test("real browser QSB generation, backup encryption and restore", async ({
       publicSecrets: !!publicState.hors_secrets,
       encrypted: text.includes("hors_secrets"),
     };
-  });
+  }, configAVault);
+  expect(result.length).toBeLessThanOrEqual(10000);
   expect(result).toEqual({
-    length: 9923,
+    length: configAVault.scriptHex.length / 2,
     matches: true,
     hasSecrets: true,
     publicSecrets: false,
@@ -112,7 +113,7 @@ test("withdrawal dialog restores locally and saves the exact encrypted payout be
   ).address!;
   let vault: any, submitted: any;
   await page.route("**/v1/config", (route) =>
-    route.fulfill({ json: { network: "mainnet", operationsEnabled: true, solverReleaseId: "browser-served-test" } }),
+    route.fulfill({ json: { network: "mainnet", operationsEnabled: true, solverReleaseId: "browser-served-test", solverProtocol: "pqb-v1" } }),
   );
   await page.route("**/v1/rates", (route) =>
     route.fulfill({ json: { submit_fee_rate: 1 } }),

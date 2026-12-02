@@ -258,13 +258,18 @@ const jobFields = {
       .object({
         chunks: describe(z.number().int().nonnegative(), "GPU chunks seen finished, whatever the outcome."),
         failed: describe(z.number().int().nonnegative(), "Of those, chunks that failed, timed out or were cancelled."),
-        runMs: describe(z.number().int().nonnegative(), "Total time the chunks ran on a GPU: AWS Batch `stoppedAt` minus `startedAt`."),
-        queueMs: describe(z.number().int().nonnegative(), "Total time from submission to each chunk starting (or stopping, for a chunk that never started): queueing, instance start and image pull."),
-        unmeasured: describe(z.number().int().nonnegative(), "Chunks with a missing or out-of-order Batch time for either interval; their other times still count."),
+        runMs: describe(z.number().nonnegative(), "Total time the chunks executed on a GPU, as Runpod reports each job's `executionTime`."),
+        queueMs: describe(z.number().nonnegative(), "Total time the chunks waited for a worker, as Runpod reports each job's `delayTime`: queueing, worker start and image pull."),
+        unmeasured: describe(z.number().int().nonnegative(), "Chunks Runpod reported without one of the two times, including chunks whose record had expired; a time they do have still counts."),
       })
       .optional(),
-    "The AWS Batch time this withdrawal's GPU chunks took, measured from each finished chunk's Batch record. Absent until the first chunk finishes. A chunk is counted once a tick sees it finished; one still running when the search paused is counted when it's next polled.",
+    "The time this withdrawal's GPU chunks took, from each finished chunk's Runpod job record. Absent until the first chunk finishes. A chunk is counted once a tick sees it finished; one still running when the search paused is counted when it's next polled.",
   ),
+  gpuUsdPerHour: describe(z.number().positive().optional(), "Runpod's serverless list price in USD for one RTX 4090 for an hour, read once before this withdrawal's first paid GPU submission and used for all of them."),
+  gpuPriceReadAt: describe(z.string().optional(), "When `gpuUsdPerHour` was read."),
+  gpuCapSeconds: describe(z.number().int().nonnegative().optional(), "The most GPU seconds this withdrawal may reserve: the deployment's per-withdrawal USD cap divided by `gpuUsdPerHour`, frozen with the price. Each paid submission reserves a worker start-up, its execution timeout and the worker's idle wait after it, and none is refunded."),
+  grinderImage: describe(z.string().optional(), "The grinder image, by digest, the withdrawal's first paid GPU submission ran on. Every later submission needs the deployment to serve the same image; otherwise the withdrawal pauses with nothing submitted."),
+  grinderSha256: describe(z.string().optional(), "The sha256 of the grinder binary the withdrawal's first finished GPU unit reported. Every later unit must report the same."),
   revision: z.number().int(),
   txid: z.string().optional(),
   error: z.string().optional(),
@@ -378,7 +383,7 @@ const configResponse = z.object({
     z.string().nullable(),
     "The solver release this deployment serves, or null.",
   ),
-  solverProtocol: describe(z.enum(["qsb-config-a-v1", "pqb-v1"]).nullable(), "Protocol of the served solver, or null. A withdrawal requires a solver for its vault protocol."),
+  solverProtocol: describe(z.literal("pqb-v1").nullable(), "Protocol of the served solver, or null when none is served. Only PQB vaults are served."),
   exactSubmitEnabled: describe(
     z.boolean(),
     "Whether submission to the miner is switched on.",
@@ -659,6 +664,7 @@ const fundingMatch = source(["transaction-checks.ts | invalid"], {
 // A vault whose script another vault's reservation holds takes no deposit: the deposit routes
 // refuse it, and scriptFence refuses each deposit write it fences.
 const scriptHeld = source(["submit-funding.ts | scriptFence"], { 409: ["vault_script_registered"] });
+const notServed = { 409: ["vault_not_served"] } as const;
 const fundingExport = source(
   ["submit-funding.ts | exportFunding"],
   merge(writes, scriptHeld),
@@ -896,7 +902,7 @@ export const apiRoutes: readonly ApiRoute[] = [
     },
     errors: merge(writes, allowlisted, chainRead, {
       400: ["vault_invalid"],
-      409: ["vault_script_registered", "vault_script_paid", "vault_secrets_reused"],
+      409: ["vault_not_served", "vault_script_registered", "vault_script_paid", "vault_secrets_reused"],
     }),
   },
   {
@@ -938,7 +944,7 @@ export const apiRoutes: readonly ApiRoute[] = [
     responses: {
       201: { description: "The deposit was recorded.", schema: vaultResponse },
     },
-    errors: merge(chainLookup, writes, fundingMatch, allowlisted, scriptHeld, {
+    errors: merge(chainLookup, writes, fundingMatch, allowlisted, scriptHeld, notServed, {
       404: ["vault_not_found"],
       409: ["network_mismatch", "funding_intent_exists"],
       503: ["operations_disabled"],
@@ -960,7 +966,7 @@ export const apiRoutes: readonly ApiRoute[] = [
         schema: fundingSubmissionResponse,
       },
     },
-    errors: merge(deposit, allowlisted, scriptHeld, { 503: ["operations_disabled", "submit_disabled"] }),
+    errors: merge(deposit, allowlisted, scriptHeld, notServed, { 503: ["operations_disabled", "submit_disabled"] }),
   },
   {
     method: "get",
@@ -968,7 +974,7 @@ export const apiRoutes: readonly ApiRoute[] = [
     operationId: "getSignedFunding",
     summary: "Export the stored signed deposit",
     description:
-      "For manual submission on Slipstream. There's no chain lookup. Offered only while deposit submission is switched on.",
+      "For manual submission on Slipstream. There's no chain lookup. Offered only while deposit submission is switched on, and never for a Config A vault (409 `vault_not_served`).",
     auth: true,
     params: { id: vaultId },
     responses: {
@@ -982,7 +988,7 @@ export const apiRoutes: readonly ApiRoute[] = [
         }),
       },
     },
-    errors: merge(fundingExport, allowlisted, scriptHeld, {
+    errors: merge(fundingExport, allowlisted, scriptHeld, notServed, {
       404: ["signed_deposit_not_found"],
       503: ["submit_disabled"],
     }),
@@ -993,7 +999,7 @@ export const apiRoutes: readonly ApiRoute[] = [
     operationId: "resubmitFunding",
     summary: "Resend the stored signed deposit",
     description:
-      "Resends exactly the stored bytes, e.g. after an `uncertain` outcome. They can confirm only once; a second deposit is never created.",
+      "Resends exactly the stored bytes, e.g. after an `uncertain` outcome. They can confirm only once; a second deposit is never created. A Config A vault is refused (409 `vault_not_served`) before anything is sent.",
     auth: true,
     params: { id: vaultId },
     body: fundResubmitRequest,
@@ -1004,7 +1010,7 @@ export const apiRoutes: readonly ApiRoute[] = [
         schema: fundingSubmissionResponse,
       },
     },
-    errors: merge(deposit, allowlisted, scriptHeld, {
+    errors: merge(deposit, allowlisted, scriptHeld, notServed, {
       404: ["vault_not_found"],
       409: ["signed_deposit_not_found"],
       503: ["operations_disabled", "submit_disabled"],
@@ -1016,7 +1022,7 @@ export const apiRoutes: readonly ApiRoute[] = [
     operationId: "getVaultFunding",
     summary: "The deposit's chain status and transaction",
     description:
-      "Until a Slipstream deposit is mined the chain provider doesn't know it. Then the stored signed bytes stand in for `previousTxHex` and `status` is unconfirmed; they never count as confirmation. A vault whose script another vault holds gets no such stand-in: only the chain answers, so an unmined deposit is a 409 `chain_transaction_not_found`. The check also looks up the vault script's confirmed outputs and flags any beyond the recorded deposit, with a `deposit.stray_payment` event.",
+      "Until a Slipstream deposit is mined the chain provider doesn't know it. Then the stored signed bytes stand in for `previousTxHex` and `status` is unconfirmed; they never count as confirmation. A Config A vault, or a vault whose script another vault holds, gets no such stand-in: only the chain answers, so an unmined deposit is a 409 `chain_transaction_not_found`. The check also looks up the vault script's confirmed outputs and flags any beyond the recorded deposit, with a `deposit.stray_payment` event.",
     auth: true,
     params: { id: vaultId },
     responses: {

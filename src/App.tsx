@@ -31,7 +31,7 @@ import {
   AlertCircle,
 } from "lucide-react";
 import { api, authenticate, clearSession } from "./lib/api";
-import { NO_DEPOSIT, NO_DEPOSIT_SENT, registrationError } from "./lib/vault-registration";
+import { CONFIG_A_NO_DEPOSIT, CONFIG_A_NO_DEPOSIT_SENT, NO_DEPOSIT, NO_DEPOSIT_SENT, registrationError } from "./lib/vault-registration";
 import TransactionDialog from "./TransactionDialog";
 import WalletCheck from "./WalletCheck";
 import Costs from "./Costs";
@@ -175,7 +175,6 @@ export default function App() {
     [modal, setModal] = useState<"create" | "readiness" | null>(null),
     [step, setStep] = useState(1),
     [name, setName] = useState("My first vault"),
-    [vaultConfig, setVaultConfig] = useState<"A" | "PQB">("A"),
     [pass, setPass] = useState(""),
     [confirmPass, setConfirmPass] = useState(""),
     [recovery, setRecovery] = useState<Recovery>(),
@@ -598,7 +597,7 @@ export default function App() {
         );
       if (!name.trim()) throw new Error("Give your vault a name.");
       const gen = generation.current;
-      const data = await generateQsb(vaultConfig);
+      const data = await generateQsb();
       if (gen !== generation.current)
         throw new Error("Wallet changed during key generation.");
       const vault = withVaultConfiguration({
@@ -606,7 +605,7 @@ export default function App() {
         name: name.trim(),
         createdAt: new Date().toISOString(),
         network: NETWORK_ID,
-        config: vaultConfig,
+        config: "PQB",
         scriptHex: data.scriptHex,
         scriptHash: data.scriptHash,
         publicStateJson: data.publicStateJson,
@@ -918,7 +917,10 @@ export default function App() {
                     {vaults.map((v) => {
                       const job = jobs.find((j) => j.vaultId === v.id);
                       const key = `vault:${v.id}`;
-                      const stuck = v.status === "submitted" && resendable.has(v.id) && submissionOn;
+                      // A Config A vault takes no deposit, like one whose script another vault holds.
+                      const configA = v.config !== "PQB";
+                      const refused = configA || noDeposit.has(v.id);
+                      const stuck = v.status === "submitted" && resendable.has(v.id) && !refused && submissionOn;
                       const flagged = stray.find((p) => p.vaultId === v.id);
                       return (
                         <article className="vault-row" key={v.id}>
@@ -940,11 +942,11 @@ export default function App() {
                                 {v.configuration && ` · generator ${v.configuration.generatorCommit.slice(0, 7)}`}
                                 {v.funding && ` · deposit ${short(v.funding.txid)}:${v.funding.vout}`}
                               </p>
-                              {v.status === "unfunded" && noDeposit.has(v.id) && (
-                                <p className="vault-warning" role="status">{NO_DEPOSIT}</p>
+                              {v.status === "unfunded" && refused && (
+                                <p className="vault-warning" role="status">{configA ? CONFIG_A_NO_DEPOSIT : NO_DEPOSIT}</p>
                               )}
-                              {v.status === "submitted" && noDeposit.has(v.id) && (
-                                <p className="vault-warning" role="status">{NO_DEPOSIT_SENT}</p>
+                              {v.status === "submitted" && refused && (
+                                <p className="vault-warning" role="status">{configA ? CONFIG_A_NO_DEPOSIT_SENT : NO_DEPOSIT_SENT}</p>
                               )}
                               {flagged && (
                                 <p className="vault-warning" role="status">
@@ -988,12 +990,12 @@ export default function App() {
                                   Check now
                                 </button>
                               )}
-                              {v.status === "unfunded" && !noDeposit.has(v.id) && (
+                              {v.status === "unfunded" && !refused && (
                                 <button className="secondary" onClick={() => startTransaction(v)}>
                                   <ArrowDownLeft size={16} /> Deposit
                                 </button>
                               )}
-                              {v.status === "unfunded" && noDeposit.has(v.id) && (
+                              {v.status === "unfunded" && refused && (
                                 <button className="secondary" disabled>
                                   Takes no deposit
                                 </button>
@@ -1490,14 +1492,6 @@ export default function App() {
                     </div>
                   ) : (
                     <>
-                      <label>
-                        Vault protocol
-                        <select value={vaultConfig} onChange={e => setVaultConfig(e.target.value as "A" | "PQB")}>
-                          <option value="A">QSB Config A</option>
-                          <option value="PQB">PQB</option>
-                        </select>
-                      </label>
-                      {vaultConfig === "PQB" && <p className="field-hint">A PQB withdrawal requires a deployment serving an enrolled PQB solver release.</p>}
                       <label>
                         Vault name
                         <input

@@ -5,4 +5,16 @@ import d2 from "./qsb-solver-combined-aws-sm86-v0-3-0.json";
 import d3 from "./qsb-solver-pqb-aws-sm86-v0-1-0.json";
 import d4 from "./qsb-solver-pqb-aws-sm86-v0-2-0.json";
 import d5 from "./qsb-solver-v0-1-0.json";
-export default [d0, d1, d2, d3, d4, d5] as unknown[];
+/** Derived from src/pqb-core/provenance.json and contracts/pqb-grinder-v1.json. */
+export const grinderRelease = {
+  "schemaVersion": 4,
+  "id": "pqb-grinder-v1-e99da3d2ed5d",
+  "protocol": "pqb-v1",
+  "generatorCommit": "82c7cba684899e5a069f5f1baf4931c59111d345",
+  "searchVersion": "pqb-grinder-v1",
+  "searchContract": "53cee5961b806c271b4a7d4f942c8c1c8ad0e7bf779bb0375352c21ce8c841b4",
+  "grinderRepository": "https://github.com/fireblocks-labs/pqb",
+  "grinderCommit": "e99da3d2ed5d7e248bfdadb6f935ca837214572d",
+  "kernelCommit": "e99da3d2ed5d7e248bfdadb6f935ca837214572d"
+} as const;
+export default [d0, d1, d2, d3, d4, d5, grinderRelease] as unknown[];

@@ -1,15 +1,15 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 vi.mock("../src/lib/releases/registry.generated", async () => {
-  const { servedFixture, pqbFixture } = await import("./solver-fixture");
-  return { default: [servedFixture, pqbFixture] };
+  const { servedFixture, retiredFixture } = await import("./solver-fixture");
+  return { default: [servedFixture, retiredFixture] };
 });
-import { pqbFixture, servedFixture } from "./solver-fixture";
+import { retiredFixture, servedFixture } from "./solver-fixture";
 import { API, managedProviders, wallet, world } from "./sdk-fixture";
 import { QsbClient } from "../sdk/client";
 import { assertSolverPin, withVaultConfiguration } from "../src/lib/provenance";
 import { publicRuntime } from "../sdk/public-runtime";
 beforeEach(() => {
-  vi.stubEnv("SOLVER_RELEASE_ID", pqbFixture.id);
+  vi.stubEnv("SOLVER_RELEASE_ID", servedFixture.id);
   vi.stubGlobal("fetch", () => { throw new Error("Unexpected network request"); });
 });
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
@@ -28,12 +28,16 @@ it("registers and funds a public PQB descriptor, then journals its pinned withdr
   w.chain.mine(submitted.txid);
   await expect(client.deposits.prepare(vault.id, { amount: 1000n, feeRate: "2", utxos: [{ txid: owner.fundingTxid, vout: 1 }] })).rejects.toThrow("already has a deposit");
   const input = { vaultId: vault.id, destination: owner.address, helper: { txid: owner.fundingTxid, vout: 1 }, feeRate: "2", costAccepted: true as const };
-  vi.stubEnv("SOLVER_RELEASE_ID", servedFixture.id);
+  // A deployment set to a qsb-solver release serves no solver: nothing is journaled, reserved or created.
+  vi.stubEnv("SOLVER_RELEASE_ID", retiredFixture.id);
   await expect(client.withdrawals.create(input)).rejects.toThrow("different vault protocol");
   expect(manager.rows.size).toBe(0);
-  vi.stubEnv("SOLVER_RELEASE_ID", pqbFixture.id);
+  expect([...w.store.rows.values()].filter(r => r.pk.startsWith("OUTPOINT#") || r.sk.startsWith("JOB#"))).toHaveLength(0);
+  vi.stubEnv("SOLVER_RELEASE_ID", servedFixture.id);
+  await expect(client.withdrawals.create({ ...input, solverReleaseId: retiredFixture.id })).rejects.toThrow("differs from the requested one");
+  expect(manager.rows.size).toBe(0);
   const { job } = await client.withdrawals.create(input);
-  expect(assertSolverPin(job.solver!, vault).id).toBe(pqbFixture.id);
+  expect(assertSolverPin(job.solver!, vault).id).toBe(servedFixture.id);
   expect(manager.rows.get(`qsb-intent:mainnet:${vault.scriptHash}`)).toBe(JSON.stringify(job.manifest));
   for (const request of w.requests) {
     expect(request.body).not.toContain(seed); expect(request.body).not.toContain('"seed"');

@@ -33,6 +33,7 @@ import { Slipstream, MinerRejection } from "../server/providers";
 import { transactionId } from "../server/miner-inclusion";
 import { BITCOIN_NETWORK } from "../src/lib/network";
 import { fixtureVault, servedFixture } from "./solver-fixture";
+import { pqbVaultFields } from "./pqb-vault-fixture";
 import type { Job, PublicVault } from "../src/lib/model";
 
 // Synthetic owners, hosts and documentation-free public addresses only; no request leaves
@@ -175,19 +176,17 @@ describe("owner event log", () => {
     const f = await setup({ miner, exactSubmit: true });
     const a = await f.as(address);
     // Each vault its own script: a script takes one vault's deposit.
-    const scripts = ["51".repeat(100), "52".repeat(100)];
+    const fields = [pqbVaultFields(1), pqbVaultFields(2)];
     const deposit = (seed: number) => {
       const tx = new btc.Transaction({ allowUnknownOutputs: true, allowUnknownInputs: true, version: 2 });
       tx.addInput({ txid: new Uint8Array(32).fill(seed), index: 0, sequence: 0xfffffffe });
-      tx.addOutput({ amount: 50_000n, script: hex.decode(scripts[seed - 1]) });
+      tx.addOutput({ amount: 50_000n, script: hex.decode(fields[seed - 1].scriptHex) });
       return hex.encode(tx.toBytes(true, false));
     };
     const vaults = [crypto.randomUUID(), crypto.randomUUID()];
     for (const [i, id] of vaults.entries()) {
-      const scriptHex = scripts[i];
       await f.store.put({ pk: `OWNER#${address}`, sk: `VAULT#${id}`, version: 0, vault: {
-        id, scriptHex, config: "A", publicStateJson: JSON.stringify({ config: "A", full_script_hex: scriptHex }),
-        scriptHash: sha(Buffer.from(scriptHex, "hex").toString("latin1")), paymentAddress: address, network: "mainnet", status: "unfunded",
+        id, ...fields[i], paymentAddress: address, network: "mainnet", status: "unfunded",
       } });
     }
     vi.spyOn(miner, "credential").mockResolvedValue({} as never);
@@ -208,15 +207,14 @@ describe("owner event log", () => {
     const miner = new Slipstream("https://slipstream.test", async () => undefined);
     const f = await setup({ miner, exactSubmit: true });
     const a = await f.as(address);
-    const scriptHex = "51".repeat(100);
+    const { scriptHex } = pqbVaultFields();
     const tx = new btc.Transaction({ allowUnknownOutputs: true, allowUnknownInputs: true, version: 2 });
     tx.addInput({ txid: new Uint8Array(32).fill(4), index: 0, sequence: 0xfffffffe });
     tx.addOutput({ amount: 50_000n, script: hex.decode(scriptHex) });
     const raw = hex.encode(tx.toBytes(true, false));
     const id = crypto.randomUUID();
     await f.store.put({ pk: `OWNER#${address}`, sk: `VAULT#${id}`, version: 0, vault: {
-      id, scriptHex, config: "A", publicStateJson: JSON.stringify({ config: "A", full_script_hex: scriptHex }),
-      scriptHash: createHash("sha256").update(Buffer.from(scriptHex, "hex")).digest("hex"), paymentAddress: address, network: "mainnet", status: "unfunded",
+      id, ...pqbVaultFields(), paymentAddress: address, network: "mainnet", status: "unfunded",
     } });
     const order: string[] = [];
     const put = MemoryStore.prototype.put.bind(f.store);
@@ -389,7 +387,7 @@ describe("owner event log", () => {
   it("finishes a slow request's event work by the 28 s mark, even with a hanging table", async () => {
     vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
     const address = btc.Address(BITCOIN_NETWORK).encode({ type: "wpkh", hash: new Uint8Array(20) });
-    const scriptHex = "51".repeat(100);
+    const { scriptHex } = pqbVaultFields();
     const deposit = new btc.Transaction({ allowUnknownOutputs: true, allowUnknownInputs: true, version: 2 });
     deposit.addInput({ txid: new Uint8Array(32).fill(5), index: 0, sequence: 0xfffffffe });
     deposit.addOutput({ amount: 50_000n, script: hex.decode(scriptHex) });
@@ -405,8 +403,7 @@ describe("owner event log", () => {
     const a = await f.as(address);
     const id = crypto.randomUUID();
     await f.store.put({ pk: `OWNER#${address}`, sk: `VAULT#${id}`, version: 0, vault: {
-      id, scriptHex, config: "A", publicStateJson: JSON.stringify({ config: "A", full_script_hex: scriptHex }),
-      scriptHash: createHash("sha256").update(Buffer.from(scriptHex, "hex")).digest("hex"), paymentAddress: address, network: "mainnet", status: "unfunded",
+      id, ...pqbVaultFields(), paymentAddress: address, network: "mainnet", status: "unfunded",
     } });
     const put = MemoryStore.prototype.put.bind(f.store);
     vi.spyOn(f.store, "put").mockImplementation((row, expected, options) =>
@@ -513,7 +510,7 @@ describe("owner event log", () => {
 describe("the resend path", () => {
   it("records a submitted deposit the miner no longer has, after the resend decides, and nothing else changes", async () => {
     const address = btc.Address(BITCOIN_NETWORK).encode({ type: "wpkh", hash: new Uint8Array(20) });
-    const scriptHex = "51".repeat(100);
+    const { scriptHex } = pqbVaultFields();
     const tx = new btc.Transaction({ allowUnknownOutputs: true, allowUnknownInputs: true, version: 2 });
     tx.addInput({ txid: new Uint8Array(32).fill(3), index: 0, sequence: 0xfffffffe });
     tx.addOutput({ amount: 50_000n, script: hex.decode(scriptHex) });
@@ -524,8 +521,7 @@ describe("the resend path", () => {
       const a = await f.as(address);
       const id = crypto.randomUUID();
       await f.store.put({ pk: `OWNER#${address}`, sk: `VAULT#${id}`, version: 0, fundingRawTxHex: raw, fundingSubmission: "submitted", vault: {
-        id, scriptHex, config: "A", publicStateJson: JSON.stringify({ config: "A", full_script_hex: scriptHex }),
-        scriptHash: createHash("sha256").update(Buffer.from(scriptHex, "hex")).digest("hex"), paymentAddress: address, network: "mainnet", status: "submitted",
+        id, ...pqbVaultFields(), paymentAddress: address, network: "mainnet", status: "submitted",
         funding: { txid: transactionId(raw), vout: 0, value: "50000" },
       } });
       vi.spyOn(miner, "credential").mockResolvedValue({} as never);
@@ -549,7 +545,7 @@ describe("the resend path", () => {
 describe("error codes", () => {
   it("pass through the watched miner and the event recorder unchanged", async () => {
     const address = btc.Address(BITCOIN_NETWORK).encode({ type: "wpkh", hash: new Uint8Array(20) });
-    const scriptHex = "51".repeat(100);
+    const { scriptHex } = pqbVaultFields();
     const tx = new btc.Transaction({ allowUnknownOutputs: true, allowUnknownInputs: true, version: 2 });
     tx.addInput({ txid: new Uint8Array(32).fill(6), index: 0, sequence: 0xfffffffe });
     tx.addOutput({ amount: 50_000n, script: hex.decode(scriptHex) });
@@ -559,8 +555,7 @@ describe("error codes", () => {
     const a = await f.as(address);
     const vault = (status: string, id = crypto.randomUUID()) => ({
       pk: `OWNER#${address}`, sk: `VAULT#${id}`, version: 0, fundingRawTxHex: raw, vault: {
-        id, scriptHex, config: "A", publicStateJson: JSON.stringify({ config: "A", full_script_hex: scriptHex }),
-        scriptHash: createHash("sha256").update(Buffer.from(scriptHex, "hex")).digest("hex"), paymentAddress: address, network: "mainnet", status,
+        id, ...pqbVaultFields(), paymentAddress: address, network: "mainnet", status,
         ...(status === "submitted" ? { funding: { txid: transactionId(raw), vout: 0, value: "50000" } } : {}),
       },
     });
@@ -605,10 +600,18 @@ describe("operator notes", () => {
     }
     await store.atomicPut([{ row: { pk: "OWNER#owner-a", sk: "JOB#j", version: 0, job: { id: "j", status: "confirmed", stage: "verification" } } }]);
     await store.settle();
-    // Both places that list what the reconcile CLIs need.
+    // Both places that list what the reconcile CLIs need: each passage from its first sentence to the
+    // end of its list, and both markers must be found, so a reworded runbook fails here instead of
+    // the slice silently running to the end of the file.
+    const between = (start: string, end: string) => {
+      const from = runbook.indexOf(start), to = runbook.indexOf(end, from);
+      expect(from, start).toBeGreaterThanOrEqual(0);
+      expect(to, end).toBeGreaterThan(from);
+      return runbook.slice(from, to);
+    };
     const passages = [
-      runbook.slice(runbook.indexOf("The CLI needs GetItem"), runbook.indexOf("Batch DescribeJobs")),
-      runbook.slice(runbook.indexOf("This command records a conditional observation"), runbook.indexOf("It takes no transaction bytes")),
+      between("The CLI needs GetItem", "StartExecution on the configured workflow"),
+      between("This command records a conditional observation", "It takes no transaction bytes"),
     ];
     for (const passage of passages)
       for (const kind of [...touched].filter((k) => k !== "JOB" && k !== "TX"))

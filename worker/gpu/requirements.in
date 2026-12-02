@@ -1,0 +1,10 @@
+# The worker image's Python packages. requirements.txt is generated from this file (see README.md,
+# "Python dependencies"); never edit requirements.txt by hand.
+# The Runpod serverless SDK.
+runpod==2.4.0
+# The one runtime dependency of upstream's pqbitcoin package, at upstream's pin (pqb/pyproject.toml).
+coincurve==21.0.0
+# Upstream's build backend for pqbitcoin, at upstream's pins (pqb/pyproject.toml [build-system]), so the
+# package installs without build isolation and nothing is fetched unhashed.
+setuptools==75.8.0
+wheel==0.45.1

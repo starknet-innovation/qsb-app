@@ -5,7 +5,8 @@ import { generateQsb, lockQsb } from "../src/lib/qsb";
 import { encryptRecovery } from "../src/lib/backup";
 import type { PublicVault } from "../src/lib/model";
 import { withVaultConfiguration } from "../src/lib/provenance";
-// With `existing`, remounts that vault (after a reload) without generating a new one or a backup.
+// A new PQB vault, the only kind the dialog withdraws from. With `existing`, remounts that vault
+// (after a reload) without generating a new one or a backup.
 export async function mount(address: string, existing?: PublicVault) {
   if (existing) {
     render(address, existing);
@@ -18,7 +19,7 @@ export async function mount(address: string, existing?: PublicVault) {
     name: "Withdrawal browser fixture",
     createdAt: new Date().toISOString(),
     network: "mainnet",
-    config: "A",
+    config: "PQB",
     scriptHex: generated.scriptHex,
     scriptHash: generated.scriptHash,
     paymentAddress: address,
