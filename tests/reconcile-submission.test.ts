@@ -173,9 +173,9 @@ it("restarts polling with a new audited revision after attachment without granti
   expect((await job()).oneSubmissionAllowed).toBeUndefined();
   expect(await store.list(pk, "RECONCILIATION_REQUEST#")).toHaveLength(0);
 });
-it("refuses to assign a live provider ID already recorded on a different chunk", async () => {
+it.each([false, true])("refuses to assign a live provider ID already recorded on a different chunk (image hold: %s)", async (imageHold) => {
   const pending = await slot();
-  await change({ parallelSlots: [pending, {
+  await change({ grinderImageChanged: imageHold ? true : undefined, parallelSlots: [pending, {
     ...pending, attempt: 1, providerSubmission: identity(2), runpodId: "provider-1",
   }] });
   const saved = rows();
@@ -196,9 +196,27 @@ it("attaches and restarts the same reconciled ID under the image hold, for drain
   expect(await job()).toMatchObject({ status: "paused", grinderImageChanged: true, error: GRINDER_IMAGE_CHANGED,
     revision: 4, parallelSlots: [{ runpodId: "provider-1", providerSubmission: identity() }] });
   expect(await attach()).toMatchObject({ outcome: "provider-id", resubmitted: false });
+  expect(lookup.status).toHaveBeenCalledExactlyOnceWith("provider-1", identity(), startedAt);
   expect(resumePolling).toHaveBeenLastCalledWith(expect.objectContaining({ status: "paused", revision: 5 }));
   expect(await store.get(pk, ACTIVE_JOBS_SK)).toBeUndefined();
   expect(await store.list(pk, "RECONCILIATION#")).toHaveLength(2);
+});
+it("restarts an image-held drain using the ID from an ordinary paid submission", async () => {
+  const recorded = { ...(await slot()), runpodId: "provider-1" };
+  await change({ grinderImageChanged: true, error: GRINDER_IMAGE_CHANGED, parallelSlots: [recorded] });
+  resumePolling.mockResolvedValueOnce({ started: true });
+
+  expect(await run()).toMatchObject({ pollingStarted: true, resubmitted: false });
+  expect(await job()).toMatchObject({ status: "paused", grinderImageChanged: true, error: GRINDER_IMAGE_CHANGED,
+    revision: 4, parallelSlots: [recorded] });
+  expect(resumePolling).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    status: "paused", grinderImageChanged: true, revision: 4,
+  }));
+  expect(await store.list(pk, "RECONCILIATION#")).toHaveLength(1);
+  expect(await store.get(pk, ACTIVE_JOBS_SK)).toBeUndefined();
+  expect(lookup.status).not.toHaveBeenCalled();
+  expect(lookup.health).not.toHaveBeenCalled();
+  expect(lookup.prepareRun).not.toHaveBeenCalled();
 });
 it("records a non-acceptance under the image hold without allowing a replacement", async () => {
   await change({ grinderImageChanged: true });

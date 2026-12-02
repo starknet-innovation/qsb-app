@@ -145,14 +145,11 @@ export async function reconcileUnknownSubmission(input: {
   if (recordedSlots.length > 1 || (target && recordedSlots.length))
     throw new ReconciliationError("ProviderIdAlreadyAssigned");
   const [recordedSlot] = recordedSlots;
-  const prior = job.submissionReconciliation;
-  const drainRetry = job.status === "paused" && job.grinderImageChanged &&
-    decision.kind === "provider-id" && prior?.kind === "provider-id" &&
-    prior.providerId === decision.providerId && prior.revision === job.revision;
-  const reviewDrain = job.status === "paused" && job.reviewHeld === true;
+  const heldPause = job.status === "paused" && (job.reviewHeld === true || job.grinderImageChanged === true);
   const recorded = recordedSlot !== undefined && !recordedSlot.heldForReview &&
-    (job.status === "searching" || drainRetry || reviewDrain);
-  if (job.reviewHeld && !(reviewDrain && recorded))
+    (job.status === "searching" || heldPause);
+  const restartHeldDrain = heldPause && recorded;
+  if (job.reviewHeld && !restartHeldDrain)
     throw new ReconciliationError("ReviewHeldDrainRequiresKnownId");
   if (recorded) target = recordedSlot;
   if (
@@ -186,7 +183,7 @@ export async function reconcileUnknownSubmission(input: {
     throw new ReconciliationError("InvalidTime");
   // For a held drain restart the ID is already bound to the slot. The coordinator can
   // poll it even when Runpod has deleted the result and the slot must be drained as expired.
-  if (decision.kind === "provider-id" && !reviewDrain) {
+  if (decision.kind === "provider-id" && !restartHeldDrain) {
     const result = await lookup.status(decision.providerId, identity, target.submissionStartedAt);
     if (result.id !== decision.providerId)
       throw new ReconciliationError("ProviderIdMismatch");
@@ -234,7 +231,7 @@ export async function reconcileUnknownSubmission(input: {
     if (!recorded) {
       target.runpodId = decision.providerId;
     }
-    if (job.grinderImageChanged || reviewDrain) {
+    if (job.grinderImageChanged || restartHeldDrain) {
       job.status = "paused";
       job.error = job.reviewHeld ? REVIEW : GRINDER_IMAGE_CHANGED;
     } else if (!recorded) {
