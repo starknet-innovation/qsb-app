@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   /** The catalog price, read from a confirmation only when the withdrawal has none frozen. */
   gpuUsdPerHour: vi.fn(),
   confirm: vi.fn(),
+  endpointImage: vi.fn(),
   health: vi.fn(),
   run: vi.fn(),
   prepareRun: vi.fn(),
@@ -52,6 +53,7 @@ vi.mock("../server/compute-provider", () => ({
   computeConfigured: () => true,
   configuredCompute: async () => ({
     confirm: mocks.confirm,
+    endpointImage: mocks.endpointImage,
     health: mocks.health,
     prepareRun: mocks.prepareRun,
     status: mocks.status,
@@ -71,6 +73,7 @@ import { ProviderJobPending, UnreadableOutput } from "../server/compute";
 import { gpuSpendLimits, gpuSpendSchema, SUBMISSION_RESERVATION_SECONDS } from "../server/gpu-spend";
 import {
   GRINDER_IMAGE_CHANGED,
+  UNKNOWN_SUBMISSION,
   CONFIG_READ_NEEDS_MS,
   NETWORK_CHECK_MIN_MS,
   POST_NEEDS_MS,
@@ -178,6 +181,8 @@ beforeEach(() => {
   states = {};
   submitted = 0;
   process.env.QSB_GRINDER_COMMIT = servedFixture.grinderCommit;
+  vi.stubEnv("QSB_GRINDER_IMAGE", mocks.image);
+  mocks.endpointImage.mockImplementation(async () => mocks.image);
   mocks.parallelismLimit.mockImplementation(async () => mocks.parallelism);
   mocks.gpuUsdPerHour.mockImplementation(() => mocks.price);
   mocks.confirm.mockImplementation(async () => {
@@ -199,10 +204,11 @@ beforeEach(() => {
   mocks.prepareRun.mockImplementation(async (request) => {
     submitted++;
     return Object.assign(() => mocks.run(request.input), {
-      identity: { endpointId: "endpoint", requestToken: request.input.requestToken, inputSha256: request.inputSha256 },
+      identity: { ...slot(0).providerSubmission, requestToken: request.input.requestToken, inputSha256: request.inputSha256 },
     });
   });
 });
+afterEach(() => vi.unstubAllEnvs());
 
 it("uses a smaller provider capacity without exceeding the global GPU cap", async () => {
   mocks.parallelism = 2;
@@ -556,7 +562,7 @@ describe("tick deadline", () => {
     mocks.prepareRun.mockImplementation(async (request) => {
       remaining = POST_NEEDS_MS - 1;
       return Object.assign(() => mocks.run(request.input), {
-        identity: { endpointId: "endpoint", requestToken: request.input.requestToken, inputSha256: request.inputSha256 },
+        identity: { ...slot(0).providerSubmission, requestToken: request.input.requestToken, inputSha256: request.inputSha256 },
       });
     });
     expect(await tick()).toMatchObject({ done: false });
@@ -1046,6 +1052,8 @@ describe("frozen GPU price", () => {
     await seed();
     await seed({}, "other-job");
     await handler(event);
+    states["compute-1"] = { status: "FAILED" };
+    await handler(event);
     mocks.price = 2;
     await handler({ ...event, jobId: "other-job" });
     expect(await saved()).toMatchObject({ gpuUsdPerHour: 1.34, gpuCapSeconds: CAP });
@@ -1249,12 +1257,18 @@ it("writes no event row before the tick's last paid POST", async () => {
     await put(row, expected, options);
     if (row.sk.startsWith("EVENT#")) order.push("event");
   });
+  const atomicPut = MemoryStore.prototype.atomicPut.bind(memory);
+  const writes = vi.spyOn(memory, "atomicPut").mockImplementation(async (rows) => {
+    await atomicPut(rows);
+    for (const { row } of rows) if (row.sk.startsWith("EVENT#")) order.push("event");
+  });
   mocks.run.mockImplementation(async () => {
     order.push("POST");
     return { id: `compute-${submitted}` };
   });
   await handler(event);
   puts.mockRestore();
+  writes.mockRestore();
   expect(order.filter((step) => step === "POST")).toHaveLength(4);
   expect(order.slice(0, order.lastIndexOf("POST"))).not.toContain("event");
   expect(order.at(-1)).toBe("event");
@@ -1603,6 +1617,56 @@ describe("grinder image", () => {
     expect(mocks.run).toHaveBeenCalledOnce();
     expect(await saved()).toMatchObject({ status: "searching", grinderImage: mocks.image, gpuBudgetReservedSeconds: 4 * UNIT });
   });
+
+  it("does not anchor a replacement deployment's binary or credit its empty range", async () => {
+    await seed({ grinderImage: OTHER, status: "searching", parallelSlots: [slot(0)] });
+    states.c0 = output("pinning", 0);
+    expect(await handler(event)).toMatchObject({ done: true });
+    const job = await saved();
+    expect(job).toMatchObject({ status: "paused", error: GRINDER_IMAGE_CHANGED, grinderImageChanged: true,
+      grinderImage: OTHER, attempt: 0, completedAttempts: [], parallelSlots: [] });
+    expect(job.grinderSha256).toBeUndefined();
+    expect(mocks.endpointImage).not.toHaveBeenCalled();
+    expect(mocks.run).not.toHaveBeenCalled();
+  });
+
+  it("keeps an uncertain submission reconcilable when the deployment image changed", async () => {
+    await seed({ grinderImage: OTHER, status: "searching", parallelSlots: [slot(0, "pinning", null)] });
+    expect(await handler(event)).toMatchObject({ done: true });
+    expect(await saved()).toMatchObject({ status: "paused", error: UNKNOWN_SUBMISSION, grinderImageChanged: true });
+    expect(mocks.run).not.toHaveBeenCalled();
+  });
+
+  it("detects endpoint-only drift before a final hit could reach authorization", async () => {
+    const solution = { ...pinned, round1: [0, 1, 2, 3, 4, 5, 6, 7], pqb: { pinning: PIN, round0: "0,1,2,3,4,5,6,7 0 0 0 1" } };
+    const hit = "0,1,2,3,4,5,6,7,8 0 0 0 1";
+    await seed({ status: "searching", stage: "round2", solution, parallelSlots: [slot(0, "round2")] });
+    states.c0 = output("round2", 0, [hit]);
+    mocks.cpu.mockResolvedValue({ valid: true, candidate: hit, indices: [8, 9, 10, 11, 12, 13, 14, 15, 16] });
+    mocks.endpointImage.mockResolvedValue(OTHER);
+    expect(await handler(event)).toMatchObject({ done: false });
+    expect(await saved()).toMatchObject({ status: "paused", error: GRINDER_IMAGE_CHANGED, grinderImageChanged: true,
+      grinderImage: mocks.image, stage: "round2", parallelSlots: [{ runpodId: "c0" }] });
+    expect(mocks.endpointImage).toHaveBeenCalledOnce();
+    expect(mocks.cpu).not.toHaveBeenCalled();
+    expect(mocks.run).not.toHaveBeenCalled();
+  });
+
+  it.each([new ProviderRateLimited(), new Error("ProviderImageUnconfirmed")])(
+    "defers credit and paid submissions if the endpoint image read fails with %s", async (error) => {
+      await seed({ status: "searching", parallelSlots: [slot(0)] });
+      states.c0 = output("pinning", 0);
+      mocks.endpointImage.mockRejectedValueOnce(error);
+      const next = await handler(event);
+      expect(next).toMatchObject({ done: false, waitSeconds: error instanceof ProviderRateLimited ? 15 : 5 });
+      expect(await saved()).toMatchObject({ status: "searching", attempt: 0, parallelSlots: [{ runpodId: "c0" }] });
+      expect((await saved()).grinderSha256).toBeUndefined();
+      expect(mocks.cpu).not.toHaveBeenCalled();
+      expect(mocks.run).not.toHaveBeenCalled();
+      await handler({ ...event, polls: 1 });
+      expect(await saved()).toMatchObject({ attempt: 1, grinderSha256: "d".repeat(64) });
+    },
+  );
 });
 
 describe("start-up time", () => {
@@ -1805,6 +1869,19 @@ describe("the endpoint's queue, shared by every withdrawal", () => {
     expect(mocks.run.mock.calls.map((c) => c[0].attempt)).toEqual([1, 2, 3]);
   });
 
+  it("keeps the endpoint slot of an uncertain POST across withdrawals before health reports it", async () => {
+    const other = { ...event, jobId: "competing-withdrawal" };
+    await seed();
+    await seed({}, other.jobId);
+    mocks.parallelism = 1;
+    mocks.run.mockRejectedValueOnce(new Error("lost submit response"));
+    await expect(handler(event)).rejects.toThrow("lost submit response");
+    expect(await handler(other)).toMatchObject({ done: false, waitSeconds: 15 });
+    expect(mocks.run).toHaveBeenCalledOnce();
+    expect(await saved()).toMatchObject({ gpuBudgetReservedSeconds: UNIT, parallelSlots: [{ attempt: 0 }] });
+    expect(await saved(other.jobId)).toMatchObject({ gpuBudgetReservedSeconds: 0, parallelSlots: [] });
+  });
+
   it("waits, without pausing, when the health read is rate limited", async () => {
     await seed();
     mocks.health.mockImplementation(async () => {
@@ -1884,6 +1961,36 @@ describe("a held GPU-candidate review", () => {
         : asked++ === 0 ? { valid: false } : { valid: true, candidate: H1, indices });
   };
 
+  it("persists the hold and operator-only evidence before a later slot can fail the tick", async () => {
+    await seed({ status: "searching", stage: "round2", solution, parallelSlots: [slot(0, "round2"), slot(1, "round2")] });
+    states.c0 = output("round2", 0, [R1]);
+    states.c1 = () => { throw new Error("ProviderStatusUnavailable"); };
+    await expect(handler(event)).rejects.toThrow("ProviderStatusUnavailable");
+    const row = await store.get(pk, sk);
+    expect(row?.job).toMatchObject({ status: "paused", reviewHeld: true, error: REVIEW,
+      attempt: 0, parallelSlots: [{ runpodId: "c0", heldForReview: true }, { runpodId: "c1" }] });
+    expect(row?.job).not.toHaveProperty("gpuReviewEvidence");
+    expect(row?.gpuReviewEvidence).toEqual([{ runpodId: "c0", stage: "round2", attempt: 0,
+      grinderSha256: "d".repeat(64), candidates: [R1], solution }]);
+    expect(mocks.run).not.toHaveBeenCalled();
+  });
+
+  it("saves the hold over a concurrent owner pause of the same paid slot", async () => {
+    await seed({ status: "searching", stage: "round2", solution, parallelSlots: [slot(0, "round2")] });
+    states.c0 = output("round2", 0, [R1]);
+    mocks.cpu.mockImplementationOnce(async () => {
+      const current = (await store.get(pk, sk))!;
+      await store.put({ ...current, version: current.version + 1,
+        job: { ...current.job as Job, status: "paused", error: "Paused by owner." } }, current.version);
+      return { valid: false };
+    });
+    await expect(handler(event)).rejects.toBeInstanceOf(Conflict);
+    const row = await store.get(pk, sk);
+    expect(row?.job).toMatchObject({ status: "paused", reviewHeld: true, error: REVIEW,
+      parallelSlots: [{ runpodId: "c0", heldForReview: true }] });
+    expect(row?.gpuReviewEvidence).toMatchObject([{ candidates: [R1] }]);
+  });
+
   it("survives a hit that finishes the search on a later tick: never cleared, never polled, never authorized", async () => {
     await seed({ status: "searching", stage: "round2", solution, parallelSlots: [slot(0, "round2"), slot(1, "round2")] });
     mocks.parallelism = 2;
@@ -1929,6 +2036,25 @@ describe("a held GPU-candidate review", () => {
     expect(job.parallelSlots).toMatchObject([{ runpodId: "c0", heldForReview: true }]);
     // The status alone doesn't publish the result while the review is held.
     expect(() => coordinatorPublicSolvedResult({ ...job, solution } as Job)).toThrow("Coordinator has not published a solved result.");
+  });
+});
+
+describe("a rate-limited drain without a verifier", () => {
+  it.each([
+    ["terminal", { status: "confirmed", stage: "verification", parallelSlots: [slot(0)] }],
+    ["paused with an unknown submission", {
+      status: "paused", error: "Submission outcome unknown.", parallelSlots: [slot(0), slot(1, "pinning", null)],
+    }],
+  ] as [string, Partial<Job>][])("retries its only known slot when %s", async (_, job) => {
+    await seed(job);
+    mocks.status.mockRejectedValueOnce(new ProviderRateLimited());
+    const next = await handler(event);
+    expect(next).toMatchObject({ done: false, waitSeconds: 15 });
+    expect((await saved()).parallelSlots).toContainEqual(expect.objectContaining({ runpodId: "c0" }));
+    states.c0 = { status: "CANCELLED" };
+    expect(await handler({ ...event, polls: 1 })).toMatchObject({ done: true });
+    expect(mocks.status).toHaveBeenCalledTimes(2);
+    expect(mocks.run).not.toHaveBeenCalled();
   });
 });
 

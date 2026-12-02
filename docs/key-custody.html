@@ -232,7 +232,7 @@
   </div>
   <div class="cell service">
     <div class="step">Reserves the vault and any helper outpoint atomically, then the coordinator runs the search. It reads the Runpod API key from Secrets Manager; of the service's functions only the coordinator can, and an operator session can, to reconcile an unknown submission.<br><span class="chip cred">Runpod API key</span></div>
-    <div class="step">A hit used as a solution must pass independent CPU verification. The coordinator's PQB reference re-derives every returned hit through the canonical transaction and FindAndDelete before selecting a full solution.<br><span class="chip pub">solution</span></div>
+    <div class="step">A hit used as a solution must pass independent CPU verification. The coordinator's PQB reference re-derives every returned hit through the canonical transaction and FindAndDelete before selecting a full solution. A refusal holds the unit and saves its bounded public candidates and verification context for the operator.<br><span class="chip pub">solution</span></div>
   </div>
   <div class="cell service lane-end">
     <div class="step">Checks the exact spend (inputs, single output, amount, fee) and runs Bitcoin Core's consensus check on the signed bytes.</div>

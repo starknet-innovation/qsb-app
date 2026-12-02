@@ -33,17 +33,19 @@ writeFileSync(new URL("../src/lib/search-contracts.generated.ts", import.meta.ur
 // The served release: upstream's grinder at the vendored pqb commit, under the pqb-grinder-v1 contract.
 const pqb = JSON.parse(readFileSync(new URL("../src/pqb-core/provenance.json", import.meta.url), "utf8"));
 const searchVersion = "pqb-grinder-v1";
-// The release-ID formula is server/grinder-identifiers.json's, as in terraform/data.tf and terraform/scripts/build.mjs.
+// Terraform independently checks this identity against the pin and canonical contract during planning.
 const ids = JSON.parse(readFileSync(new URL("../server/grinder-identifiers.json", import.meta.url), "utf8"));
 if (ids.releaseIdPrefix !== `${searchVersion}-` || !new RegExp(ids.grinderCommitPattern).test(pqb.commit))
   throw new Error("Release-ID prefix or pinned pqb commit doesn't fit server/grinder-identifiers.json");
+const searchContract = contracts[searchVersion];
+const releaseHash = createHash("sha256").update(JSON.stringify([pqb.commit, searchContract])).digest("hex");
 const grinder = {
   schemaVersion: 4,
-  id: `${ids.releaseIdPrefix}${pqb.commit.slice(0, ids.releaseIdCommitLength)}`,
+  id: `${ids.releaseIdPrefix}${releaseHash}`,
   protocol: "pqb-v1",
   generatorCommit: pqb.constructions.v1,
   searchVersion,
-  searchContract: contracts[searchVersion],
+  searchContract,
   grinderRepository: pqb.repository,
   grinderCommit: pqb.commit,
   kernelCommit: pqb.commit,

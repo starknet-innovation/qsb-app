@@ -54,16 +54,15 @@ from those digests, and records them in the image's labels: the build stage's in
 `ghcr.io/starknet-innovation/qsb-app-grinder` by digest, attests its build provenance, and prints
 the image reference `ghcr.io/starknet-innovation/qsb-app-grinder@sha256:...`, the pqb commit and
 both resolved base images in the job summary. A deployment sets the reference as `grinder_image`
-(`QSB_GRINDER_IMAGE`) and the commit as `grinder_commit` (`QSB_GRINDER_COMMIT`). It runs on
-pushes to `main` that change this directory, `src/pqb-core/provenance.json` or the workflow
-itself, and on manual dispatch from `main`. On a pull request that changes any of these, the
-`worker-image` job of `.github/workflows/pull-request.yml` runs the same build without pushing.
+(`QSB_GRINDER_IMAGE`) and the commit as `grinder_commit` (`QSB_GRINDER_COMMIT`). An operator
+[dispatches publication from `main`](../../docs/GRINDER.md#worker-image) with
+`legal_clearance_confirmed=true` after legal review clears redistribution. Pull requests
+that change this directory, the provenance pin or the publication workflow run the same
+build without pushing it.
 
-Runpod pulls the image from GHCR as a public package, without a registry credential: the endpoint
-has no `registry` set, and the coordinator refuses an endpoint that has one. Making the
-`qsb-app-grinder` package public is a one-time step by a `starknet-innovation` organization
-administrator after its first push; whether it may be published is an open legal question
-([status](../../docs/STATUS.md#open)).
+A `starknet-innovation` organization administrator makes the package public after its
+first push. Runpod pulls the public image from GHCR without a registry credential. The
+coordinator requires the endpoint's `registry` to be unset.
 
 ### Python dependencies
 

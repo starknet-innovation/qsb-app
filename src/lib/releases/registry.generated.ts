@@ -8,7 +8,7 @@ import d5 from "./qsb-solver-v0-1-0.json";
 /** Derived from src/pqb-core/provenance.json and contracts/pqb-grinder-v1.json. */
 export const grinderRelease = {
   "schemaVersion": 4,
-  "id": "pqb-grinder-v1-e99da3d2ed5d",
+  "id": "pqb-grinder-v1-94f757e03dd4e97d136ce7af8cd7fc7dede04ab9485f48d844c6912abaaa9ee6",
   "protocol": "pqb-v1",
   "generatorCommit": "82c7cba684899e5a069f5f1baf4931c59111d345",
   "searchVersion": "pqb-grinder-v1",

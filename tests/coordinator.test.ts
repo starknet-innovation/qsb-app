@@ -50,6 +50,7 @@ vi.mock("../server/compute-provider", () => ({
   computeConfigured: () => mocks.configured,
   configuredCompute: async () => ({
     confirm: mocks.confirm,
+    endpointImage: async () => mocks.image,
     health: mocks.health,
     prepareRun: mocks.prepareRun,
     status: mocks.status,
@@ -168,6 +169,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   process.env.SOLVER_RELEASE_ID = "served-test";
   process.env.QSB_GRINDER_COMMIT = servedFixture.grinderCommit;
+  vi.stubEnv("QSB_GRINDER_IMAGE", mocks.image);
   mocks.parallelismLimit.mockImplementation(async () => 1);
   mocks.gpuUsdPerHour.mockImplementation(() => 1.34);
   mocks.confirm.mockImplementation(async () => {
@@ -180,10 +182,11 @@ beforeEach(() => {
   mocks.run.mockImplementation(async () => ({ id: "compute-1" }));
   mocks.prepareRun.mockImplementation(async (request) =>
     Object.assign(() => mocks.run(request.input), {
-      identity: { endpointId: "endpoint", requestToken: request.input.requestToken, inputSha256: request.inputSha256 },
+      identity: { ...slot().providerSubmission, requestToken: request.input.requestToken, inputSha256: request.inputSha256 },
     }),
   );
 });
+afterEach(() => vi.unstubAllEnvs());
 it("does not submit a paused unknown job that already has one later submission allowed", async () => {
   await seed({
     status: "paused",
@@ -734,7 +737,8 @@ it("persists the request identity in the same paid intent before the provider PO
   mocks.run.mockImplementationOnce(async (input) => {
     const job = await saved();
     identity = job.parallelSlots![0].providerSubmission;
-    expect(identity).toEqual({ endpointId: "endpoint", requestToken: input.requestToken, inputSha256: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    expect(identity).toEqual({ ...slot().providerSubmission, requestToken: input.requestToken,
+      inputSha256: expect.stringMatching(/^[a-f0-9]{64}$/) });
     expect(job).toMatchObject({ status: "searching", computeProvider: "runpod-serverless", gpuSubmissions: 1, gpuBudgetReservedSeconds: UNIT });
     throw Error("lost response");
   });
@@ -835,26 +839,31 @@ describe("owner events and webhooks", () => {
     expect(mocks.transport).toHaveBeenCalledTimes(1);
   });
 
-  it("uses only GetItem and PutItem on the owner's OWNER# and WEBHOOK# rows, as the coordinator role allows", async () => {
+  it("reads and writes only the owner's and Runpod admission records, as the coordinator role allows", async () => {
     await seed();
     await registerWebhook(store, event.owner, { url: "https://hooks.example.com/" }, mocks.resolve);
     mocks.transport.mockResolvedValue({ status: 500 });
     const memory = store as MemoryStore;
     const puts = vi.spyOn(memory, "put"),
       gets = vi.spyOn(memory, "get");
-    const other = [vi.spyOn(memory, "list"), vi.spyOn(memory, "atomicPut"), vi.spyOn(memory, "delete")];
+    const atomicPut = vi.spyOn(memory, "atomicPut");
+    const other = [vi.spyOn(memory, "list"), vi.spyOn(memory, "delete")];
     await handler(event);
     expect(mocks.run).toHaveBeenCalledOnce();
     expect(mocks.transport).toHaveBeenCalledTimes(1);
     for (const spy of other) expect(spy).not.toHaveBeenCalled();
     const keys = [...puts.mock.calls.map(([row]) => row.pk), ...gets.mock.calls.map(([key]) => key)];
     const webhooks = `WEBHOOK#${event.owner}`;
-    expect(new Set(keys)).toEqual(new Set([pk, webhooks]));
-    for (const key of [pk, webhooks]) {
+    const admission = "SYSTEM#RUNPOD#endpoint";
+    expect(new Set(keys)).toEqual(new Set([pk, webhooks, admission]));
+    expect(atomicPut).toHaveBeenCalledOnce();
+    expect(atomicPut.mock.calls[0][0].map(({ row }) => row.pk)).toEqual([pk, admission]);
+    for (const key of [pk, webhooks, admission]) {
       expect(decideAppRoleAccess("dynamodb:PutItem", [key], "coordinator")).toBe("allow");
       expect(decideAppRoleAccess("dynamodb:GetItem", [key], "coordinator")).toBe("allow");
     }
-    for (const spy of [puts, gets, ...other]) spy.mockRestore();
+    expect(decideAppRoleAccess("dynamodb:PutItem", [admission])).toBe("deny");
+    for (const spy of [puts, gets, atomicPut, ...other]) spy.mockRestore();
   });
 
   it.each(["WEBHOOKS get", "WEBHOOKS put", "EVENT put"])(
@@ -881,10 +890,19 @@ describe("owner events and webhooks", () => {
     await seed();
     const order: string[] = [];
     const memory = store as MemoryStore;
+    const append = (row: Parameters<MemoryStore["put"]>[0]) => {
+      if (row.sk.startsWith("EVENT#")) order.push("event");
+      if (row.sk.startsWith("JOB#")) order.push(`JOB:${(row.job as Job | undefined)?.status}`);
+    };
     const put = MemoryStore.prototype.put.bind(memory);
     const puts = vi.spyOn(memory, "put").mockImplementation(async (row, expected, options) => {
       await put(row, expected, options);
-      order.push(row.sk.startsWith("EVENT#") ? "event" : `${row.sk.split("#")[0]}:${(row.job as Job | undefined)?.status}`);
+      append(row);
+    });
+    const atomicPut = MemoryStore.prototype.atomicPut.bind(memory);
+    const writes = vi.spyOn(memory, "atomicPut").mockImplementation(async (rows) => {
+      await atomicPut(rows);
+      for (const { row } of rows) append(row);
     });
     mocks.run.mockImplementationOnce(async () => {
       order.push("POST");
@@ -892,6 +910,7 @@ describe("owner events and webhooks", () => {
     });
     await handler(event);
     puts.mockRestore();
+    writes.mockRestore();
     const post = order.indexOf("POST");
     expect(order[post - 1]).toBe("JOB:searching");
     expect(order.slice(0, post)).not.toContain("event");
@@ -959,12 +978,11 @@ describe("owner limits", () => {
     expect(mocks.run).toHaveBeenCalledOnce();
     expect(atomicPut).toHaveBeenCalledOnce();
     const [writes] = atomicPut.mock.calls[0];
-    expect(writes.filter((w) => !w.row.sk.startsWith("EVENT#")).map((w) => [w.row.sk, w.expected])).toEqual([
+    expect(writes.map((w) => [w.row.sk, w.expected])).toEqual([
       [sk, 0],
       [GPU_SECONDS_SK, undefined],
+      ["ADMISSION", undefined],
     ]);
-    // The paid intent's owner event rides in that transaction: no separate write before the POST.
-    expect(writes.filter((w) => w.row.sk.startsWith("EVENT#")).map((w) => (w.row.event as { type: string }).type)).toEqual(["withdrawal.searching"]);
     expect(atomicPut.mock.invocationCallOrder[0]).toBeLessThan(mocks.run.mock.invocationCallOrder[0]);
     expect(await saved()).toMatchObject({ parallelSlots: [{ runpodId: "compute-1" }], gpuSubmissions: 1, ownerGpuChargedSeconds: UNIT });
   });

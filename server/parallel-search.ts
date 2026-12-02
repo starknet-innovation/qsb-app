@@ -14,11 +14,13 @@ import {
 import { workRange } from "./pqb-search";
 import { assertGpuPrice, frozenGpuSecondsCap, gpuSpendLimits, jobGpuSecondsCap, nextGpuReservation } from "./gpu-spend";
 import {
+  EndpointAdmissionChanged,
   OWNER_GPU_BUDGET_REACHED,
   OwnerGpuBudget,
   ownerAllowed,
   saveGpuReservation,
 } from "./owner-limits";
+import { endpointClaim, releaseEndpointClaim } from "./endpoint-admission";
 import { applyVerifiedHit } from "./candidate-output";
 import { meterChunk } from "./gpu-usage";
 import {
@@ -31,10 +33,19 @@ import {
   type ProviderConfirmation,
 } from "./compute";
 import { RUNPOD_REQUEST_TIMEOUT_MS } from "./runpod";
-import type { Row, Store } from "./store";
+import { Conflict, type Row, type Store } from "./store";
 
 type Event = SearchEvent;
 type Cpu = (payload: unknown) => Promise<any>;
+/** Operator-only evidence, outside the Job returned by the public API. */
+type GpuReviewEvidence = {
+  stage: SearchSlot["stage"];
+  attempt: number;
+  runpodId: string;
+  grinderSha256: string;
+  candidates: string[];
+  solution?: Job["solution"];
+};
 
 export const UNKNOWN_SUBMISSION =
   "Submission outcome unknown. Reconcile compute provider before resuming.";
@@ -123,6 +134,8 @@ export const NETWORK_CHECK_MS = 15_000;
 export const NETWORK_CHECK_MIN_MS = 1_000;
 /** A chunk newly seen finished is acted on only with time left to save its GPU time and end the tick. */
 export const METER_NEEDS_MS = WRITE_ALLOWANCE_MS + TICK_END_RESERVE_MS;
+/** A completed unit's image read leaves time to save its review hold if the CPU refuses it. */
+const IMAGE_READ_NEEDS_MS = RUNPOD_REQUEST_TIMEOUT_MS + METER_NEEDS_MS;
 /** A cancellation starts only with time left for it and the tick's end. */
 export const CANCEL_NEEDS_MS = RUNPOD_REQUEST_TIMEOUT_MS + TICK_END_RESERVE_MS;
 /** Status reads, and cancellations, in flight at once. */
@@ -213,6 +226,11 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
     version += 1;
     saved = structuredClone(job);
   };
+  // Save a safety decision without saving any of this tick's unsettled progress.
+  const persistSaved = async () => {
+    await store.put({ ...row, version: version + 1, job: saved }, version);
+    version += 1;
+  };
   const next = (done: boolean, waitSeconds = 5) => ({
     ...event,
     done,
@@ -270,6 +288,25 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
     await persist();
     return { ...event, done: true };
   }
+  const pauseForImageChange = async () => {
+    for (const state of [job, saved]) {
+      state.status = "paused";
+      if (unknown()) {
+        state.error = UNKNOWN_SUBMISSION;
+        delete state.oneSubmissionAllowed;
+      } else if (!state.reviewHeld && !state.error?.includes(UNKNOWN_SUBMISSION)) {
+        state.error = GRINDER_IMAGE_CHANGED;
+      }
+      state.grinderImageChanged = true;
+      state.updatedAt = new Date().toISOString();
+    }
+    await persistSaved();
+  };
+  // Catch a deployment image change before either the active or paused path can settle a result.
+  if (!terminal && !job.grinderImageChanged && job.grinderImage !== undefined &&
+      job.grinderImage !== process.env.QSB_GRINDER_IMAGE) {
+    await pauseForImageChange();
+  }
   // A resumed job may already own paid submissions: persist polling state first.
   if (job.status === "queued" && slots.some((s) => s.runpodId)) {
     job.status = "searching";
@@ -288,9 +325,11 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
     if (!meterChunk(job, slot, r)) return;
     const copy = saved.parallelSlots?.find((s) => s.runpodId === slot.runpodId);
     if (!copy || !meterChunk(saved, copy, r)) return;
-    await store.put({ ...row, version: version + 1, job: saved }, version);
-    version += 1;
+    await persistSaved();
   };
+  // A Runpod-side image change may precede the Lambda change. Check at most once per
+  // tick, before settling its first eligible completion. Read failures leave it uncredited.
+  let endpointImage: "checked" | "defer" | undefined;
   // Every chunk's status, read side by side and bounded by the tick's time. Each read status is
   // metered before the caller acts on it. A rate-limited read leaves its chunk for a later tick.
   let rateLimited = false, unread = false;
@@ -311,10 +350,18 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
           return undefined;
         }
         await meter(slot, result.value);
+        if (slot.providerSubmission && !ACTIVE.includes(result.value.status) && clock.remainingMs() >= METER_NEEDS_MS) {
+          // A failed cleanup only delays reuse of capacity until the claim's deadline.
+          await releaseEndpointClaim(store, slot.providerSubmission).catch(() =>
+            console.error(JSON.stringify({ gpuAdmission: "release_failed" })));
+        }
         return result.value;
       }
       const error = result.reason;
-      if (error instanceof ProviderRateLimited) return undefined;
+      if (error instanceof ProviderRateLimited) {
+        unread = true;
+        return undefined;
+      }
       // The provider no longer knows a job whose request hasn't settled: nothing is decided, the
       // chunk stays and is read again on a later tick, until it reads as expired.
       if (error instanceof ProviderJobPending) {
@@ -335,6 +382,28 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
       throw error;
     } };
   };
+  const readyToSettle = async () => {
+    if (!job.grinderImageChanged && job.grinderImage !== undefined && endpointImage === undefined) {
+      endpointImage = "defer";
+      if (clock.remainingMs() >= IMAGE_READ_NEEDS_MS) {
+        let current: string | undefined;
+        try {
+          current = await provider.endpointImage();
+        } catch (error) {
+          if (error instanceof ProviderRateLimited) rateLimited = true;
+        }
+        if (current === job.grinderImage) endpointImage = "checked";
+        else if (current !== undefined) await pauseForImageChange();
+      }
+    }
+    // A unit's parse and CPU check precede a possible write. Leave the slot for the
+    // next tick if there is no time for that write or the endpoint image was unreadable.
+    if (endpointImage === "defer" || clock.remainingMs() < METER_NEEDS_MS) {
+      unread = true;
+      return false;
+    }
+    return true;
+  };
 
   const isCurrent = (slot: SearchSlot) => slot.stage === job.stage && job.status !== "failed"
     && (slot.searchEpoch ?? 0) === (job.searchEpoch ?? 0);
@@ -345,6 +414,50 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
     job.pqbNextPinAttempt = Math.max(job.pqbNextPinAttempt ?? 0, job.attempt,
       ...slots.filter(s => s.stage === "pinning").map(s => s.attempt + 1),
       ...(job.completedAttempts ?? []).map(attempt => attempt + 1));
+  };
+  const holdForReview = async (slot: SearchSlot, candidates: string[], grinderSha256: string) => {
+    const sameSlot = (candidate: SearchSlot) => candidate.runpodId === slot.runpodId &&
+      candidate.providerSubmission?.requestToken === slot.providerSubmission?.requestToken;
+    const markHeld = (state: Job, held: SearchSlot) => {
+      if (state.status !== "submitted" && state.status !== "confirmed") state.status = "paused";
+      state.error = REVIEW;
+      state.reviewHeld = true;
+      state.updatedAt = new Date().toISOString();
+      held.heldForReview = true;
+    };
+    const evidence: GpuReviewEvidence = {
+      stage: slot.stage,
+      attempt: slot.attempt,
+      runpodId: slot.runpodId!,
+      grinderSha256,
+      candidates, // checkedOutput bounds the batch and validates each line.
+      ...(job.solution ? { solution: structuredClone(job.solution) } : {}),
+    };
+    const addEvidence = (record: Row) => {
+      const previous = record.gpuReviewEvidence as GpuReviewEvidence[] | undefined;
+      record.gpuReviewEvidence = [...(previous ?? []), evidence];
+    };
+    const savedSlot = saved.parallelSlots?.find(sameSlot);
+    if (!savedSlot) throw new Error("ReviewSlotMissing");
+    markHeld(job, slot);
+    markHeld(saved, savedSlot);
+    addEvidence(row);
+    try {
+      await persistSaved();
+    } catch (error) {
+      if (!(error instanceof Conflict) || clock.remainingMs() < METER_NEEDS_MS) throw error;
+      // The owner may have paused while the CPU was checking. Save just the hold on the
+      // latest version of the same paid slot, then stop this tick before any stale writes.
+      const current = await store.get(row.pk, row.sk);
+      const currentJob = current?.job as Job | undefined;
+      const currentSlot = currentJob?.parallelSlots?.find(sameSlot);
+      if (current && currentJob && currentSlot && !currentSlot.heldForReview) {
+        markHeld(currentJob, currentSlot);
+        addEvidence(current);
+        await store.put({ ...current, version: current.version + 1 }, current.version);
+      }
+      throw error;
+    }
   };
   /**
    * Checks a current chunk's completed output and credits it: a verified hit is applied, an empty
@@ -361,9 +474,7 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
     // its binary is trusted only if it matches one recorded before. Without one, its candidates
     // are still CPU-checked, but an empty range isn't credited and its binary isn't recorded.
     const binaryUnverified = job.grinderSha256 === undefined && job.grinderImageChanged === true;
-    if (!binaryUnverified) job.grinderSha256 = output.grinderSha256;
     job.computeSeconds += (r.executionTime || 0) / 1000;
-    remove(slots, slot);
     // Every candidate is one the worker classed as a full solution, so a candidate the CPU
     // doesn't accept means the worker and the CPU disagree. A CPU check that throws on a
     // candidate counts as not accepting it.
@@ -378,6 +489,8 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
       if (!output.candidates.length) throw error;
     }
     if (checked?.valid === true) {
+      if (!binaryUnverified) job.grinderSha256 = output.grinderSha256;
+      remove(slots, slot);
       applyVerifiedHit(job, checked, expectedRange, slot.attempt);
       job.attempt = 0;
       completed.clear();
@@ -385,11 +498,11 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
     }
     if (output.candidates.length) {
       // Never credited, never resubmitted, and never polled again.
-      slot.heldForReview = true;
-      job.reviewHeld = true;
-      slots.push(slot);
+      await holdForReview(slot, output.candidates, output.grinderSha256);
       return "review";
     }
+    if (!binaryUnverified) job.grinderSha256 = output.grinderSha256;
+    remove(slots, slot);
     if (!binaryUnverified && output.status === "completed" && output.checkpoint === "range-complete") {
       // Chunks finish out of order: `attempt` only moves past contiguous completed ones.
       completed.add(slot.attempt);
@@ -443,11 +556,13 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
           remove(slots, slot);
           changed = true;
         } else if (verifier) {
-          changed = true;
           if (!isCurrent(slot) || r.status !== "COMPLETED") {
+            changed = true;
             remove(slots, slot);
             continue;
           }
+          if (!(await readyToSettle())) continue;
+          changed = true;
           const found = await settle(slot, r, verifier.selected, verifier.vault, completed);
           if (found === "hit" && job.stage === "verification" && !job.reviewHeld) {
             job.status = "awaiting_authorization";
@@ -554,9 +669,10 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
         continue;
       }
       if (r.status !== "COMPLETED") continue;
+      if (!(await readyToSettle())) continue;
       const found = await settle(slot, r, selected, vault, completed);
       if (found === "hit")
-        job.status = job.stage === "verification" ? "awaiting_authorization" : "queued";
+        job.status = job.reviewHeld ? "paused" : job.stage === "verification" ? "awaiting_authorization" : "queued";
       // A chunk held for review stays with its provider ID; the job's reviewHeld pauses it below.
       else if (found === "incomplete" && !slot.retryOnStop)
         stop ??= {
@@ -587,7 +703,7 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
   // still occupy a GPU until they stop, so they count against workersMax. A rate-limited
   // status read means no new work this tick.
   let endpointFull = false;
-  if (["queued", "searching"].includes(job.status) && !rateLimited && networkChecked) {
+  if (["queued", "searching"].includes(job.status) && !rateLimited && endpointImage !== "defer" && networkChecked) {
     const assigned = new Set(
       slots.filter((s) => s.stage === job.stage && (s.searchEpoch ?? 0) === (job.searchEpoch ?? 0)).map((s) => s.attempt),
     );
@@ -600,8 +716,8 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
     let confirmation: ProviderConfirmation | undefined;
     let usdPerHour = job.gpuUsdPerHour, priceReadAt = job.gpuPriceReadAt;
     let capSeconds = 0;
-    // Jobs the endpoint can still take without queueing past its workers, over every withdrawal
-    // it serves: queued work never waits out its TTL behind another withdrawal's.
+    // The health check bounds work Runpod already sees. Shared admission also counts
+    // committed submissions whose POSTs may not appear in that snapshot yet.
     let endpointRoom = 0;
     while (slots.length < (confirmation?.parallelism ?? gpuSpendLimits.workersMax)) {
       if (clock.remainingMs() < POST_NEEDS_MS) break;
@@ -719,9 +835,8 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
       // Preparation can be slow: nothing is reserved or sent unless the tick still has time for
       // the reservation, the POST and the save of its ID.
       if (clock.remainingMs() < POST_NEEDS_MS) break;
-      // This slot, its reservation, the withdrawal's frozen GPU price, cap and grinder image, and
-      // the never-resubmit marker share one conditional write before the paid POST, with the owner's GPU budget when one is set.
-      // No result refunds time, including a lost response.
+      // The slot and its shared endpoint claim commit with the price, cap, image, nonrefundable
+      // reservation, and optional owner's charge, before the paid POST.
       const slot: SearchSlot = {
         stage: job.stage as SearchSlot["stage"],
         attempt,
@@ -729,6 +844,12 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
         providerSubmission: submit.identity,
         submissionStartedAt: new Date().toISOString(),
       };
+      const claim = await endpointClaim(store, submit.identity, confirmation.parallelism, slot.submissionStartedAt);
+      if (!claim) {
+        endpointFull = true;
+        break;
+      }
+      if (clock.remainingMs() < POST_NEEDS_MS) break;
       const image = confirmation.image;
       const reserved = await saveGpuReservation(
         store,
@@ -751,7 +872,15 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
             next.pqbNextPinAttempt = Math.max(next.pqbNextPinAttempt ?? 0, slot.attempt + 1);
           delete next.oneSubmissionAllowed;
         },
-      );
+        claim,
+      ).catch((error: unknown) => {
+        if (error instanceof EndpointAdmissionChanged) return undefined;
+        throw error;
+      });
+      if (reserved === undefined) {
+        endpointFull = true;
+        break;
+      }
       if (!reserved) {
         // Another withdrawal of this owner used the budget after the check: as above.
         if (slots.length === 0) {

@@ -30,16 +30,12 @@ execFileSync('node',[path.join(root,'consensus/test-linux.mjs'),path.join(out,'a
 execFileSync('python3',[path.join(root,'terraform/scripts/zip.py'),out],{stdio:'inherit'});
 const walk=(dir,prefix='')=>readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(path.join(dir,e.name),prefix+e.name+'/'):[prefix+e.name]);
 const frontendFiles=walk(path.join(out,'frontend')).sort();
-// The one servable solver release: the upstream grinder at the pinned commit (src/pqb-core/provenance.json).
-// buildIdentities refuses an ID the bundled registry doesn't hold. The formula is server/grinder-identifiers.json's,
-// as in terraform/data.tf and scripts/generate-solver-registry.mjs.
-const ids = JSON.parse(readFileSync('server/grinder-identifiers.json','utf8'));
-const solverId = ids.releaseIdPrefix + JSON.parse(readFileSync('src/pqb-core/provenance.json','utf8')).commit.slice(0,ids.releaseIdCommitLength);
+// The build records the same generated grinder release the application serves.
 const files={};
 for(const n of ['api.zip','coordinator.zip','webhooks.zip',...frontendFiles.map(n=>'frontend/'+n)]) files[n]=createHash('sha256').update(readFileSync(path.join(out,n))).digest('hex');
 const identities = JSON.parse(execFileSync(process.execPath, ['--import','tsx','--input-type=module','-e',
-  'import { buildIdentities } from "./server/build-identities.ts"; process.stdout.write(JSON.stringify(buildIdentities(...JSON.parse(process.env.QSB_BUILD_IDENTITIES_INPUT))));'
-], {encoding:'utf8', env:{...process.env,QSB_BUILD_IDENTITIES_INPUT:JSON.stringify([solverId])}}));
+  'import { buildIdentities } from "./server/build-identities.ts"; import { grinderRelease } from "./src/lib/releases/registry.generated.ts"; process.stdout.write(JSON.stringify(buildIdentities(grinderRelease.id)));'
+], {encoding:'utf8'}));
 const after=execFileSync('git',['status','--porcelain'],{encoding:'utf8'}).trim();
 // Dependency preparation must not silently modify tracked source.
 if(clean && after) throw Error('Build changed tracked source; review and rebuild from a clean commit');

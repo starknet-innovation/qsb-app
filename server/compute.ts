@@ -78,6 +78,8 @@ export interface ComputeProvider {
    * asks the caller to wait, and any other error when the configuration is unconfirmed.
    */
   confirm(): Promise<ProviderConfirmation>;
+  /** Reads the endpoint's currently configured image before crediting a completed unit. */
+  endpointImage(): Promise<string>;
   /**
    * The endpoint's job counts now, over every withdrawal it serves. Throws ProviderRateLimited
    * when the provider asks the caller to wait.

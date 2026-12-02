@@ -181,7 +181,7 @@ it("pins the enrolled PQB release only to PQB vaults and requires explicit selec
   expect(() => pinSolver(vault(), release.id)).toThrow("SolverVaultProtocolMismatch");
 });
 
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -204,6 +204,8 @@ const sortedJson = (value: unknown): string => Array.isArray(value) ? `[${value.
     : JSON.stringify(value);
 const grinderContractHash = () => createHash("sha256")
   .update(sortedJson(JSON.parse(readFileSync("contracts/pqb-grinder-v1.json", "utf8")))).digest("hex");
+const grinderReleaseId = (commit: string, searchContract: string) => "pqb-grinder-v1-" +
+  createHash("sha256").update(JSON.stringify([commit, searchContract])).digest("hex");
 const grinder = () => structuredClone(grinderRelease) as Record<string, unknown>;
 
 describe("the grinder release", () => {
@@ -211,7 +213,7 @@ describe("the grinder release", () => {
     const pqb = JSON.parse(readFileSync("src/pqb-core/provenance.json", "utf8"));
     expect(grinderRelease).toEqual({
       schemaVersion: 4,
-      id: "pqb-grinder-v1-" + pqb.commit.slice(0, 12),
+      id: grinderReleaseId(pqb.commit, grinderContractHash()),
       protocol: "pqb-v1",
       generatorCommit: pqb.constructions.v1,
       searchVersion: "pqb-grinder-v1",
@@ -220,7 +222,7 @@ describe("the grinder release", () => {
       grinderCommit: pqb.commit,
       kernelCommit: pqb.commit,
     });
-    expect(grinderRelease.id).toMatch(/^pqb-grinder-v1-[0-9a-f]{12}$/);
+    expect(grinderRelease.id).toMatch(/^pqb-grinder-v1-[0-9a-f]{64}$/);
     expect(grinderRelease).not.toHaveProperty("image");
     expect(grinderRelease.kernelCommit).toBe(grinderRelease.grinderCommit);
     expect(solverSearchContracts["pqb-grinder-v1"]).toBe(grinderContractHash());
@@ -248,6 +250,18 @@ describe("the grinder release", () => {
       execFileSync("node", ["scripts/generate-solver-registry.mjs"], { cwd: root });
       for (const file of ["src/lib/releases/registry.generated.ts", "src/lib/search-contracts.generated.ts"])
         expect(readFileSync(join(root, file), "utf8"), file).toBe(readFileSync(file, "utf8"));
+
+      const contractPath = join(root, "contracts/pqb-grinder-v1.json");
+      const contract = JSON.parse(readFileSync(contractPath, "utf8"));
+      // Editing only the contract must not replace the descriptor under the existing ID.
+      contract.shapes.pinning.seconds += 1;
+      writeFileSync(contractPath, JSON.stringify(contract));
+      execFileSync("node", ["scripts/generate-solver-registry.mjs"], { cwd: root });
+      const updated = readFileSync(join(root, "src/lib/releases/registry.generated.ts"), "utf8");
+      const updatedContract = createHash("sha256").update(sortedJson(contract)).digest("hex");
+      expect(updated).toContain(`"id": "${grinderReleaseId(grinderRelease.grinderCommit, updatedContract)}"`);
+      expect(updated).not.toContain(`"id": "${grinderRelease.id}"`);
+      expect(updated).toContain(`"grinderCommit": "${grinderRelease.grinderCommit}"`);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 

@@ -137,7 +137,11 @@ export type StatusMemory = Map<string, string>;
  * with atomicPut, carries its event row in its own transaction. Errors from recording or
  * delivery are logged and swallowed.
  */
-export function recordOwnerEvents(inner: Store, seen: StatusMemory = new Map()): OwnerEventStore {
+export function recordOwnerEvents(
+  inner: Store,
+  seen: StatusMemory = new Map(),
+  { deferAtomicEvents = false }: { deferAtomicEvents?: boolean } = {},
+): OwnerEventStore {
   /** Events to write at settle(). */
   const noted: Candidate[] = [];
   /** Events written, whose webhooks settle() queues. */
@@ -235,10 +239,10 @@ export function recordOwnerEvents(inner: Store, seen: StatusMemory = new Map()):
           const item = candidate(w.row, w.expected, at);
           if (item) items.push(item);
         }
-      const events = items.map((item) => ({ row: eventRow(item) }));
+      const events = deferAtomicEvents ? [] : items.map((item) => ({ row: eventRow(item) }));
       await inner.atomicPut(events.length ? [...writes, ...events] : writes);
       for (const w of writes) if (!w.remove) remember(w.row);
-      recorded.push(...items);
+      (deferAtomicEvents ? noted : recorded).push(...items);
     },
     recordDropped(owner, vaultId) {
       noteVaultEvent(owner, vaultId, "dropped");

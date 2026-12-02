@@ -278,6 +278,15 @@ export class RunpodServerless implements ComputeProvider {
     return confirmation;
   }
 
+  async endpointImage(): Promise<string> {
+    const reply = await this.exchange("GET", `${MANAGEMENT}/serverless/${this.endpointId}`, "ProviderImageUnconfirmed");
+    if (reply.status === 429) throw new ProviderRateLimited();
+    const endpoint = endpointSchema.pick({ id: true, image: true }).safeParse(reply.body);
+    if (reply.status !== 200 || !endpoint.success || endpoint.data.id !== this.endpointId || !endpoint.data.image)
+      throw new Error("ProviderImageUnconfirmed");
+    return endpoint.data.image;
+  }
+
   async health() {
     const reply = await this.exchange("GET", `${JOBS}/${this.endpointId}/health`, "ProviderHealthUnavailable");
     if (reply.status === 429) throw new ProviderRateLimited();

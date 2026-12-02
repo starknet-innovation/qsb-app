@@ -22,15 +22,14 @@ export function pqbReference(input: unknown) {
       packetJson: JSON.stringify({ pqb_packet: PACKET_VERSION, ...packet,
         nonce_space: (stage ? comb(packet.table_n!, packet.t!) : PIN_NONCE_SPACE).toString() }) };
   }
-  // Every line is re-derived, including lines after the first full solution. A line the CPU
-  // refuses, whether it fails the full predicate or an earlier gate, is not a solution; the
-  // caller decides what a refused candidate means.
+  // Re-derive every line. Any refusal invalidates the batch, even when another line is a
+  // full solution, so the coordinator holds the unit for review.
   const checked = (e.candidates ?? []).map(line => {
     try { return { line, hit: checkPqbHit(packet, line) }; } catch { return { line, hit: null }; }
   });
-  const selected = checked.find(c => c.hit);
-  if (!selected) return { valid: false };
-  const [locktime, sequence] = stage === 0 ? pinFields(selected.hit!.nonce) : [solution!.locktime, solution!.sequence];
+  const [selected, ...remaining] = checked;
+  if (!selected?.hit || remaining.some(({ hit }) => hit === null)) return { valid: false };
+  const [locktime, sequence] = stage === 0 ? pinFields(selected.hit.nonce) : [solution!.locktime, solution!.sequence];
   return { valid: true, sequence, locktime, candidate: selected.line,
     ...(stage ? { indices: pqbSelection(packet, selected.line) } : {}) };
 }

@@ -940,6 +940,8 @@ class SourceRules(unittest.TestCase):
                      'reads an unreviewed input')
         self.refused(('data.tf', '"${path.module}/../server/grinder-identifiers.json"', '"${path.module}/../server/other.json"'),
                      'reads an unreviewed input')
+        self.refused(('data.tf', '"${path.module}/../contracts/pqb-grinder-v1.json"', '"${path.module}/../contracts/other.json"'),
+                     'reads an unreviewed input')
 
     def test_the_dispatcher_roles_are_used_only_by_their_own_resources(self):
         self.refused(('compute.tf', 'role   = aws_iam_role.lambda["api"].id\n  policy = jsonencode({ Version = "2012-10-17", Statement = [{ Effect = "Allow", Action = "states:StartExecution"',

@@ -47,7 +47,7 @@ run "coordinator_least_privilege" {
   command = plan
   variables { network = "mainnet" }
   assert {
-    condition     = jsondecode(aws_iam_role_policy.coordinator_records.policy).Statement[0].Action == ["dynamodb:GetItem"] && jsondecode(aws_iam_role_policy.coordinator_records.policy).Statement[1].Action == ["dynamodb:PutItem"] && jsondecode(aws_iam_role_policy.coordinator_records.policy).Statement[1].Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"] == ["OWNER#*", "WEBHOOK#*"] && jsondecode(aws_iam_role_policy.coordinator_records.policy).Statement[1].Condition.Null["dynamodb:LeadingKeys"] == "false" && length(jsondecode(aws_iam_role_policy.coordinator_records.policy).Statement) == 2 && !contains(keys(aws_iam_role_policy.records), "coordinator")
+    condition     = jsondecode(aws_iam_role_policy.coordinator_records.policy).Statement[0].Action == ["dynamodb:GetItem"] && jsondecode(aws_iam_role_policy.coordinator_records.policy).Statement[1].Action == ["dynamodb:PutItem"] && jsondecode(aws_iam_role_policy.coordinator_records.policy).Statement[1].Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"] == ["OWNER#*", "WEBHOOK#*", "SYSTEM#RUNPOD#*"] && jsondecode(aws_iam_role_policy.coordinator_records.policy).Statement[1].Condition.Null["dynamodb:LeadingKeys"] == "false" && length(jsondecode(aws_iam_role_policy.coordinator_records.policy).Statement) == 2 && !contains(keys(aws_iam_role_policy.records), "coordinator")
     error_message = "Coordinator may only GetItem, and PutItem on present OWNER and WEBHOOK keys (the owner's webhook row)."
   }
 }
@@ -219,7 +219,7 @@ run "configured_single_pipeline" {
     error_message = "Neither the API's nor the operator's grants read the Runpod key, and no coordinator or operator grant reaches AWS Batch or S3."
   }
   assert {
-    condition     = aws_lambda_function.api.environment[0].variables.SOLVER_RELEASE_ID == local.grinder_release_id && aws_lambda_function.coordinator.environment[0].variables.SOLVER_RELEASE_ID == local.grinder_release_id && local.grinder_release_id == "${jsondecode(file("../server/grinder-identifiers.json")).releaseIdPrefix}${substr(jsondecode(file("../src/pqb-core/provenance.json")).commit, 0, jsondecode(file("../server/grinder-identifiers.json")).releaseIdCommitLength)}" && can(regex("^pqb-grinder-v1-[a-f0-9]{12}$", local.grinder_release_id)) && local.build.identities.solver.id == local.grinder_release_id
+    condition     = aws_lambda_function.api.environment[0].variables.SOLVER_RELEASE_ID == local.grinder_release_id && aws_lambda_function.coordinator.environment[0].variables.SOLVER_RELEASE_ID == local.grinder_release_id && can(regex("^pqb-grinder-v1-[a-f0-9]{64}$", local.grinder_release_id)) && local.build.identities.solver.id == local.grinder_release_id
     error_message = "With a provider configured, API admission and the coordinator serve the same release: the grinder at the commit src/pqb-core/provenance.json pins, as the build recorded it."
   }
 }

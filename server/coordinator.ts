@@ -37,7 +37,7 @@ export async function handler(
   }
   // Status changes become owner events. Their rows and webhooks are written after the tick's
   // work and POSTs, bounded, and can't change its result or error.
-  const store = recordOwnerEvents(records);
+  const store = recordOwnerEvents(records, undefined, { deferAtomicEvents: true });
   const started = Date.now();
   // Paid POSTs and status reads are started only with time left for them (server/parallel-search.ts).
   const clock = {

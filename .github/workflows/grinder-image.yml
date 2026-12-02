@@ -1,16 +1,14 @@
-name: Build the GPU worker image
-# Builds worker/gpu at the pqb commit recorded in src/pqb-core/provenance.json, pushes it to GHCR by digest
-# and attests its build provenance. The digest reference and the pqb commit in the job summary are what a
-# deployment sets as grinder_image and grinder_commit. See worker/gpu/README.md.
+name: Publish the GPU worker image
+# Publishes the image from main after an operator confirms legal clearance.
+# Use the digest reference and PQB commit in the job summary for grinder_image and grinder_commit.
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - "worker/gpu/**"
-      - "src/pqb-core/provenance.json"
-      - ".github/workflows/grinder-image.yml"
   workflow_dispatch:
+    inputs:
+      legal_clearance_confirmed:
+        description: Legal has cleared redistribution of this image
+        type: boolean
+        required: true
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -20,7 +18,7 @@ env:
   IMAGE: ghcr.io/starknet-innovation/qsb-app-grinder
 jobs:
   image:
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.legal_clearance_confirmed
     # The grinder binary is linux/amd64, and the build runs upstream Python on it.
     runs-on: ubuntu-24.04
     timeout-minutes: 30

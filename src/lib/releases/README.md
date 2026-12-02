@@ -2,7 +2,7 @@
 
 `registry.generated.ts` holds every solver release this app knows. `scripts/generate-solver-registry.mjs` writes it before tests, typechecking and builds; never edit it by hand. It contains:
 
-- **The served release**, `grinderRelease`: a schema-4 descriptor derived from `src/pqb-core/provenance.json` and `contracts/pqb-grinder-v1.json`, with the ID `pqb-grinder-v1-<first 12 hex of the pinned commit>`. It names upstream's grinder repository and commit and the search contract's hash, and no image: the image is the deployment's `QSB_GRINDER_IMAGE` ([app / grinder boundary](../../../docs/GRINDER.md#the-served-release)).
+- **The served release**, `grinderRelease`: a schema-4 descriptor derived from `src/pqb-core/provenance.json` and `contracts/pqb-grinder-v1.json`. Its ID uses the `pqb-grinder-v1-` prefix and the SHA-256 of the compact JSON array of the upstream commit and canonical contract digest. The descriptor identifies the upstream grinder, and the deployment sets its image through `QSB_GRINDER_IMAGE` ([app / grinder boundary](../../../docs/GRINDER.md#the-served-release)).
 - **The JSON files in this directory**, imported verbatim. Each names a solver image built in `starknet-innovation/qsb-solver`, or, for the archived `qsb-config-a-ranked-v2.json`, a placeholder image that isn't deployable. They are kept so jobs that pinned them can still be read and checked against their pin; none is servable, because `deployedSolver()` (`server/solver-deployment.ts`) accepts only schema 4 ([descriptors kept for old jobs](../../../docs/GRINDER.md#descriptors-kept-for-old-jobs)).
 
 Never edit a descriptor once it is enrolled, and keep `qsb-config-a-ranked-v2.json` byte-identical.

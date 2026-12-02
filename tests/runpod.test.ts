@@ -286,6 +286,20 @@ describe("endpoint confirmation", () => {
   };
   const withEndpoint = (extra: Record<string, unknown>) => ({ [`GET ${ENDPOINT_URL}`]: json(endpoint(extra)) });
 
+  it("reads just the endpoint image before crediting a result, including a replacement image", async () => {
+    const replacement = "replacement-image";
+    const w = confirming(withEndpoint({ image: replacement }));
+    await expect(w.provider.endpointImage()).resolves.toBe(replacement);
+    expect(w.calls.map((call) => [call.method, call.url, call.body])).toEqual([["GET", ENDPOINT_URL, undefined]]);
+  });
+
+  it("refuses an image read for the wrong endpoint, and distinguishes a rate-limited read", async () => {
+    const wrong = confirming(withEndpoint({ id: "another" }));
+    await expect(wrong.provider.endpointImage()).rejects.toThrow("ProviderImageUnconfirmed");
+    const limited = confirming({ [`GET ${ENDPOINT_URL}`]: json({}, 429) });
+    await expect(limited.provider.endpointImage()).rejects.toBeInstanceOf(ProviderRateLimited);
+  });
+
   it("reads the endpoint and the GPU catalog, and nothing else, to confirm", async () => {
     const w = confirming({});
     await expect(w.provider.confirm()).resolves.toEqual({ parallelism: 8, usdPerHour: 1.1, image: IMAGE });

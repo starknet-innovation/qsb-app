@@ -1,6 +1,8 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import reference from "./fixtures/pqb-reference.json";
+import solvedVault from "./fixtures/pqb-solved-synthetic/public-fixture.json";
+import solvedWithdrawal from "./fixtures/pqb-solved-synthetic/solved-public.json";
 import { adoptPqb, assemblePqb, checkPqbHit, pqbPacket, pqbProblem, pqbPublicStateSchema, PQB_MAX_SCRIPTSIG } from "../src/lib/pqb";
 import { solutionSchema } from "../src/lib/solution";
 import { withdrawalSchema } from "../src/lib/model";
@@ -73,12 +75,26 @@ describe("PQB generator and independent Python reference", () => {
     expect(out.packetJson).not.toContain(reference.seed);
     for (const field of ["seed", "s", "sigs", "preimages", "cosig", "privateKey"]) expect(out.packetJson).not.toContain(`"${field}":`);
     expect(() => pqbReference({ ...base, seed: reference.seed })).toThrow();
-    // A line that fails a CPU gate, or isn't even a hit line, is refused, never thrown: the caller
-    // decides what a refused candidate means. Only a verdict with no accepted line says valid: false.
+    // A line that fails a CPU gate or isn't even a hit line yields a refused verdict.
     expect(() => checkPqbHit(pqbPacket(generated.publicStateJson, manifest, 0), "2147483648 500000000 0 0 0 1")).toThrow("CPU verification");
     for (const candidates of [["2147483648 500000000 0 0 0 1"], ["not a hit line"], []])
       expect(pqbReference({ ...base, action: "verify", candidates })).toEqual({ valid: false });
     expect(() => assemblePqb(generated.stateJson, manifest, { ...prior, pqb: { pinning: "2147483648 500000000 0 0 0 1" } })).toThrow("Incomplete");
+  });
+
+  it("refuses a mixed batch even when its first or last candidate is a CPU-verified hit", () => {
+    const request = {
+      action: "verify",
+      publicStateJson: solvedVault.rows[0].vault.publicStateJson,
+      manifest: solvedWithdrawal.manifest,
+      stage: "pinning",
+    };
+    const hit = solvedWithdrawal.solution.pqb.pinning;
+    const refused = "2147483648 500000000 0 0 0 1";
+    expect(pqbReference({ ...request, candidates: [hit] })).toMatchObject({ valid: true, candidate: hit });
+    expect(pqbReference({ ...request, candidates: [refused] })).toEqual({ valid: false });
+    for (const candidates of [[hit, refused], [refused, hit]])
+      expect(pqbReference({ ...request, candidates })).toEqual({ valid: false });
   });
 
   it("checks full strict DER and rejects SIGHASH_SINGLE even after the 24-bit gate", () => {

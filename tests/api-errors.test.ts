@@ -1018,7 +1018,7 @@ describe("a deployment that serves PQB vaults only", () => {
       return { solverReleaseId, solverProtocol };
     };
     vi.stubEnv("SOLVER_RELEASE_ID", servedRelease.id);
-    expect(servedRelease.id).toMatch(/^pqb-grinder-v1-[0-9a-f]{12}$/);
+    expect(servedRelease.id).toMatch(/^pqb-grinder-v1-[0-9a-f]{64}$/);
     expect(await config()).toEqual({ solverReleaseId: servedRelease.id, solverProtocol: "pqb-v1" });
     for (const unserved of ["", qsbSolverRelease.id, "qsb-config-a-ranked-v2-2791ed0", "unknown-release"]) {
       vi.stubEnv("SOLVER_RELEASE_ID", unserved);

@@ -127,11 +127,12 @@ RUNTIME_TRUST = {'lambda': 'lambda.amazonaws.com', 'workflow': 'states.amazonaws
 # aws_kms_public_key reads the optional service fee key's public key only (compute.tf).
 DATA_SOURCES = {'aws_partition', 'aws_cloudfront_cache_policy', 'aws_cloudfront_origin_request_policy', 'aws_kms_public_key'}
 # Where file-reading functions may read: the reviewed policies, build artifacts, the build manifest
-# override, the GPU spend constants and the pinned grinder commit.
+# override, the GPU spend constants, the pinned grinder commit and its search contract.
 FILE_INPUTS = re.compile(r'(?:"\$\{path\.module\}/policies/[a-z0-9-]+\.json"|"\$\{local\.artifacts\}/'
                          r'|var\.build_manifest_path\)|"\$\{path\.module\}/\.\./server/gpu-spend\.json"'
                          r'|"\$\{path\.module\}/\.\./server/grinder-identifiers\.json"'
-                         r'|"\$\{path\.module\}/\.\./src/pqb-core/provenance\.json")')
+                         r'|"\$\{path\.module\}/\.\./src/pqb-core/provenance\.json"'
+                         r'|"\$\{path\.module\}/\.\./contracts/pqb-grinder-v1\.json")')
 
 
 # The withdrawal workflow retries only a throttled coordinator invoke, which Lambda refused before the coordinator

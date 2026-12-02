@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 // public fixture holds a solved stage, so an accepted hit is always a stubbed verdict here.
 const mocks = vi.hoisted(() => ({ prepare: vi.fn(), status: vi.fn(), cancel: vi.fn(), cpu: vi.fn(),
   parallelism: 1 }));
+const image = `ghcr.io/starknet-innovation/qsb-app-grinder@sha256:${"e".repeat(64)}`;
 vi.mock("../src/lib/releases/registry.generated", async () => {
   const { servedFixture, otherFixture, retiredFixture } = await import("./solver-fixture");
   return { default: [servedFixture, otherFixture, retiredFixture] };
@@ -13,8 +14,8 @@ vi.mock("../server/chain", () => ({ chain: { assertNetwork: async () => {} } }))
 vi.mock("../server/providers", () => ({ slipstream: {} }));
 vi.mock("../server/compute-provider", () => ({ computeConfigured: () => true,
   configuredCompute: async () => ({
-    confirm: async () => ({ parallelism: mocks.parallelism, usdPerHour: 1.34,
-      image: `ghcr.io/starknet-innovation/qsb-app-grinder@sha256:${"e".repeat(64)}` }),
+    confirm: async () => ({ parallelism: mocks.parallelism, usdPerHour: 1.34, image }),
+    endpointImage: async () => image,
     health: async () => ({ jobs: { inQueue: 0, inProgress: 0 } }),
     prepareRun: mocks.prepare, status: mocks.status, cancel: mocks.cancel }) }));
 import { createHash } from "node:crypto";
@@ -59,12 +60,13 @@ beforeAll(() => {
 beforeEach(() => {
   vi.resetAllMocks(); vi.stubEnv("SOLVER_RELEASE_ID", servedFixture.id);
   vi.stubEnv("QSB_GRINDER_COMMIT", servedFixture.grinderCommit);
+  vi.stubEnv("QSB_GRINDER_IMAGE", image);
   store = new MemoryStore(); serial = 0; mocks.parallelism = 1;
   (records as MemoryStore).rows.clear();
   mocks.prepare.mockImplementation(async request => {
     const n = serial++;
     return Object.assign(async () => ({ id: `test-${n}` }), { identity: {
-      endpointId: "endpoint", requestToken: request.input.requestToken, inputSha256: request.inputSha256 } });
+      ...ID, requestToken: request.input.requestToken, inputSha256: request.inputSha256 } });
   });
   mocks.status.mockImplementation(async (id: string) => ({ id, status: "IN_PROGRESS" }));
   verified = [];
@@ -159,7 +161,7 @@ describe("release and request", () => {
     expect(JSON.stringify(request)).not.toContain(fixture.seed);
     expect(j.parallelSlots).toEqual([{ stage: "pinning", attempt: 0, searchEpoch: 0, runpodId: "test-0",
       submissionStartedAt: expect.any(String),
-      providerSubmission: { endpointId: "endpoint", requestToken: input.requestToken, inputSha256: request.inputSha256 } }]);
+      providerSubmission: { ...ID, requestToken: input.requestToken, inputSha256: request.inputSha256 } }]);
     expect(j.computeProvider).toBe("runpod-serverless");
     expect(j.gpuBudgetReservedSeconds).toBe(UNIT); expect(j.gpuSubmissions).toBe(1);
     expect(j.solver!.descriptor.id).toBe(servedFixture.id);
@@ -212,7 +214,7 @@ describe("release and request", () => {
 
   it("never resubmits a paid request whose outcome is unknown", async () => {
     await seed(); mocks.prepare.mockImplementationOnce(async request => Object.assign(async () => { throw Error("lost response"); },
-      { identity: { endpointId: "endpoint", requestToken: request.input.requestToken, inputSha256: request.inputSha256 } }));
+      { identity: { ...ID, requestToken: request.input.requestToken, inputSha256: request.inputSha256 } }));
     await expect(tick()).rejects.toThrow("lost response");
     expect((await job()).pqbNextPinAttempt).toBe(1);
     await tick();
@@ -383,7 +385,8 @@ describe("pinning units", () => {
     // Simulate the complete round space already exhausted; no real provider is called.
     const row = (await store.get(pk, sk))!;
     await store.put({ ...row, version: row.version + 1, job: { ...j, attempt: 70,
-      parallelSlots: [], completedAttempts: [] } }, row.version);
+      parallelSlots: j.parallelSlots?.map((slot) => ({ ...slot, retryOnStop: true })), completedAttempts: [] } }, row.version);
+    mocks.status.mockImplementation(async (id: string) => ({ id, status: "CANCELLED" }));
     await tick();
     expect((await job()).attempt).toBe(4);
     mocks.status.mockImplementation(async (id: string) => ({ id, status: "IN_PROGRESS" }));

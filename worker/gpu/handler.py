@@ -339,6 +339,7 @@ class Search:
         u = self.unit
         with open(self._path('P.txt'), 'wb') as f:
             f.write(u.problem)
+        # Upstream's CUDA grinder rewrites the problem path's extension to .txt before opening it.
         argv = [self.settings.grinder_path, '--problem', self._path('P.json'),
                 '--hits', self._path('hits.txt'), '--seconds', str(u.grind_seconds)]
         if u.round:

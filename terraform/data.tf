@@ -13,14 +13,14 @@ locals {
   runpod_bindings = compact([var.runpod_endpoint_id, var.runpod_api_key_secret_arn, var.grinder_image, var.grinder_commit])
   compute         = length(local.runpod_bindings) == 4
   gpu_spend       = jsondecode(file("${path.module}/../server/gpu-spend.json"))
-  # The endpoint-ID and image patterns and the release-ID formula, shared with server/runpod.ts,
-  # scripts/generate-solver-registry.mjs, terraform/scripts/build.mjs and check-single-pipeline.py.
+  # The endpoint-ID and image patterns and the release-ID prefix, shared with the registry and plan checks.
   grinder_identifiers = jsondecode(file("${path.module}/../server/grinder-identifiers.json"))
   pqb_commit          = jsondecode(file("${path.module}/../src/pqb-core/provenance.json")).commit
-  # The one servable release is the upstream grinder at the commit src/pqb-core/provenance.json pins.
+  grinder_contract    = sha256(jsonencode(jsondecode(file("${path.module}/../contracts/pqb-grinder-v1.json"))))
+  # The one servable release binds the upstream commit and canonical search contract digest.
   # The build must record it (terraform_data.release), and the stack serves it only when a GPU provider is
   # configured: an empty ID refuses new withdrawals.
-  grinder_release_id = "${local.grinder_identifiers.releaseIdPrefix}${substr(local.pqb_commit, 0, local.grinder_identifiers.releaseIdCommitLength)}"
+  grinder_release_id = "${local.grinder_identifiers.releaseIdPrefix}${sha256(jsonencode([local.pqb_commit, local.grinder_contract]))}"
   solver_release_id  = local.compute ? local.grinder_release_id : ""
   # One paid submission's reservation, as server/gpu-spend.ts derives it: a worker start-up, the
   # execution timeout and the worker's idle wait after it.

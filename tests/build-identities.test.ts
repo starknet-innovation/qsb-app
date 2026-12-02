@@ -11,11 +11,10 @@ it("binds the grinder release to its descriptor", () => {
   expect(identities.solver).not.toBeNull();
   expect(identities.solver!.descriptorHash).toBe(fingerprint(grinderRelease));
 });
-it("accepts the release id the build script derives from the vendored pqb commit", () => {
+it("records the generated grinder release in the build manifest", () => {
   const commit = JSON.parse(readFileSync("src/pqb-core/provenance.json", "utf8")).commit as string;
-  const ids = JSON.parse(readFileSync("server/grinder-identifiers.json", "utf8"));
-  const id = ids.releaseIdPrefix + commit.slice(0, ids.releaseIdCommitLength);
-  expect(readFileSync("terraform/scripts/build.mjs", "utf8")).toContain("ids.releaseIdPrefix + JSON.parse(readFileSync('src/pqb-core/provenance.json','utf8')).commit.slice(0,ids.releaseIdCommitLength)");
+  const { id } = grinderRelease;
+  expect(readFileSync("terraform/scripts/build.mjs", "utf8")).toContain("buildIdentities(grinderRelease.id)");
   expect(buildIdentities(id).solver).toMatchObject({ id, grinderCommit: commit });
 });
 it("keeps an unconfigured build explicitly without a solver", () => {
