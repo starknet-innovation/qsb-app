@@ -81,7 +81,7 @@ Who holds each key, passphrase and credential through vault creation, deposit an
 
 - **User**: the web app requires their backup, passphrase and original wallet; SDK/CLI users require their external manager and original wallet. The vault script does not bind that wallet; possession of decrypted recovery state can enable an outside-service spend using another controlled helper, or, for PQB, none.
 - **QSB service**: can refuse or delay a withdrawal, but not redirect it: the destination is fixed by signatures made on the user's machine.
-- **Runpod and the GPU worker**: untrusted compute on public data. Only independently CPU-verified hits can be used as solutions; verification does not necessarily examine every returned hit. Runpod sees every search input, including each withdrawal's unsigned transaction template, and every output.
+- **Runpod and the GPU worker**: untrusted compute on public data. Only independently CPU-verified hits can be used as solutions, and the CPU checks every returned hit. Runpod sees every search input, including each withdrawal's unsigned transaction template, and every output.
 - **Operator**: an MFA-backed role that reconciles records after an unknown outcome and writes missing script reservations. It can't sign, and its tools never resubmit.
 - **Service fee signers** (optional): the principals the fee key's policy names, each with its own IAM grant, signing in with MFA through IAM Identity Center. They can sign spends of the fee address only, never of a vault. The sweep tool prints the signed transaction and broadcasts nothing.
 - **MARA**: receives fully signed transactions and optional authorization/client-code credentials; withdrawals include the disclosed HORS preimages.

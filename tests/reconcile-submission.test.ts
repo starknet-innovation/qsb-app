@@ -14,6 +14,7 @@ const RUNPOD_SETTLED_AFTER_MS = runpodSettledAfterMs({ executionTimeoutMs: 420_0
 import {
   reconcileUnknownSubmission,
   reconcileSubmissionCli,
+  ReconciliationError,
   reconciliationDecisionSchema,
   type ReconciliationDecision,
   type SubmissionLookup,
@@ -603,6 +604,18 @@ it("refuses a job without a solver pin, or pinned to a release this deployment d
   expect(rows()).toEqual(retired);
   expect(lookup.status).not.toHaveBeenCalled();
   expect(lookup.health).not.toHaveBeenCalled();
+});
+it("names a pin to a release this deployment no longer registers, as after a re-pin", async () => {
+  const pin = pinSolver(fixtureVault, retiredFixture.id);
+  await change({ solver: { ...pin, descriptor: { ...pin.descriptor, id: "gone-test" } } as Job["solver"] });
+  const saved = rows();
+  for (const d of [decision, replacement()]) {
+    const refused = run(d);
+    await expect(refused).rejects.toBeInstanceOf(ReconciliationError);
+    await expect(refused).rejects.toThrow("UnsupportedSolverRelease");
+  }
+  expect(rows()).toEqual(saved);
+  expect(lookup.status).not.toHaveBeenCalled();
 });
 it("refuses a vault of another network", async () => {
   const vault = (await store.get(pk, "VAULT#v"))!;

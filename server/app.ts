@@ -86,7 +86,7 @@ import {
   type OwnerLimits,
 } from "./owner-limits";
 import { nextGpuReservation } from "./gpu-spend";
-import { retiredProviderWork } from "./parallel-search";
+import { GRINDER_IMAGE_CHANGED, retiredProviderWork } from "./parallel-search";
 import {
   MinerInclusionError,
   judgeInclusionEvidence,
@@ -1401,7 +1401,8 @@ export function createApp(
     if (
       retiredProviderWork(job) ||
       job.error?.includes("range exhausted") ||
-      job.error?.includes("failed independent")
+      job.error?.includes("failed independent") ||
+      job.error?.includes(GRINDER_IMAGE_CHANGED)
     )
       return apiError(
         c,

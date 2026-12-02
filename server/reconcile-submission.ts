@@ -155,7 +155,16 @@ export async function reconcileUnknownSubmission(input: {
   if (!vault || vault.network !== NETWORK_ID)
     throw new ReconciliationError("VaultNetworkMismatch");
   if (!job.solver) throw new ReconciliationError("SolverPinRequired");
-  const selected = assertSolverPin(job.solver, vault);
+  let selected: ReturnType<typeof assertSolverPin>;
+  try {
+    selected = assertSolverPin(job.solver, vault);
+  } catch (error) {
+    // UnsupportedSolverRelease: the deployment no longer registers the pinned release, as after
+    // a re-pin (docs/GRINDER.md). The pin's other refusals are named too.
+    const known = ["UnsupportedSolverRelease", "SolverReleaseMismatch", "SolverVaultProtocolMismatch", "SolverVaultMismatch"];
+    if (error instanceof Error && known.includes(error.message)) throw new ReconciliationError(error.message);
+    throw error;
+  }
   try { assertSolverRuntime(selected); } catch { throw new ReconciliationError("SolverRuntimeMismatch"); }
   const identity = target?.providerSubmission;
   if (!target || !identity) throw new ReconciliationError("RequestIdentityRequired");

@@ -35,6 +35,8 @@ export type SearchSlot = {
   retryOnStop?: true;
   /** Its provider time is already in the job's `usage` (server/gpu-usage.ts). */
   metered?: true;
+  /** Finished with candidates the CPU didn't accept: kept for operator review, not polled while paused. */
+  heldForReview?: true;
 };
 /**
  * The time a withdrawal's GPU chunks took, as the provider reported it for each finished chunk

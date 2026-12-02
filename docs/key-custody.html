@@ -289,7 +289,7 @@
     <div class="who">
       <div><b>User</b><span>Web app: backup, passphrase and original wallet. SDK/CLI: external manager, durable journal and original wallet. The script does not bind that wallet; decrypted recovery state can enable an outside-service spend with another controlled helper, or for PQB none.</span></div>
       <div><b>QSB service</b><span>Can refuse or delay a withdrawal, but not redirect it: the destination is fixed by signatures made on the user's machine.</span></div>
-      <div><b>Runpod and the GPU worker</b><span>Untrusted compute on public data. Runpod sees every search input, including the unsigned transaction template, and every output. Only independently CPU-verified hits can be used as solutions; verification does not necessarily examine every returned hit.</span></div>
+      <div><b>Runpod and the GPU worker</b><span>Untrusted compute on public data. Runpod sees every search input, including the unsigned transaction template, and every output. Only independently CPU-verified hits can be used as solutions, and the CPU checks every returned hit.</span></div>
       <div><b>Operator</b><span>MFA-backed role that reconciles records after an unknown outcome and writes missing script reservations. It can't sign, and its tools never resubmit.</span></div>
       <div><b>Fee signers</b><span>Optional. The principals the fee key's policy names, signing in with MFA through IAM Identity Center. They sign spends of the fee address only, never of a vault; the sweep tool broadcasts nothing.</span></div>
       <div><b>MARA</b><span>Receives fully signed transactions and optional authorization/client-code credentials; withdrawals include the disclosed HORS preimages.</span></div>

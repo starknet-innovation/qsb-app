@@ -72,6 +72,7 @@ import {
   GRINDER_IMAGE_CHANGED,
   POST_NEEDS_MS,
   READ_NEEDS_MS,
+  METER_NEEDS_MS,
   CANCEL_NEEDS_MS,
   RETIRED_PROVIDER,
   SOLVER_NOT_SERVED,
@@ -288,7 +289,8 @@ it("a verified hit moves to the next stage and stops the superseded chunks witho
 
 it("an unknown POST outcome pauses the withdrawal without polling or sending anything", async () => {
   await seed({ status: "searching", parallelSlots: [slot(0), slot(1, "pinning", null)] });
-  expect(await handler(event)).toMatchObject({ done: true });
+  // The paused ticks after stop the chunk still in flight.
+  expect(await handler(event)).toMatchObject({ done: false });
   const job = await saved();
   expect(job).toMatchObject({ status: "paused", error: expect.stringContaining("Submission outcome unknown") });
   expect(job.parallelSlots).toHaveLength(2);
@@ -316,7 +318,7 @@ it("a POST that throws leaves its slot unknown and it is never resubmitted", asy
 it("an interrupted chunk pauses the withdrawal; resume repeats that chunk once", async () => {
   await seed({ status: "searching", parallelSlots: [slot(0), slot(1), slot(2), slot(3)] });
   states.c1 = { status: "FAILED" };
-  expect(await handler(event)).toMatchObject({ done: true });
+  expect(await handler(event)).toMatchObject({ done: false });
   let job = await saved();
   expect(job).toMatchObject({ status: "paused", error: expect.stringContaining("Compute interrupted") });
   expect(job.parallelSlots!.map((s) => s.attempt)).toEqual([0, 2, 3]);
@@ -329,22 +331,28 @@ it("an interrupted chunk pauses the withdrawal; resume repeats that chunk once",
   expect(job.status).toBe("searching");
 });
 
-it("pausing stops every running chunk and keeps each provider ID for resume", async () => {
-  await seed({ status: "paused", parallelSlots: [slot(0), slot(1)] });
+it("pausing stops every running chunk, credits a finished one, and ends once no slot holds a provider ID", async () => {
+  await seed({ status: "paused", error: "Compute interrupted.", parallelSlots: [slot(0), slot(1)] });
   states.c1 = output("pinning", 1);
   expect(await handler(event)).toMatchObject({ done: false });
   expect(mocks.cancel.mock.calls.map((c) => c[0])).toEqual(["c0"]);
+  expect(await saved()).toMatchObject({ status: "paused", error: "Compute interrupted.", completedAttempts: [1], parallelSlots: [{ runpodId: "c0" }] });
   states.c0 = { status: "CANCELLED" };
   expect(await handler(event)).toMatchObject({ done: true });
-  expect((await saved()).parallelSlots!.map((s) => s.runpodId)).toEqual(["c0", "c1"]);
+  // The cancelled chunk is dropped: resume repeats its range as a new request.
+  expect(await saved()).toMatchObject({ status: "paused", error: "Compute interrupted.", attempt: 0, completedAttempts: [1], parallelSlots: [] });
   expect(mocks.run).not.toHaveBeenCalled();
+  await resume();
+  await handler(event);
+  expect(mocks.run.mock.calls.map((c) => c[0].attempt)).toEqual([0, 2, 3, 4]);
 });
 
 it("a failed CPU check outranks an interruption in the same tick and keeps that chunk's ID for review", async () => {
   await seed({ status: "searching", parallelSlots: [slot(0), slot(1), slot(2)] });
   states.c0 = { status: "FAILED" };
   states.c1 = output("pinning", 1, [PIN]); // The CPU stub answers { valid: false }.
-  expect(await handler(event)).toMatchObject({ done: true });
+  // c2 is still running: the paused ticks after stop it.
+  expect(await handler(event)).toMatchObject({ done: false });
   const job = await saved();
   expect(job).toMatchObject({ status: "paused", error: "GPU candidates failed independent CPU verification." });
   // The rejected chunk stays recorded with its provider ID; the interrupted one is dropped.
@@ -928,10 +936,10 @@ describe("frozen GPU price", () => {
     expect(job).toMatchObject({ status: "searching", gpuUsdPerHour: 1.34, gpuCapSeconds: CAP });
   });
 
-  it("leaves running chunks alone when the price of a new one can't be read", async () => {
+  it("sends nothing when the price of a new one can't be read, and leaves running chunks to the paused ticks after", async () => {
     await seed({ status: "searching", parallelSlots: [slot(0)], gpuSubmissions: 1, gpuBudgetReservedSeconds: UNIT });
     mocks.gpuUsdPerHour.mockImplementation(() => { throw new Error("GpuPriceUnconfirmed"); });
-    expect(await handler(event)).toMatchObject({ done: true });
+    expect(await handler(event)).toMatchObject({ done: false });
     const job = await saved();
     expect(job).toMatchObject({ status: "paused", gpuBudgetReservedSeconds: UNIT, parallelSlots: [{ runpodId: "c0" }] });
     expect(job).not.toHaveProperty("gpuUsdPerHour");
@@ -1288,8 +1296,8 @@ describe("GPU usage metering", () => {
     expect(await handler(event)).toMatchObject({ done: true });
     job = await saved();
     expect(job.usage).toEqual({ chunks: 4, failed: 3, runMs: 661_000, queueMs: 93_000, unmeasured: 1 });
-    // A paused job keeps its stopped chunks for resume, marked so they aren't counted again.
-    expect(job.parallelSlots!.map((s) => [s.runpodId, s.metered])).toEqual([["c2", true], ["c3", true]]);
+    // A paused job drops its stopped chunks once metered; resume repeats their ranges.
+    expect(job.parallelSlots).toEqual([]);
     await handler(event);
     expect((await saved()).usage).toEqual(job.usage);
   });
@@ -1308,7 +1316,7 @@ describe("GPU usage metering", () => {
     await handler(event);
     job = await saved();
     expect(job.usage).toEqual({ chunks: 2, failed: 2, runMs: 0, queueMs: 0, unmeasured: 2 });
-    expect(job.parallelSlots).toMatchObject([{ runpodId: "c1", metered: true }]);
+    expect(job.parallelSlots).toEqual([]);
   });
 
   it("counts a chunk held for CPU review once, however often it is seen again", async () => {
@@ -1466,7 +1474,7 @@ describe("chain checkpoint recovery", () => {
     mocks.status.mockResolvedValue({ status: "CANCELLED" });
     expect(await tick(next)).toMatchObject({ done: true });
     expect(check).toHaveBeenCalledTimes(3);
-    expect(await saved()).toMatchObject({ status: "paused", parallelSlots: [expect.objectContaining({ runpodId: "c0" })] });
+    expect(await saved()).toMatchObject({ status: "paused", error: expect.stringContaining("Chain provider unavailable"), parallelSlots: [] });
   });
 
   it("keeps an uncertain submission fenced when the chain provider stays unavailable", async () => {
@@ -1516,7 +1524,8 @@ describe("grinder image", () => {
     ["a chunk in flight", { status: "searching", parallelSlots: [slot(0)] }],
   ] as [string, Partial<Job>][])("pauses with nothing submitted when the deployed image changed, with %s", async (_, extra) => {
     await seed({ grinderImage: OTHER, gpuSubmissions: 1, gpuBudgetReservedSeconds: UNIT, ...extra });
-    expect(await handler(event)).toMatchObject({ done: true });
+    // A chunk in flight is drained by the paused ticks after.
+    expect(await handler(event)).toMatchObject({ done: !extra.parallelSlots });
     expect(mocks.prepareRun).not.toHaveBeenCalled();
     expect(mocks.run).not.toHaveBeenCalled();
     expect(await saved()).toMatchObject({ status: "paused", error: GRINDER_IMAGE_CHANGED, grinderImage: OTHER, gpuBudgetReservedSeconds: UNIT });
@@ -1615,4 +1624,84 @@ describe("grinder commit", () => {
 
 it("keeps time at a tick's end for its last save, the event settle and the Lambda margin", () => {
   expect(TICK_END_RESERVE_MS).toBeGreaterThanOrEqual(WRITE_ALLOWANCE_MS + TICK_SETTLE_LIMIT_MS + TIMEOUT_MARGIN_MS);
+});
+
+describe("a pause with chunks in flight", () => {
+  const verified = (answer: Record<string, unknown>) =>
+    mocks.cpu.mockImplementation((input: { action: string }) =>
+      input.action === "export" ? { problemBase64: "cHVibGlj", problemSha256: "b".repeat(64), packetJson: "{}" } : answer);
+
+  it("keeps ticking, records a verified hit that arrives while paused, sends nothing, and ends once drained", async () => {
+    await seed({ status: "searching", parallelSlots: [slot(0), slot(1)], gpuSubmissions: 2, gpuBudgetReservedSeconds: 2 * UNIT, gpuUsdPerHour: 1.34, gpuCapSeconds: CAP });
+    mocks.confirm.mockRejectedValue(new Error("ProviderLimitsUnconfirmed"));
+    expect(await handler(event)).toMatchObject({ done: false });
+    expect(await saved()).toMatchObject({ status: "paused", error: expect.stringContaining("unconfirmed") });
+    // The provider finishes one chunk with a hit; the other is still running and is stopped.
+    states.c1 = output("pinning", 1, [PIN]);
+    verified({ valid: true, sequence: pinned.sequence, locktime: pinned.locktime, candidate: PIN });
+    expect(await handler(event)).toMatchObject({ done: false });
+    let job = await saved();
+    expect(job).toMatchObject({ status: "paused", error: expect.stringContaining("unconfirmed"), stage: "round1", attempt: 0, solution: pinned });
+    expect(job.parallelSlots!.map((s) => s.runpodId)).toEqual(["c0"]);
+    expect(mocks.cancel.mock.calls.map((c) => c[0])).toEqual(["c0"]);
+    states.c0 = { status: "CANCELLED" };
+    expect(await handler(event)).toMatchObject({ done: true });
+    job = await saved();
+    expect(job).toMatchObject({ status: "paused", stage: "round1", solution: pinned, parallelSlots: [] });
+    expect(mocks.confirm).toHaveBeenCalledOnce();
+    for (const call of [mocks.prepareRun, mocks.run]) expect(call).not.toHaveBeenCalled();
+  });
+
+  it("moves to authorization when a hit that arrives while paused finishes the search", async () => {
+    const solution = { ...pinned, round1: [0, 1, 2, 3, 4, 5, 6, 7], pqb: { pinning: PIN, round0: "0,1,2,3,4,5,6,7 0 0 0 1" } };
+    const indices = [8, 9, 10, 11, 12, 13, 14, 15, 16];
+    await seed({ status: "paused", error: GRINDER_IMAGE_CHANGED, stage: "round2", solution, parallelSlots: [slot(0, "round2"), slot(1, "round2")] });
+    const R1 = "0,1,2,3,4,5,6,7,8 0 0 0 1"; // live positions 0-8: indices 8-16
+    states.c0 = output("round2", 0, [R1]);
+    verified({ valid: true, candidate: R1, indices });
+    expect(await handler(event)).toMatchObject({ done: false });
+    const job = await saved();
+    expect(job).toMatchObject({ status: "awaiting_authorization", stage: "verification", solution: { round2: indices } });
+    expect(job.error).toBeUndefined();
+    // The superseded chunk is stopped by the finished withdrawal's ticks.
+    states.c1 = { status: "CANCELLED" };
+    expect(await handler(event)).toMatchObject({ done: true });
+    expect((await saved()).parallelSlots).toEqual([]);
+    expect(mocks.run).not.toHaveBeenCalled();
+  });
+
+  it("replaces the pause reason with operator review when a finished chunk fails its CPU check, and doesn't poll it again", async () => {
+    await seed({ status: "paused", error: GRINDER_IMAGE_CHANGED, parallelSlots: [slot(0), slot(1)] });
+    states.c0 = output("pinning", 0, [PIN]); // The CPU stub answers { valid: false }.
+    states.c1 = { status: "CANCELLED" };
+    expect(await handler(event)).toMatchObject({ done: true });
+    const job = await saved();
+    expect(job).toMatchObject({ status: "paused", error: "GPU candidates failed independent CPU verification." });
+    expect(job.parallelSlots).toMatchObject([{ runpodId: "c0", heldForReview: true }]);
+    mocks.status.mockClear();
+    expect(await handler(event)).toMatchObject({ done: true });
+    expect(mocks.status).not.toHaveBeenCalled();
+    expect(mocks.run).not.toHaveBeenCalled();
+  });
+
+  it("leaves a chunk whose save of GPU time doesn't fit in the tick for the next tick", async () => {
+    await seed({ status: "paused", error: GRINDER_IMAGE_CHANGED, parallelSlots: [slot(0)] });
+    states.c0 = { status: "FAILED", timing: { delayMs: 1, executionMs: 1 } };
+    let remaining = READ_NEEDS_MS;
+    mocks.status.mockImplementation(async (id: string) => {
+      remaining = METER_NEEDS_MS - 1;
+      return states[id];
+    });
+    expect(await handler(event, { getRemainingTimeInMillis: () => remaining })).toMatchObject({ done: false });
+    expect(await saved()).toMatchObject({ parallelSlots: [{ runpodId: "c0" }] });
+    expect((await saved()).usage).toBeUndefined();
+    remaining = 90_000;
+    mocks.status.mockImplementation(async (id: string) => states[id]);
+    expect(await handler(event, { getRemainingTimeInMillis: () => remaining })).toMatchObject({ done: true });
+    expect(await saved()).toMatchObject({ parallelSlots: [], usage: { chunks: 1, failed: 1 } });
+  });
+});
+
+it("budgets a status read for its request and the health read a 404 adds", () => {
+  expect(READ_NEEDS_MS).toBe(2 * 20_000 + POST_NEEDS_MS);
 });

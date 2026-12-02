@@ -66,7 +66,7 @@ import { store, MemoryStore } from "../server/store";
 import type { Job, ProviderSubmissionIdentity, SearchSlot } from "../src/lib/model";
 import { pqbWorkerStage, trialsPerNonce, workRange } from "../server/pqb-search";
 import { gpuSpendLimits, SUBMISSION_RESERVATION_SECONDS } from "../server/gpu-spend";
-import { RETIRED_PROVIDER, UNKNOWN_SUBMISSION } from "../server/parallel-search";
+import { GRINDER_IMAGE_CHANGED, RETIRED_PROVIDER, UNKNOWN_SUBMISSION } from "../server/parallel-search";
 import { EVENT_SETTLE_MS, listOwnerEvents } from "../server/owner-events";
 import { registerWebhook } from "../server/webhooks";
 import { decideAppRoleAccess } from "./app-role-records";
@@ -673,6 +673,16 @@ it("refuses to resume a withdrawal whose GPU work is on a retired provider, and 
   await handler(event);
   expect(await saved()).toEqual(paused);
   for (const call of [mocks.parallelismLimit, mocks.gpuUsdPerHour, mocks.prepareRun, mocks.run, mocks.status, mocks.cancel]) expect(call).not.toHaveBeenCalled();
+});
+
+it("refuses to resume a withdrawal paused because its GPU work ran on another grinder image", async () => {
+  await seed({ status: "paused", error: GRINDER_IMAGE_CHANGED });
+  const paused = await saved();
+  const { createApp } = await import("../server/app");
+  const response = await createApp(store).request(`/api/jobs/${event.jobId}/resume`, { method: "POST", headers: await session() });
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({ code: "operator_review_required" });
+  expect(await saved()).toEqual(paused);
 });
 
 it("keeps the retired-provider finding across ticks and a resume, even once the row no longer shows it", async () => {
