@@ -14,7 +14,7 @@ import github_deploy as gd  # noqa: E402
 
 ACCOUNT = '123456789012'
 ROLE = f'arn:aws:iam::{ACCOUNT}:role/qsb/bootstrap/qsb-operator'
-SECRET = f'arn:aws:secretsmanager:eu-west-2:{ACCOUNT}:secret:qsb/runpod-AbC123'
+RUNPOD_ARN = f'arn:aws:secretsmanager:eu-west-2:{ACCOUNT}:secret:qsb/runpod-AbC123'
 ENDPOINT = 'abcdefghij1234'
 IMAGE = 'ghcr.io/starknet-innovation/qsb-app-grinder@sha256:' + '1' * 64
 LEAKS = [ACCOUNT, 'arn:aws', 'EXAMPLEDIST123', 'd111111abcdef8.cloudfront.net', 'a1b2c3d4e5', 'test-state-bucket']
@@ -23,14 +23,14 @@ LEAKS = [ACCOUNT, 'arn:aws', 'EXAMPLEDIST123', 'd111111abcdef8.cloudfront.net', 
 def plan():
     return {
         'variables': {'mainnet_enabled': {'value': True}, 'exact_submit_enabled': {'value': False},
-                      'network': {'value': 'mainnet'}, 'runpod_api_key_secret_arn': {'value': SECRET},
+                      'network': {'value': 'mainnet'}, 'runpod_api_key_secret_arn': {'value': RUNPOD_ARN},
                       'runpod_endpoint_id': {'value': ENDPOINT}},
         'resource_changes': [
             {'address': 'aws_lambda_function.app["api"]', 'mode': 'managed', 'type': 'aws_lambda_function',
              'change': {'actions': ['update'],
-                        'before': {'environment': [{'variables': {'QSB_MAINNET_ENABLED': 'false', 'RUNPOD_API_KEY_SECRET_ARN': SECRET}}],
+                        'before': {'environment': [{'variables': {'QSB_MAINNET_ENABLED': 'false', 'RUNPOD_API_KEY_SECRET_ARN': RUNPOD_ARN}}],
                                    'tags': {'SourceCommit': 'a'}},
-                        'after': {'environment': [{'variables': {'QSB_MAINNET_ENABLED': 'true', 'RUNPOD_API_KEY_SECRET_ARN': SECRET}}],
+                        'after': {'environment': [{'variables': {'QSB_MAINNET_ENABLED': 'true', 'RUNPOD_API_KEY_SECRET_ARN': RUNPOD_ARN}}],
                                   'tags': {'SourceCommit': 'b'}},
                         'after_unknown': {'last_modified': True}}},
             {'address': 'aws_dynamodb_table.records', 'mode': 'managed', 'type': 'aws_dynamodb_table',
@@ -71,7 +71,7 @@ class Redaction(unittest.TestCase):
             tfvars, record = Path(d, 'app.tfvars.json'), Path(d, 'redact.txt')
             tfvars.write_text(json.dumps({
                 'aws_account_id': ACCOUNT, 'name': 'qsb-app', 'region': 'eu-west-2', 'network': 'mainnet',
-                'operator_principal_arns': [ROLE], 'runpod_api_key_secret_arn': SECRET, 'mainnet_enabled': True,
+                'operator_principal_arns': [ROLE], 'runpod_api_key_secret_arn': RUNPOD_ARN, 'mainnet_enabled': True,
                 'iam_role_path': '/qsb/runtime/', 'runpod_endpoint_id': ENDPOINT, 'grinder_image': IMAGE}))
             os.environ['QSB_REDACT_FILE'] = str(record)
             try:
@@ -81,7 +81,7 @@ class Redaction(unittest.TestCase):
                 del os.environ['QSB_REDACT_FILE']
         masked = {l.removeprefix('::add-mask::') for l in lines}
         self.assertTrue(all(l.startswith('::add-mask::') for l in lines))
-        self.assertLessEqual({ACCOUNT, ROLE, SECRET, ENDPOINT, IMAGE, '/qsb/runtime/'}, masked)
+        self.assertLessEqual({ACCOUNT, ROLE, RUNPOD_ARN, ENDPOINT, IMAGE, '/qsb/runtime/'}, masked)
         self.assertFalse({'qsb-app', 'eu-west-2', 'mainnet'} & masked)
         self.assertEqual(set(recorded), masked)
 

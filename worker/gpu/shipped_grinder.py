@@ -24,7 +24,7 @@ def main(checkout, image, out):
     os.makedirs(out, exist_ok=True)
     with open(os.path.join(out, 'grind'), 'wb') as f:
         f.write(binary.data)
-    os.chmod(os.path.join(out, 'grind'), 0o555)
+    os.chmod(os.path.join(out, 'grind'), 0o550)
     with open(os.path.join(out, 'grind.sha256'), 'w') as f:
         f.write(binary.sha256 + '\n')
     print('%s: sha256 %s, %d bytes' % (binary.origin, binary.sha256, len(binary.data)))

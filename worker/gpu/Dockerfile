@@ -51,7 +51,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --create-home --uid 10001 grinder
 COPY --from=build /opt/venv /opt/venv
-COPY --from=build /opt/qsb /opt/qsb
+COPY --from=build --chown=root:grinder /opt/qsb /opt/qsb
 COPY handler.py /opt/qsb/handler.py
 ENV QSB_PQB_COMMIT=${PQB_COMMIT} \
     QSB_GRINDER_BIN=/opt/qsb/grind \
