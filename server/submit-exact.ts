@@ -14,6 +14,7 @@ import {
   issueExactSubmitPermit,
   type ExactSubmitPermit,
 } from "./exact-submit-permit";
+import { applyWithdrawal } from "../src/lib/withdrawal-machine";
 
 export type SubmitDependencies = {
   store: Store;
@@ -29,6 +30,12 @@ export type SubmitDependencies = {
 export class SubmitDisabled extends Error {}
 function summary(row: Row) {
   return { txid: row.txid as string, status: row.status as string };
+}
+
+function submittedJob(job: Job, txid: string, updatedAt: string): Job {
+  const next = { ...job, txid, updatedAt };
+  applyWithdrawal(next, { type: "submitted" });
+  return next;
 }
 
 /** Exactly one POST attempt. An uncertain outcome retains both intent and reservations. */
@@ -110,7 +117,7 @@ export async function submitExact(
         row: {
           ...row,
           version: row.version + 1,
-          job: { ...job, txid, status: "submitted", updatedAt: now },
+          job: submittedJob(job, txid, now),
         },
         expected: row.version,
       },

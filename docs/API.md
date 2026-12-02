@@ -293,6 +293,10 @@ A Config A vault (`config: "A"`) gets 409 `vault_not_served` from `POST /vaults`
 
 PQB jobs retain the app's `pinning`, `round1`, `round2`, `verification` stage names: the two round stages map to worker `round0` and `round1`. A solved PQB result has eight `round1` indices and nine `round2` indices from a shared 109-entry table, without overlap, plus `solution.pqb` containing `pinning`, `round0`, and `round1` public hit lines. They are sealed into the local signing backup with the exact solution. Signed PQB withdrawals disclose selected HORS and menu witness material by design; see [PQB support](PQB.md) and [key custody](KEY-CUSTODY.md).
 
+## Withdrawal phase
+
+A withdrawal's `phase` is the state the coordinator, resume, and reconciliation follow. `status` is that phase's public status: `queued`, `searching`, `paused`, `failed`, `awaiting_authorization`, `submitted`, or `confirmed`. While `phase.status` is `paused`, `phase.cause.kind` is why, `phase.cause.unknownSubmission` means a paid GPU POST has no recorded outcome, and `phase.cause.operatorReview` means resume waits for an operator. `error` is the sentence shown for that pause. Resume returns 409 `reconcile_required` when `unknownSubmission` is set, unless an operator has recorded that the POST was not submitted, and 409 `operator_review_required` when `operatorReview` is set or a hold (`reviewHeld`, `grinderImageChanged`, retired provider work) is set. A job with no `phase` is read the same way from its status, its holds, and `error`.
+
 ## Withdrawal GPU fields
 
 A job record (`GET /jobs` and `GET /jobs/:id/status`, the `Job` schema in the OpenAPI document) carries what its GPU search used and could use:

@@ -30,6 +30,7 @@ import {
   withdrawalSchema,
   type Job,
 } from "../src/lib/model";
+import { JOB_STATUSES, withdrawalPhaseSchema } from "../src/lib/withdrawal-machine";
 import { NETWORK_ID } from "../src/lib/network";
 import { BODY_HASH_HEADER, CREDENTIAL_HEADER } from "../src/lib/session";
 import { coordinatorSolvedResultSchema } from "../src/mainnet/coordinatorResult";
@@ -239,15 +240,11 @@ const jobFields = {
   vaultId: z.string(),
   createdAt: z.string(),
   updatedAt: z.string(),
-  status: z.enum([
-    "queued",
-    "searching",
-    "paused",
-    "failed",
-    "awaiting_authorization",
-    "submitted",
-    "confirmed",
-  ]),
+  status: z.enum(JOB_STATUSES),
+  phase: describe(
+    withdrawalPhaseSchema.optional(),
+    "The withdrawal's state. `status` matches the job status. While paused, `cause.kind` is why, `cause.unknownSubmission` means a paid GPU POST has no recorded outcome, and `cause.operatorReview` means resume waits for an operator. `error` is the sentence for that pause. A job with no `phase` is read from its status, its holds and `error`.",
+  ),
   stage: z.enum(["pinning", "round1", "round2", "verification"]),
   manifest: withdrawalSchema,
   manifestHash: z.string(),

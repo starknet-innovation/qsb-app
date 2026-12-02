@@ -590,7 +590,15 @@ it.each(["queued", "searching"] as const)("deployment switch pauses %s without l
   const before = (await store.get(pk, sk))!;
   mocks.enabled = false;
   expect(await handler(event)).toMatchObject({ done: true });
-  expect(await saved()).toEqual({ ...(before.job as Job), status: "paused", error: "Mainnet disabled by deployment." });
+  expect(await saved()).toEqual({
+    ...(before.job as Job),
+    status: "paused",
+    error: "Mainnet disabled by deployment.",
+    phase: {
+      status: "paused",
+      cause: { kind: "deployment_blocked", which: "mainnet", unknownSubmission: false, operatorReview: false },
+    },
+  });
   expect(await store.get(reservation.pk, reservation.sk)).toEqual(reservation);
   for (const fn of [mocks.parallelismLimit, mocks.gpuUsdPerHour, mocks.prepareRun, mocks.run, mocks.status, mocks.cancel, mocks.cpu]) expect(fn).not.toHaveBeenCalled();
   // The resume route advances the revision and changes paused to queued.

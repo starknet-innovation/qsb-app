@@ -6766,6 +6766,452 @@
               "confirmed"
             ]
           },
+          "phase": {
+            "description": "The withdrawal's state. `status` matches the job status. While paused, `cause.kind` is why, `cause.unknownSubmission` means a paid GPU POST has no recorded outcome, and `cause.operatorReview` means resume waits for an operator. `error` is the sentence for that pause. A job with no `phase` is read from its status, its holds and `error`.",
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "const": "queued"
+                  }
+                },
+                "required": [
+                  "status"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "const": "searching"
+                  }
+                },
+                "required": [
+                  "status"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "const": "paused"
+                  },
+                  "cause": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "owner"
+                          },
+                          "unknownSubmission": {
+                            "type": "boolean"
+                          },
+                          "operatorReview": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "unknownSubmission",
+                          "operatorReview"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "unknown_submission"
+                          },
+                          "unknownSubmission": {
+                            "type": "boolean"
+                          },
+                          "operatorReview": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "unknownSubmission",
+                          "operatorReview"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "deployment_blocked"
+                          },
+                          "which": {
+                            "type": "string",
+                            "enum": [
+                              "mainnet",
+                              "owner",
+                              "compute"
+                            ]
+                          },
+                          "unknownSubmission": {
+                            "type": "boolean"
+                          },
+                          "operatorReview": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "which",
+                          "unknownSubmission",
+                          "operatorReview"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "chain_unavailable"
+                          },
+                          "unknownSubmission": {
+                            "type": "boolean"
+                          },
+                          "operatorReview": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "unknownSubmission",
+                          "operatorReview"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "grinder_image"
+                          },
+                          "unknownSubmission": {
+                            "type": "boolean"
+                          },
+                          "operatorReview": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "unknownSubmission",
+                          "operatorReview"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "retired_provider"
+                          },
+                          "unknownSubmission": {
+                            "type": "boolean"
+                          },
+                          "operatorReview": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "unknownSubmission",
+                          "operatorReview"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "review"
+                          },
+                          "unknownSubmission": {
+                            "type": "boolean"
+                          },
+                          "operatorReview": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "unknownSubmission",
+                          "operatorReview"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "solver_not_served"
+                          },
+                          "unknownSubmission": {
+                            "type": "boolean"
+                          },
+                          "operatorReview": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "unknownSubmission",
+                          "operatorReview"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "compute_interrupted"
+                          },
+                          "unknownSubmission": {
+                            "type": "boolean"
+                          },
+                          "operatorReview": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "unknownSubmission",
+                          "operatorReview"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "incomplete_unit"
+                          },
+                          "unknownSubmission": {
+                            "type": "boolean"
+                          },
+                          "operatorReview": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "unknownSubmission",
+                          "operatorReview"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "range_exhausted"
+                          },
+                          "unknownSubmission": {
+                            "type": "boolean"
+                          },
+                          "operatorReview": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "unknownSubmission",
+                          "operatorReview"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "provider_unconfirmed"
+                          },
+                          "unknownSubmission": {
+                            "type": "boolean"
+                          },
+                          "operatorReview": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "unknownSubmission",
+                          "operatorReview"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "gpu_limit"
+                          },
+                          "unknownSubmission": {
+                            "type": "boolean"
+                          },
+                          "operatorReview": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "unknownSubmission",
+                          "operatorReview"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "solver_unconfirmed"
+                          },
+                          "unknownSubmission": {
+                            "type": "boolean"
+                          },
+                          "operatorReview": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "unknownSubmission",
+                          "operatorReview"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "owner_gpu_budget"
+                          },
+                          "unknownSubmission": {
+                            "type": "boolean"
+                          },
+                          "operatorReview": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "unknownSubmission",
+                          "operatorReview"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "legacy"
+                          },
+                          "unknownSubmission": {
+                            "type": "boolean"
+                          },
+                          "operatorReview": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "unknownSubmission",
+                          "operatorReview"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "status",
+                  "cause"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "const": "failed"
+                  }
+                },
+                "required": [
+                  "status"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "const": "awaiting_authorization"
+                  }
+                },
+                "required": [
+                  "status"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "const": "submitted"
+                  }
+                },
+                "required": [
+                  "status"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "const": "confirmed"
+                  }
+                },
+                "required": [
+                  "status"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
           "stage": {
             "type": "string",
             "enum": [

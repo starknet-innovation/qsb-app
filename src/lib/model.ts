@@ -56,6 +56,7 @@ export type JobUsage = {
   unmeasured: number;
 };
 import type { SolverPin } from "./provenance";
+import type { JobStatus, WithdrawalPhase } from "./withdrawal-machine";
 import { NETWORK_ID } from "./network";
 import { z } from "zod";
 export const hex = z.string().regex(/^(?:[a-f0-9]{2})+$/i);
@@ -193,14 +194,13 @@ export type Job = {
   vaultId: string;
   createdAt: string;
   updatedAt: string;
-  status:
-    | "queued"
-    | "searching"
-    | "paused"
-    | "failed"
-    | "awaiting_authorization"
-    | "submitted"
-    | "confirmed";
+  status: JobStatus;
+  /**
+   * The withdrawal state machine. `status` repeats `phase.status`. While paused, `phase.cause`
+   * is why: resume and reconciliation read it, and `error` is the sentence shown for it.
+   * Absent on a job stored before it was written; that job is read from its status, holds and error.
+   */
+  phase?: WithdrawalPhase;
   stage: "pinning" | "round1" | "round2" | "verification";
   manifest: Withdrawal;
   manifestHash: string;

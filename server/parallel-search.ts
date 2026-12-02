@@ -34,6 +34,15 @@ import {
 } from "./compute";
 import { RUNPOD_REQUEST_TIMEOUT_MS } from "./runpod";
 import { Conflict, type Row, type Store } from "./store";
+import {
+  applyWithdrawal,
+  acceptsNewGpuWork,
+  COMPUTE_INTERRUPTED,
+  INCOMPLETE_UNIT,
+  isTerminalStatus,
+  pausedForUnknownSubmission,
+  readStatus,
+} from "../src/lib/withdrawal-machine";
 
 type Event = SearchEvent;
 type Cpu = (payload: unknown) => Promise<any>;
@@ -47,11 +56,17 @@ type GpuReviewEvidence = {
   solution?: Job["solution"];
 };
 
-export const UNKNOWN_SUBMISSION =
-  "Submission outcome unknown. Reconcile compute provider before resuming.";
+export {
+  GRINDER_IMAGE_CHANGED,
+  PROVIDER_UNCONFIRMED,
+  RETIRED_PROVIDER,
+  REVIEW,
+  SOLVER_NOT_SERVED,
+  UNKNOWN_SUBMISSION,
+} from "../src/lib/withdrawal-machine";
+
 const ACTIVE = ["IN_QUEUE", "IN_PROGRESS"];
 const STOPPED = ["FAILED", "CANCELLED", "TIMED_OUT"];
-const TERMINAL = ["failed", "awaiting_authorization", "submitted", "confirmed"];
 
 /** The single-submission fields of a job, as a slot, or none. Pure: never mutates. */
 function singleSlot(job: Job): SearchSlot | undefined {
@@ -64,9 +79,7 @@ function singleSlot(job: Job): SearchSlot | undefined {
   };
   if (job.runpodId) return { ...base, runpodId: job.runpodId };
   // Searching without a provider ID: the outcome of a paid POST is unknown.
-  const unknown =
-    job.status === "searching" ||
-    (job.status === "paused" && Boolean(job.error?.includes("Submission outcome unknown")));
+  const unknown = job.status === "searching" || pausedForUnknownSubmission(job);
   return unknown ? base : undefined;
 }
 
@@ -75,8 +88,6 @@ export function searchSlots(job: Job): SearchSlot[] {
   return job.parallelSlots ?? [singleSlot(job)].filter((slot) => slot !== undefined);
 }
 
-export const RETIRED_PROVIDER =
-  "This withdrawal has GPU work recorded on a retired compute provider. It needs operator reconciliation and can't be resumed.";
 /**
  * Whether the job holds in-flight submissions this deployment's provider didn't make: a row of
  * another provider, or a slot without this provider's request identity. Such a job is never
@@ -89,14 +100,6 @@ export function retiredProviderWork(job: Job): boolean {
   return slots.length > 0 &&
     (job.computeProvider !== COMPUTE_PROVIDER || slots.some((slot) => !slot.providerSubmission));
 }
-
-export const SOLVER_NOT_SERVED =
-  "This withdrawal's vault or pinned solver release isn't served by this deployment. No GPU work was started.";
-export const GRINDER_IMAGE_CHANGED =
-  "This withdrawal's GPU work ran on another grinder image than this deployment's. Nothing was submitted; it needs operator review.";
-export const PROVIDER_UNCONFIRMED =
-  "Compute provider configuration or GPU price unconfirmed; nothing was submitted. Resume reads them again.";
-export const REVIEW = "GPU candidates failed independent CPU verification.";
 
 function remove(slots: SearchSlot[], slot: SearchSlot) {
   const i = slots.indexOf(slot);
@@ -244,18 +247,11 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
   });
 
   if (retiredProviderWork(job)) {
-    if (!TERMINAL.includes(job.status) &&
-      (job.status !== "paused" || job.error !== RETIRED_PROVIDER || !job.retiredProviderWork)) {
-      job.status = "paused";
-      job.error = RETIRED_PROVIDER;
-      job.retiredProviderWork = true;
-      delete job.oneSubmissionAllowed;
-      await persist();
-    }
+    if (applyWithdrawal(job, { type: "retired_provider" })) await persist();
     return { ...event, done: true };
   }
   const slots = (job.parallelSlots ??= []);
-  const terminal = TERMINAL.includes(job.status);
+  const terminal = isTerminalStatus(job.status);
   // A chunk held for review is never polled or dropped: only an operator's decision moves it.
   if (terminal && slots.every((slot) => slot.heldForReview)) return { ...event, done: true };
 
@@ -265,44 +261,28 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
     (!transactionsEnabled || !ownerAllowed(event.owner))
   ) {
     // Running chunks are not cancelled; resume polls them.
-    if (job.status === "searching" && unknown()) {
-      if (!job.error?.includes("Submission outcome unknown"))
-        job.error = `${UNKNOWN_SUBMISSION}${job.error ? ` ${job.error}` : ""}`;
-      delete job.oneSubmissionAllowed;
-    }
-    job.status = "paused";
-    const disabledReason = !transactionsEnabled
-      ? "Mainnet disabled by deployment."
-      : "Wallet is not allowed by deployment configuration.";
-    if (!job.error?.includes(disabledReason))
-      job.error = `${disabledReason}${job.error ? ` ${job.error}` : ""}`;
+    applyWithdrawal(job, {
+      type: "deployment_blocked",
+      which: !transactionsEnabled ? "mainnet" : "owner",
+      unknownNow: job.status === "searching" && unknown(),
+    });
     await persist();
     return { ...event, done: true };
   }
   if (!computeConfigured()) {
     if (terminal) return { ...event, done: true };
-    if (job.status === "searching" && unknown()) {
-      if (!job.error?.includes("Submission outcome unknown"))
-        job.error = `${UNKNOWN_SUBMISSION}${job.error ? ` ${job.error}` : ""}`;
-      delete job.oneSubmissionAllowed;
-    }
-    job.status = "paused";
-    const reason = "Compute configuration required.";
-    if (!job.error?.includes(reason))
-      job.error = `${reason}${job.error ? ` ${job.error}` : ""}`;
+    applyWithdrawal(job, {
+      type: "deployment_blocked",
+      which: "compute",
+      unknownNow: job.status === "searching" && unknown(),
+    });
     await persist();
     return { ...event, done: true };
   }
   const pauseForImageChange = async () => {
+    const unknownNow = unknown();
     for (const state of [job, saved]) {
-      state.status = "paused";
-      if (unknown()) {
-        state.error = UNKNOWN_SUBMISSION;
-        delete state.oneSubmissionAllowed;
-      } else if (!state.reviewHeld) {
-        state.error = GRINDER_IMAGE_CHANGED;
-      }
-      state.grinderImageChanged = true;
+      applyWithdrawal(state, { type: "grinder_image", unknownNow });
       state.updatedAt = new Date().toISOString();
     }
     await persistSaved();
@@ -315,7 +295,7 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
   }
   // A resumed job may already own paid submissions: persist polling state first.
   if (job.status === "queued" && slots.some((s) => s.runpodId)) {
-    job.status = "searching";
+    applyWithdrawal(job, { type: "searching" });
     await persist();
   }
   const provider = await configuredCompute();
@@ -425,9 +405,7 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
     const sameSlot = (candidate: SearchSlot) => candidate.runpodId === slot.runpodId &&
       candidate.providerSubmission?.requestToken === slot.providerSubmission?.requestToken;
     const markHeld = (state: Job, held: SearchSlot) => {
-      if (state.status !== "submitted" && state.status !== "confirmed") state.status = "paused";
-      state.error = REVIEW;
-      state.reviewHeld = true;
+      applyWithdrawal(state, { type: "review" });
       state.updatedAt = new Date().toISOString();
       held.heldForReview = true;
     };
@@ -570,10 +548,7 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
           if (!(await readyToSettle())) continue;
           changed = true;
           const found = await settle(slot, r, verifier.selected, verifier.vault, completed);
-          if (found === "hit" && job.stage === "verification" && !job.reviewHeld) {
-            job.status = "awaiting_authorization";
-            delete job.error;
-          }
+          if (found === "hit") applyWithdrawal(job, { type: "paused_hit" });
         }
       }
     } catch (error) {
@@ -583,7 +558,7 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
     if (await cancelAfterPoll(failed, active, (id) => provider.cancel(id), clock)) rateLimited = true;
     if (verifier) {
       job.completedAttempts = [...completed].sort((a, b) => a - b);
-      if (job.reviewHeld && job.status === "paused") job.error = REVIEW;
+      applyWithdrawal(job, { type: "show_review" });
     }
     if (changed) {
       job.updatedAt = new Date().toISOString();
@@ -612,9 +587,7 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
   // A slot saved before a POST that never recorded its ID: never replay it, whatever else
   // would pause the withdrawal.
   if (unknown()) {
-    job.status = "paused";
-    job.error = UNKNOWN_SUBMISSION;
-    delete job.oneSubmissionAllowed;
+    applyWithdrawal(job, { type: "unknown_submission" });
     await persist();
     // The paused ticks after stop its other chunks in flight.
     return holdsJobIds() ? next(false) : { ...event, done: true };
@@ -631,8 +604,7 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
   } catch (error) {
     if (error instanceof Error && ["SolverReleaseMismatch", "SolverVaultProtocolMismatch", "SolverVaultMismatch"].includes(error.message))
       throw error;
-    job.status = "paused";
-    job.error = SOLVER_NOT_SERVED;
+    applyWithdrawal(job, { type: "solver_not_served" });
     await persist();
     return slots.some((slot) => slot.runpodId) ? next(false) : { ...event, done: true };
   }
@@ -668,23 +640,16 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
       if (STOPPED.includes(r.status)) {
         remove(slots, slot);
         if (!slot.retryOnStop)
-          stop ??= {
-            stage: slot.stage,
-            error: "Compute interrupted. Resume will repeat this bounded range without skipping it.",
-          };
+          stop ??= { stage: slot.stage, error: COMPUTE_INTERRUPTED };
         continue;
       }
       if (r.status !== "COMPLETED") continue;
       if (!(await readyToSettle())) continue;
       const found = await settle(slot, r, selected, vault, completed);
-      if (found === "hit")
-        job.status = job.reviewHeld ? "paused" : job.stage === "verification" ? "awaiting_authorization" : "queued";
+      if (found === "hit") applyWithdrawal(job, { type: "search_hit" });
       // A chunk held for review stays with its provider ID; the job's reviewHeld pauses it below.
       else if (found === "incomplete" && !slot.retryOnStop)
-        stop ??= {
-          stage: slot.stage,
-          error: "Incomplete work unit. Resume repeats this bounded range; it has not been skipped.",
-        };
+        stop ??= { stage: slot.stage, error: INCOMPLETE_UNIT };
     }
   } catch (error) {
     failed = { error };
@@ -697,20 +662,14 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
   job.completedAttempts = [...completed].sort((a, b) => a - b);
   // A held review, from this tick or an earlier one, outranks any other reason and any hit: the
   // withdrawal stays paused, even with its search finished, until an operator has reviewed it.
-  if (job.reviewHeld && ["queued", "searching", "awaiting_authorization"].includes(job.status)) {
-    job.status = "paused";
-    job.error = REVIEW;
-  } else if (stop?.stage === job.stage && ["queued", "searching"].includes(job.status)) {
-    // A reason in a stage that a verified hit has already finished no longer matters.
-    job.status = "paused";
-    job.error = stop.error;
-  }
+  // A reason in a stage that a verified hit has already finished no longer matters.
+  applyWithdrawal(job, { type: "after_search", stop });
 
   // Fill free GPUs with the lowest chunks not yet done or running. Superseded chunks
   // still occupy a GPU until they stop, so they count against workersMax. A rate-limited
   // status read means no new work this tick.
   let endpointFull = false;
-  if (["queued", "searching"].includes(job.status) && !rateLimited && endpointImage !== "defer" && networkChecked) {
+  if (acceptsNewGpuWork(job.status) && !rateLimited && endpointImage !== "defer" && networkChecked) {
     const assigned = new Set(
       slots.filter((s) => s.stage === job.stage && (s.searchEpoch ?? 0) === (job.searchEpoch ?? 0)).map((s) => s.attempt),
     );
@@ -742,13 +701,10 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
           delete job.parameterHashes;
           job.completedAttempts = [];
           completed.clear();
-          job.status = "queued";
+          applyWithdrawal(job, { type: "queued" });
           break;
         }
-        if (assigned.size === 0) {
-          job.status = "paused";
-          job.error = "Search range exhausted; a reviewed new range is required.";
-        }
+        if (assigned.size === 0) applyWithdrawal(job, { type: "range_exhausted" });
         break;
       }
       if (!confirmation) {
@@ -777,8 +733,7 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
             break;
           }
           // Chunks already running are drained by the paused ticks after.
-          job.status = "paused";
-          job.error = PROVIDER_UNCONFIRMED;
+          applyWithdrawal(job, { type: "provider_unconfirmed" });
           break;
         }
         try {
@@ -788,15 +743,15 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
             ? jobGpuSecondsCap(usdPerHour!)
             : frozenGpuSecondsCap({ gpuUsdPerHour: job.gpuUsdPerHour, gpuCapSeconds: job.gpuCapSeconds });
         } catch (error) {
-          job.status = "paused";
-          job.error = error instanceof Error ? error.message : "GPU-time accounting invalid.";
+          applyWithdrawal(job, {
+            type: "gpu_limit",
+            message: error instanceof Error ? error.message : "GPU-time accounting invalid.",
+          });
           break;
         }
         // The grinder image is frozen at the first paid submission.
         if (job.grinderImage !== undefined && job.grinderImage !== confirmation.image) {
-          job.status = "paused";
-          job.error = GRINDER_IMAGE_CHANGED;
-          job.grinderImageChanged = true;
+          applyWithdrawal(job, { type: "grinder_image", unknownNow: false });
           break;
         }
       }
@@ -816,8 +771,10 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
       } catch (error) {
         // Let running chunks finish; pause once nothing else is in flight.
         if (slots.length === 0) {
-          job.status = "paused";
-          job.error = error instanceof Error ? error.message : "GPU-time accounting invalid.";
+          applyWithdrawal(job, {
+            type: "gpu_limit",
+            message: error instanceof Error ? error.message : "GPU-time accounting invalid.",
+          });
         }
         break;
       }
@@ -836,9 +793,7 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
         if (process.env.QSB_GRINDER_COMMIT !== selected.grinderCommit) throw new Error("GrinderCommitMismatch");
         submit = await provider.prepareRun(workerRequest(selected, job, attempt, parameters), confirmation);
       } catch {
-        job.status = "paused";
-        job.error =
-          "Solver contract or compute provider configuration unconfirmed; nothing was submitted. Resume after correcting it.";
+        applyWithdrawal(job, { type: "solver_unconfirmed" });
         break;
       }
       // Preparation can be slow: nothing is reserved or sent unless the tick still has time for
@@ -870,7 +825,7 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
         (next) => {
           next.gpuBudgetReservedSeconds = reservation;
           next.gpuSubmissions = (next.gpuSubmissions ?? 0) + 1;
-          next.status = "searching";
+          applyWithdrawal(next, { type: "searching" });
           next.computeProvider = COMPUTE_PROVIDER;
           next.gpuUsdPerHour = usdPerHour;
           next.gpuPriceReadAt = priceReadAt;
@@ -892,10 +847,7 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
       }
       if (!reserved) {
         // Another withdrawal of this owner used the budget after the check: as above.
-        if (slots.length === 0) {
-          job.status = "paused";
-          job.error = OWNER_GPU_BUDGET_REACHED;
-        }
+        if (slots.length === 0) applyWithdrawal(job, { type: "owner_gpu_budget", message: OWNER_GPU_BUDGET_REACHED });
         break;
       }
       version += 1;
@@ -911,13 +863,14 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
   await persist();
   const draining = slots.length > 0;
   // A pause with chunks still in flight is drained by the paused ticks after (see above).
+  const status = readStatus(job);
   const done =
-    (job.status === "paused" && !holdsJobIds()) ||
-    (["failed", "awaiting_authorization"].includes(job.status) && !draining);
+    (status === "paused" && !holdsJobIds()) ||
+    ((status === "failed" || status === "awaiting_authorization") && !draining);
   return done
     ? { ...event, done: true, polls: (event.polls || 0) + 1 }
     : next(false, rateLimited ? RATE_LIMIT_WAIT_SECONDS : endpointFull ? ENDPOINT_FULL_WAIT_SECONDS
-      : job.status === "queued" && !draining ? 0 : 5);
+      : status === "queued" && !draining ? 0 : 5);
 }
 
 /** The endpoint's queued and running jobs, refused (ProviderHealthUnavailable) unless counts. */
