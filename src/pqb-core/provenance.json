@@ -1,6 +1,9 @@
 {
   "repository": "https://github.com/fireblocks-labs/pqb",
-  "commit": "82c7cba684899e5a069f5f1baf4931c59111d345",
+  "commit": "e99da3d2ed5d7e248bfdadb6f935ca837214572d",
+  "comparisonBase": "82c7cba684899e5a069f5f1baf4931c59111d345",
+  "comparisonNote": "Every file listed under files is byte-identical at comparisonBase, the v1 construction commit; only THIRD_PARTY_NOTICES.md differs. The construction commits are vault identities recorded in each vault's configuration.generatorCommit and in solver descriptors.",
+  "noticesScope": "THIRD_PARTY_NOTICES.md is upstream's notice for the fireblocks-labs/pqb repository, kept byte for byte. Its 'Vendored in this repository' table lists upstream paths; only the files listed under files are included here. The Bitcoin Core test framework, the prebuilt sxlab/t03lab checker, explorer data and the other paths in that table are not.",
   "files": [
     "js/src/address.ts",
     "js/src/lock.ts",

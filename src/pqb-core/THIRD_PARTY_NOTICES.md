@@ -8,6 +8,7 @@ third-party material below. Every item is under a licence compatible with MIT re
 | path | what | origin | licence |
 |---|---|---|---|
 | `pqb/src/pqb/_research/_vendor/test_framework/` | Bitcoin Core's Python functional-test framework (legacy sighash, script, messages, key, ripemd160, secp256k1, siphash, descriptors), copied byte-for-byte; see its `LICENSE-NOTE.md` | [bitcoin/bitcoin](https://github.com/bitcoin/bitcoin), `test/functional/test_framework/` at `4519933391` | MIT (Bitcoin Core developers; individual files also credit Pieter Wuille, Jeff Garzik, and ArtForz, whose half-a-node code is public domain) |
+| `pqb/src/pqb/_research/lab/prebuilt/` | `sxlab` and `t03lab`, statically linked against Bitcoin Core (and libevent) at the commit in `prebuilt/SOURCE`. Source of the wrappers is `lab/sxlab.cpp` and `lab/t03lab.cpp` | [bitcoin/bitcoin](https://github.com/bitcoin/bitcoin) `4519933391`; [libevent](https://github.com/libevent/libevent) 2.1 | MIT (Bitcoin Core developers); libevent is BSD-3-Clause |
 | `explorer/test/core/script_tests.json`, `explorer/test/core/sighash.json` | Bitcoin Core's script and sighash test vectors | [bitcoin/bitcoin](https://github.com/bitcoin/bitcoin), `src/test/data/` | MIT (Bitcoin Core developers) |
 | `pqb/src/pqb/data/bip39-english.txt`, `js/src/bip39-english.json` | the BIP-39 English wordlist | [BIP-39](https://github.com/bitcoin/bips/blob/master/bip-0039/english.txt) (bitcoin/bips) | redistributed as in [trezor/python-mnemonic](https://github.com/trezor/python-mnemonic) (MIT) |
 | `pqb/tests/data/bip39_vectors.json` | BIP-39 test vectors (English, passphrase `TREZOR`) | [trezor/python-mnemonic](https://github.com/trezor/python-mnemonic/blob/master/vectors.json) | MIT (Trezor / SatoshiLabs) |
@@ -21,7 +22,7 @@ itself ported from btcd, ISC); the Bernstein-Yang "safegcd" modular inverse that
 also uses, in `grinder/`; and Inigo Quilez's `sdHexagon` distance function, credited in the
 explorer's backdrop shader.
 
-### Bitcoin Core licence (for the vendored test framework and test vectors)
+### Bitcoin Core licence (for the vendored test framework, the test vectors, and the prebuilt checker)
 
 ```
 The MIT License (MIT)
