@@ -1,6 +1,6 @@
 # Status
 
-The code in this repository searches with upstream's PQB grinder on a Runpod serverless endpoint (RTX 4090 only) and serves PQB vaults only. It deploys to the Google Cloud project `qsb-app` in `europe-west2`, serving the web app and API at https://qsbvault.app ([terraform/README.md](../terraform/README.md)). The deployment starts with an empty database. PR CI builds the worker image without publishing it, and push-by-digest and attestation remain unverified. The production image, endpoint and `qsb-runpod` secret are covered under [Open](#open).
+The code in this repository searches with upstream's PQB grinder on a Runpod serverless endpoint (RTX 4090 only) and serves PQB vaults only. It deploys to the Google Cloud project `qsb-app` in `europe-west2`, serving the web app and API at https://qsbvault.app ([terraform/README.md](../terraform/README.md)). The deployment starts with an empty database. PR CI builds the worker image without publishing it, and the image push and attestation remain unverified. The production image, endpoint and `qsb-runpod` secret are covered under [Open](#open).
 
 ## Deployment
 

@@ -32,7 +32,8 @@ jobs:
         with:
           persist-credentials: false
       # The runner's own Docker Engine builds the image (the default docker builder), so no BuildKit
-      # image is pulled. Its containerd image store lets that builder push by digest.
+      # image is pulled. With its containerd image store that builder pushes the image under a tag;
+      # the docker driver can't push by digest alone.
       - name: Use Docker's containerd image store
         run: |
           current="$(sudo cat /etc/docker/daemon.json 2>/dev/null || true)"
@@ -47,12 +48,18 @@ jobs:
         run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
       # worker/gpu/build-image.sh reads the pqb commit from provenance.json, resolves both base images to
       # digests, builds from them by digest and records the commit and bases in the image's labels.
-      - name: Build and push by digest
+      # The tag is unique to this run attempt; the deployment uses the digest buildx reports, never the tag.
+      - name: Build and push
         id: push
         run: |
-          worker/gpu/build-image.sh "type=image,name=$IMAGE,push-by-digest=true,name-canonical=true,push=true" "$RUNNER_TEMP/image.json"
+          commit="$(jq -er '.commit' src/pqb-core/provenance.json)"
+          tag="$IMAGE:$commit-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          worker/gpu/build-image.sh "type=image,name=$tag,push=true" "$RUNNER_TEMP/image.json"
           digest="$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/image.json")"
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          # The registry must serve that digest under the tag just pushed.
+          pushed="$(docker buildx imagetools inspect "$tag" --format '{{json .Manifest}}' | jq -er '.digest')"
+          [[ "$pushed" == "$digest" ]] || { echo "registry has $pushed for $tag, buildx reported $digest" >&2; exit 1; }
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
         with:

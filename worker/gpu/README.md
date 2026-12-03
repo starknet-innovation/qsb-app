@@ -51,7 +51,9 @@ from those digests, and records them in the image's labels: the build stage's in
 `io.starknet-innovation.qsb.build-base`, the runtime's in `org.opencontainers.image.base.name`.
 
 `.github/workflows/grinder-image.yml` builds for `linux/amd64`, pushes
-`ghcr.io/starknet-innovation/qsb-app-grinder` by digest, attests its build provenance, and prints
+`ghcr.io/starknet-innovation/qsb-app-grinder` under a tag unique to the run
+(`<pqb commit>-<run id>-<run attempt>`), checks that the registry serves the digest buildx reported
+under that tag, attests its build provenance by that digest, and prints
 the image reference `ghcr.io/starknet-innovation/qsb-app-grinder@sha256:...`, the pqb commit and
 both resolved base images in the job summary. A deployment sets the reference as `grinder_image`
 (`QSB_GRINDER_IMAGE`) and the commit as `grinder_commit` (`QSB_GRINDER_COMMIT`). An operator
