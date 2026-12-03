@@ -72,6 +72,10 @@ COPY --from=build /opt/venv /opt/venv
 # Root-owned and read-only: the grinder user can run the binary but not change it.
 COPY --from=build --chmod=0555 /opt/qsb /opt/qsb
 COPY handler.py /opt/qsb/handler.py
+# The start-up self-test builds upstream's known-answer problems in Python before any GPU work, and
+# that needs every hash pqb uses (RIPEMD-160 among them) from this interpreter's OpenSSL. Building
+# them here, on the CPU, fails the image instead of every worker.
+RUN /opt/venv/bin/python -c 'from pqb import fleet; fleet.kat_files(fleet.grinder_kat())'
 ENV QSB_PQB_COMMIT=${PQB_COMMIT} \
     QSB_GRINDER_BIN=/opt/qsb/grind \
     QSB_GRINDER_SHA256_FILE=/opt/qsb/grind.sha256 \
