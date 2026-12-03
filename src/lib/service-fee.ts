@@ -8,17 +8,26 @@ import { sats } from "./model";
 /**
  * The optional service fee: a fixed USD amount, paid in BTC as a second output of the vault's
  * deposit when the user opts in. The service doesn't require it. It's paid to a P2WPKH address
- * whose key is an AWS KMS secp256k1 key (docs/KEY-CUSTODY.md).
+ * whose key is a Cloud KMS secp256k1 key (docs/KEY-CUSTODY.md).
  */
 export const SERVICE_FEE_USD = 200;
 /** Where the server reads the BTC/USD spot price. */
 export const SERVICE_FEE_PRICE_SOURCE = "coinbase";
 
-// DER SubjectPublicKeyInfo for an uncompressed secp256k1 point, as KMS GetPublicKey returns it:
+// DER SubjectPublicKeyInfo for an uncompressed secp256k1 point, as Cloud KMS getPublicKey returns it
+// (PEM-armored) for an EC_SIGN_SECP256K1_SHA256 key version:
 // SEQUENCE { SEQUENCE { id-ecPublicKey, secp256k1 }, BIT STRING (65-byte point) }.
 export const SPKI_PREFIX = hex.decode("3056301006072a8648ce3d020106052b8104000a034200");
 
-/** The compressed public key in a KMS ECC_SECG_P256K1 key's DER SubjectPublicKeyInfo. */
+/** The DER bytes of a key given as base64 DER or as a PEM `PUBLIC KEY` block. */
+export function spkiBytes(key: string): Uint8Array {
+  const text = key.trim();
+  const pem = /^-----BEGIN PUBLIC KEY-----\r?\n([A-Za-z0-9+/=\r\n]+?)\r?\n?-----END PUBLIC KEY-----$/.exec(text);
+  if (text.startsWith("-----") && !pem) throw new Error("The service fee key isn't a PEM public key.");
+  return base64.decode((pem ? pem[1] : text).replace(/\r?\n/g, ""));
+}
+
+/** The compressed public key in a Cloud KMS secp256k1 key's DER SubjectPublicKeyInfo. */
 export function kmsPublicKey(spki: Uint8Array): Uint8Array {
   if (
     spki.length !== SPKI_PREFIX.length + 65 ||
@@ -28,9 +37,9 @@ export function kmsPublicKey(spki: Uint8Array): Uint8Array {
   return secp256k1.Point.fromBytes(spki.subarray(SPKI_PREFIX.length)).toBytes(true);
 }
 
-/** The P2WPKH address of a KMS secp256k1 key, from its base64 DER public key. */
-export function serviceFeeAddress(spkiBase64: string): string {
-  const address = btc.p2wpkh(kmsPublicKey(base64.decode(spkiBase64.trim())), BITCOIN_NETWORK).address;
+/** The P2WPKH address of a Cloud KMS secp256k1 key, from its public key (base64 DER or PEM). */
+export function serviceFeeAddress(publicKey: string): string {
+  const address = btc.p2wpkh(kmsPublicKey(spkiBytes(publicKey)), BITCOIN_NETWORK).address;
   if (!address) throw new Error("The service fee key has no address.");
   return address;
 }

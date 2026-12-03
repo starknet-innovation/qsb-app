@@ -6,7 +6,7 @@ export function parseNetwork(value: string | undefined): NetworkId {
   if (value === "mainnet") return value;
   throw new Error("Unsupported QSB network configuration");
 }
-// Vite replaces the browser environment at build time. Lambda uses only its
+// Vite replaces the browser environment at build time. The server uses only its
 // explicit process environment; neither accepts a network supplied by a request.
 // An omitted or other value throws, so every build names mainnet explicitly.
 const configured = import.meta.env?.VITE_QSB_NETWORK ??

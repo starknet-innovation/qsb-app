@@ -1,111 +1,118 @@
-resource "aws_cloudwatch_log_group" "lambda" {
-  for_each          = local.functions
-  name              = "/aws/lambda/${var.name}-${each.key}"
-  retention_in_days = 30
+locals {
+  # The Cloud Run services. One image runs all three; QSB_SERVICE picks the entry point (server/cloud-run.ts), and
+  # each serves one request at a time, so max_instances bounds the service's concurrent requests. The webhook dispatcher (webhooks.tf) runs only when enabled, one request at a time on one instance.
+  # timeout is Cloud Run's request timeout. A private service (coordinator, webhooks) also has a handler budget from
+  # server/handler-budgets.json: its handler ends the process at its start plus the budget (server/cloud-run.ts). Cloud Run's
+  # clock starts when it receives the request, before any cold start or wait for a free instance. The difference between the
+  # timeout and the budget is the longest such wait under which the handler still ends before Cloud Run fails the call
+  # (coordinator 210 s, webhooks 65 s); the service refuses to start with less than 60 s. Both reach the private services
+  # as QSB_REQUEST_TIMEOUT_SECONDS and QSB_HANDLER_BUDGET_SECONDS; the API needs neither.
+  services = merge(
+    {
+      api         = { timeout = 120, memory = "512Mi", instances = var.max_instances, ingress = "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER" }
+      coordinator = { timeout = 300, budget = local.handler_budgets.coordinator, memory = "512Mi", instances = var.max_instances, ingress = "INGRESS_TRAFFIC_INTERNAL_ONLY" }
+    },
+    var.webhook_dispatcher_enabled ? { webhooks = { timeout = 120, budget = local.handler_budgets.webhooks, memory = "512Mi", instances = min(var.max_instances, 1), ingress = "INGRESS_TRAFFIC_INTERNAL_ONLY" } } : {},
+  )
+  # Each service's environment. Unset switches add no keys.
+  service_env = {
+    api = merge(local.records_env, {
+      QSB_EXACT_SUBMIT_ENABLED = tostring(var.exact_submit_enabled), WORKFLOW_NAME = local.workflow_name,
+      QSB_NETWORK              = var.network, SOLVER_RELEASE_ID = local.solver_release_id, QSB_MAINNET_ENABLED = tostring(var.mainnet_enabled),
+      QSB_API_KEYS_ENABLED     = tostring(var.api_keys_enabled), APP_ORIGIN = "https://${var.domain}"
+      }, local.owner_limit_env,
+      var.slipstream_secret == "" ? {} : { SLIPSTREAM_SECRET = "projects/${var.project}/secrets/${var.slipstream_secret}/versions/latest" },
+    var.service_fee_enabled ? { QSB_SERVICE_FEE_PUBLIC_KEY = local.service_fee_public_key } : {})
+    coordinator = merge(local.records_env, {
+      QSB_NETWORK = var.network, SOLVER_RELEASE_ID = local.solver_release_id, QSB_MAINNET_ENABLED = tostring(var.mainnet_enabled)
+      }, local.gpu_limit_env, local.owner_limit_env, local.compute ? {
+      RUNPOD_ENDPOINT_ID = var.runpod_endpoint_id, RUNPOD_API_KEY_SECRET = "projects/${var.project}/secrets/${var.runpod_api_key_secret}/versions/latest",
+      QSB_GRINDER_IMAGE  = var.grinder_image, QSB_GRINDER_COMMIT = var.grinder_commit
+    } : {})
+    # The dispatcher gets the records only: no mainnet, workflow, compute or credential setting.
+    webhooks = local.records_env
+  }
 }
-resource "aws_iam_role" "lambda" {
-  path                 = var.iam_role_path
-  permissions_boundary = var.iam_permissions_boundary_arn
-  for_each             = local.functions
-  name                 = "${var.name}-${each.key}"
-  assume_role_policy   = jsonencode({ Version = "2012-10-17", Statement = [{ Effect = "Allow", Principal = { Service = "lambda.amazonaws.com" }, Action = "sts:AssumeRole" }] })
+# One service account per service. No key is ever created for any of them.
+resource "google_service_account" "runtime" {
+  for_each     = local.services
+  account_id   = "qsb-${each.key}"
+  display_name = "QSB ${each.key} service"
+  depends_on   = [google_project_service.required]
 }
-resource "aws_iam_role_policy" "logs" {
-  for_each = local.functions
-  role     = aws_iam_role.lambda[each.key].id
-  policy   = jsonencode({ Version = "2012-10-17", Statement = [{ Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.lambda[each.key].arn}:*" }] })
+# Records access, each through its reviewed custom role (policies/roles.json): the API reads, queries, writes and
+# deletes; the coordinator reads and writes by key; the dispatcher also queries; none of them is granted more.
+resource "google_project_iam_member" "records" {
+  for_each = { for name in keys(local.services) : name => local.records_role[{ api = "qsbApiRecords", coordinator = "qsbCoordinatorRecords", webhooks = "qsbWebhookRecords" }[name]] }
+  project  = var.project
+  role     = each.value
+  member   = google_service_account.runtime[each.key].member
 }
-# API reservations remain conditional creates; coordinator writes only OWNER rows.
-resource "aws_iam_role_policy" "records" {
-  for_each = toset(["api"])
-  role     = aws_iam_role.lambda[each.key].id
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      for statement in jsondecode(file("${path.module}/policies/app-records.json")) : merge(statement, {
-        Resource = "arn:${data.aws_partition.current.partition}:dynamodb:${var.region}:${var.aws_account_id}:table/${aws_dynamodb_table.records.name}"
-      })
-    ]
-  })
+# Only the coordinator calls Runpod, so only it may read the Runpod API key, when a provider is configured.
+resource "google_secret_manager_secret_iam_member" "runpod_credential" {
+  count     = local.compute ? 1 : 0
+  secret_id = data.google_secret_manager_secret.runpod[0].id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = google_service_account.runtime["coordinator"].member
 }
-resource "aws_iam_role_policy" "coordinator_records" {
-  role = aws_iam_role.lambda["coordinator"].id
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      for statement in jsondecode(file("${path.module}/policies/coordinator-records.json")) : merge(statement, {
-        Resource = "arn:${data.aws_partition.current.partition}:dynamodb:${var.region}:${var.aws_account_id}:table/${aws_dynamodb_table.records.name}"
-      })
-    ]
-  })
+# Only the API calls MARA Slipstream, so only it may read the one miner credential, when configured.
+resource "google_secret_manager_secret_iam_member" "miner_credential" {
+  count     = var.slipstream_secret == "" ? 0 : 1
+  secret_id = data.google_secret_manager_secret.slipstream[0].id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = google_service_account.runtime["api"].member
 }
-# Only the coordinator calls Runpod, so only it may read the Runpod API key, when a provider is configured, and only
-# with the credentials Lambda issues to it (lambda:SourceFunctionArn), as for the miner credential below.
-resource "aws_iam_role_policy" "runpod_credential" {
-  count  = local.compute ? 1 : 0
-  role   = aws_iam_role.lambda["coordinator"].id
-  policy = jsonencode({ Version = "2012-10-17", Statement = [{ Effect = "Allow", Action = "secretsmanager:GetSecretValue", Resource = var.runpod_api_key_secret_arn, Condition = { ArnLike = { "lambda:SourceFunctionArn" = "arn:aws:lambda:${var.region}:${var.aws_account_id}:function:${var.name}-coordinator" } } }] })
+# The API starts withdrawal executions; the workflow (workflow.tf) starts its own continuations.
+resource "google_project_iam_member" "start" {
+  for_each = { api = google_service_account.runtime["api"].member, workflow = google_service_account.workflow.member }
+  project  = var.project
+  role     = "roles/workflows.invoker"
+  member   = each.value
 }
-# Only the API calls MARA Slipstream, so only it may read the one miner credential, when configured, and only with
-# the credentials Lambda issues to it: they carry lambda:SourceFunctionArn, and a session of the API role assumed
-# any other way doesn't. The ARN is built from the name, because the function depends on this policy.
-resource "aws_iam_role_policy" "miner_credential" {
-  count  = var.slipstream_secret_arn == "" ? 0 : 1
-  role   = aws_iam_role.lambda["api"].id
-  policy = jsonencode({ Version = "2012-10-17", Statement = [{ Effect = "Allow", Action = "secretsmanager:GetSecretValue", Resource = var.slipstream_secret_arn, Condition = { ArnLike = { "lambda:SourceFunctionArn" = "arn:aws:lambda:${var.region}:${var.aws_account_id}:function:${var.name}-api" } } }] })
-}
-# The optional service fee's key, created by an administrator (ops/service-fee-key). Only its public key is read,
-# at plan time, by the deploy role; the API derives the fee address from it and holds no KMS permission.
-data "aws_kms_public_key" "service_fee" {
-  count  = var.service_fee_enabled ? 1 : 0
-  key_id = "alias/qsb/service-fee"
-  lifecycle {
-    postcondition {
-      condition     = self.customer_master_key_spec == "ECC_SECG_P256K1" && self.key_usage == "SIGN_VERIFY" && split(":", self.arn)[3] == var.region && split(":", self.arn)[4] == var.aws_account_id
-      error_message = "alias/qsb/service-fee must be an ECC_SECG_P256K1 SIGN_VERIFY key in this stack's account and region."
+resource "google_cloud_run_v2_service" "app" {
+  for_each            = local.services
+  name                = "qsb-${each.key}"
+  location            = var.region
+  ingress             = each.value.ingress
+  deletion_protection = false
+  # The API answers only through the load balancer (ingress), which carries no Google identity, so it takes
+  # unauthenticated requests from there. The coordinator and dispatcher keep IAM: only their caller's service
+  # account may invoke them (workflow.tf, webhooks.tf).
+  invoker_iam_disabled = each.key == "api"
+  # A freeze (max_instances = 0) scales every service to zero instances by hand: no request reaches the code.
+  scaling {
+    scaling_mode          = each.value.instances == 0 ? "MANUAL" : "AUTOMATIC"
+    manual_instance_count = each.value.instances == 0 ? 0 : null
+  }
+  template {
+    service_account                  = google_service_account.runtime[each.key].email
+    timeout                          = "${each.value.timeout}s"
+    max_instance_request_concurrency = 1
+    dynamic "scaling" {
+      for_each = each.value.instances == 0 ? [] : [each.value.instances]
+      content {
+        min_instance_count = 0
+        max_instance_count = scaling.value
+      }
+    }
+    containers {
+      image = var.app_image
+      resources {
+        limits = { cpu = "1", memory = each.value.memory }
+        # A private service keeps its CPU between requests, so its handler's deadline timer fires on time. It is billed
+        # per instance while an instance exists (min_instance_count = 0: none while idle long enough to scale in).
+        cpu_idle = each.key == "api"
+      }
+      dynamic "env" {
+        for_each = merge(local.service_env[each.key], { QSB_SERVICE = each.key }, each.key == "api" ? {} : {
+          QSB_REQUEST_TIMEOUT_SECONDS = tostring(each.value.timeout), QSB_HANDLER_BUDGET_SECONDS = tostring(each.value.budget)
+        })
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
     }
   }
-}
-resource "aws_iam_role_policy" "start" {
-  role   = aws_iam_role.lambda["api"].id
-  policy = jsonencode({ Version = "2012-10-17", Statement = [{ Effect = "Allow", Action = "states:StartExecution", Resource = local.workflow_arn }] })
-}
-resource "aws_lambda_function" "coordinator" {
-  function_name                  = "${var.name}-coordinator"
-  role                           = aws_iam_role.lambda["coordinator"].arn
-  runtime                        = "nodejs22.x"
-  architectures                  = ["arm64"]
-  handler                        = "index.handler"
-  filename                       = "${local.artifacts}/coordinator.zip"
-  source_code_hash               = filebase64sha256("${local.artifacts}/coordinator.zip")
-  timeout                        = 90
-  memory_size                    = 512
-  reserved_concurrent_executions = var.lambda_concurrency
-  environment {
-    variables = merge({ TABLE_NAME = aws_dynamodb_table.records.name, QSB_NETWORK = var.network, SOLVER_RELEASE_ID = local.solver_release_id, QSB_MAINNET_ENABLED = tostring(var.mainnet_enabled) }, local.gpu_limit_env, local.owner_limit_env, local.compute ? { RUNPOD_ENDPOINT_ID = var.runpod_endpoint_id, RUNPOD_API_KEY_SECRET_ARN = var.runpod_api_key_secret_arn, QSB_GRINDER_IMAGE = var.grinder_image, QSB_GRINDER_COMMIT = var.grinder_commit } : {})
-  }
-  depends_on = [terraform_data.release, aws_iam_role_policy.logs, aws_iam_role_policy.coordinator_records, aws_iam_role_policy.runpod_credential]
-}
-resource "aws_lambda_function" "api" {
-  function_name                  = "${var.name}-api"
-  role                           = aws_iam_role.lambda["api"].arn
-  runtime                        = "nodejs22.x"
-  architectures                  = ["arm64"]
-  handler                        = "index.handler"
-  filename                       = "${local.artifacts}/api.zip"
-  source_code_hash               = filebase64sha256("${local.artifacts}/api.zip")
-  timeout                        = 120
-  memory_size                    = 512
-  reserved_concurrent_executions = var.lambda_concurrency
-  # JSON records keep a console call's sole object argument as its `message` object, so the
-  # stray-payments metric filter (workflow.tf) can select a field no logged string can supply.
-  # The flag is a console.warn, so the level must keep WARN records: WARN, INFO, DEBUG or TRACE.
-  logging_config {
-    log_format            = "JSON"
-    application_log_level = "INFO"
-  }
-  environment {
-    variables = merge({ TABLE_NAME = aws_dynamodb_table.records.name, QSB_EXACT_SUBMIT_ENABLED = tostring(var.exact_submit_enabled), WORKFLOW_ARN = local.workflow_arn, QSB_NETWORK = var.network, SOLVER_RELEASE_ID = local.solver_release_id, QSB_MAINNET_ENABLED = tostring(var.mainnet_enabled), QSB_API_KEYS_ENABLED = tostring(var.api_keys_enabled) }, local.owner_limit_env, var.slipstream_secret_arn == "" ? {} : { SLIPSTREAM_SECRET_ARN = var.slipstream_secret_arn }, var.service_fee_enabled ? { QSB_SERVICE_FEE_PUBLIC_KEY = data.aws_kms_public_key.service_fee[0].public_key } : {})
-  }
-  depends_on = [terraform_data.release, aws_iam_role_policy.logs, aws_iam_role_policy.records, aws_iam_role_policy.start, aws_iam_role_policy.miner_credential]
+  depends_on = [terraform_data.release, data.google_artifact_registry_docker_image.app, google_project_iam_member.records, google_secret_manager_secret_iam_member.runpod_credential, google_secret_manager_secret_iam_member.miner_credential, google_project_iam_member.start]
 }

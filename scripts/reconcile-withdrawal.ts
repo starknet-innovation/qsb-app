@@ -5,8 +5,8 @@ export function withdrawalReconciliationEnvironmentError(
   env: NodeJS.ProcessEnv,
 ) {
   if (env.QSB_NETWORK !== "mainnet") return "MainnetEnvironmentRequired";
-  if (!env.TABLE_NAME?.trim()) return "TableNameRequired";
-  if (!env.AWS_REGION?.trim()) return "AwsRegionRequired";
+  if (!env.RECORDS_COLLECTION?.trim()) return "RecordsCollectionRequired";
+  if (!env.GOOGLE_CLOUD_PROJECT?.trim()) return "GoogleCloudProjectRequired";
 }
 export async function runWithdrawalReconciliationCli(
   args: string[],

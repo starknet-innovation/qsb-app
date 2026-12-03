@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import * as btc from "@scure/btc-signer";
 import { hex } from "@scure/base";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
-import { SFNClient } from "@aws-sdk/client-sfn";
+import { ExecutionsClient } from "@google-cloud/workflows";
 vi.mock("../src/lib/releases/registry.generated", async () => {
   const { servedFixture, retiredFixture } = await import("./solver-fixture");
   return { default: [servedFixture, retiredFixture] };
@@ -213,7 +213,7 @@ describe("one-input exact-spend binding", () => {
 describe("POST /api/jobs without a helper", () => {
   async function setup(config: "A" | "PQB") {
     vi.stubEnv("SOLVER_RELEASE_ID", servedFixture.id);
-    vi.stubEnv("WORKFLOW_ARN", "arn:aws:states:eu-west-1:123456789012:stateMachine:test");
+    vi.stubEnv("WORKFLOW_NAME", "projects/qsb-test/locations/europe-west2/workflows/qsb-withdrawal");
     const store = new MemoryStore(), token = "a".repeat(43);
     const key = hex.decode("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798");
     const payment = btc.p2wpkh(key), owner = payment.address!;
@@ -229,7 +229,7 @@ describe("POST /api/jobs without a helper", () => {
       owner, network: "mainnet" });
     const unspent = vi.fn().mockResolvedValue({});
     const app = createApp(store, { enabled: true, chain: { unspent } as never });
-    const workflow = vi.spyOn(SFNClient.prototype, "send").mockResolvedValue({} as never);
+    const workflow = vi.spyOn(ExecutionsClient.prototype, "createExecution").mockResolvedValue([{ name: "execution" }] as never);
     const manifest = { vaultId: vault.id, funding, destination: owner, outputScript: hex.encode(payment.script),
       outputValue: "99000", fee: "1000", idempotencyKey: crypto.randomUUID(), costAccepted: true };
     const post = (body: unknown) => app.request("/api/jobs", { method: "POST",

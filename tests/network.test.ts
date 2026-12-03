@@ -88,8 +88,8 @@ it("build, deploy, and test configurations name a network", () => {
     variables.indexOf('variable "runpod_endpoint_id"'),
   );
   expect(networkVariable).not.toMatch(/^\s*default\s*=/m);
-  expect(readFileSync("terraform/terraform.tfvars.example", "utf8")).toContain(
-    'network        = "mainnet"',
+  expect(readFileSync("terraform/terraform.tfvars.example", "utf8")).toMatch(
+    /^network\s*=\s*"mainnet"/m,
   );
   for (const path of ["terraform/compute.tf"]) {
     expect(readFileSync(path, "utf8")).toMatch(/QSB_NETWORK\s*=\s*var.network/);
@@ -101,9 +101,11 @@ it("build, deploy, and test configurations name a network", () => {
     '\nrun "',
   );
   expect(runs.length).toBeGreaterThan(2);
+  // The file's variables name the network every run inherits; a run that overrides it names a known one.
   expect(runs[0]).toMatch(/network\s*=\s*"mainnet"/);
   for (const run of runs.slice(1)) {
-    expect(run).toMatch(/network\s*=\s*"(mainnet|testnet4)"/);
+    for (const [, name] of run.matchAll(/\bnetwork\s*=\s*"([^"]*)"/g))
+      expect(name).toMatch(/^(mainnet|testnet4)$/);
   }
 });
 

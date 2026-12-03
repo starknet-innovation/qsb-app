@@ -4,16 +4,14 @@ import * as btc from "@scure/btc-signer";
 import { createApp } from "../server/app";
 import { MemoryStore } from "../server/store";
 import { BITCOIN_NETWORK } from "../src/lib/network";
-import { BODY_HASH_HEADER, CREDENTIAL_HEADER, bodyHash, createSessionClient } from "../src/lib/session";
+import { CREDENTIAL_HEADER, createSessionClient } from "../src/lib/session";
 
 // Synthetic owners and sessions only; no wallet, chain or network.
 const owner = btc.Address(BITCOIN_NETWORK).encode({ type: "wpkh", hash: new Uint8Array(20) });
 const other = btc.Address(BITCOIN_NETWORK).encode({ type: "wpkh", hash: new Uint8Array(20).fill(9) });
 const tokens = { [owner]: "A".repeat(43), [other]: "C".repeat(43) };
-// What CloudFront origin access control puts in Authorization: its own SigV4 signature.
-const sigv4 =
-  "AWS4-HMAC-SHA256 Credential=EXAMPLE/20261001/eu-west-2/lambda/aws4_request, SignedHeaders=host;x-amz-date, Signature=" +
-  "0".repeat(64);
+// An Authorization header that isn't a bearer, such as a proxy's own: never read as a credential.
+const nonBearer = "Basic " + Buffer.from("proxy:secret").toString("base64");
 
 async function app() {
   const store = new MemoryStore();
@@ -39,12 +37,12 @@ describe("credential header", () => {
     expect((await vaults({})).status).toBe(401);
   });
 
-  it("reads the credential from X-Qsb-Authorization while CloudFront's signature is in Authorization", async () => {
+  it("reads the credential from X-Qsb-Authorization while Authorization holds something else", async () => {
     const vaults = await app();
-    const signed = await vaults({ Authorization: sigv4, [CREDENTIAL_HEADER]: `Bearer ${tokens[owner]}` });
+    const signed = await vaults({ Authorization: nonBearer, [CREDENTIAL_HEADER]: `Bearer ${tokens[owner]}` });
     expect(signed.status).toBe(200);
-    // A signature alone is no credential.
-    const unsigned = await vaults({ Authorization: sigv4 });
+    // A non-bearer Authorization alone is no credential.
+    const unsigned = await vaults({ Authorization: nonBearer });
     expect(unsigned.status).toBe(401);
     expect(await unsigned.json()).toMatchObject({ code: "auth_required" });
   });
@@ -65,11 +63,11 @@ describe("credential header", () => {
     });
     const config = async (headers: Record<string, string>) =>
       (await (await server.request("/v1/config", { headers })).json()).ownerLimits;
-    expect(await config({ Authorization: sigv4, [CREDENTIAL_HEADER]: `Bearer ${tokens[owner]}` })).toMatchObject({
+    expect(await config({ Authorization: nonBearer, [CREDENTIAL_HEADER]: `Bearer ${tokens[owner]}` })).toMatchObject({
       allowlist: true,
       allowlisted: true,
     });
-    expect(await config({ Authorization: sigv4 })).toMatchObject({ allowlist: true, allowlisted: null });
+    expect(await config({ Authorization: nonBearer })).toMatchObject({ allowlist: true, allowlisted: null });
   });
 
   it("prefers X-Qsb-Authorization when both headers carry a bearer", async () => {
@@ -85,7 +83,7 @@ describe("credential header", () => {
 });
 
 describe("session client", () => {
-  it("sends the credential in X-Qsb-Authorization and each body's SHA-256", async () => {
+  it("sends the credential in X-Qsb-Authorization only", async () => {
     const sent: { method: string; headers: Headers; body?: string }[] = [];
     const client = createSessionClient(async (_input, init) => {
       sent.push({ method: init!.method!, headers: new Headers(init!.headers), body: init!.body as string | undefined });
@@ -98,14 +96,8 @@ describe("session client", () => {
     expect(read.method).toBe("GET");
     expect(read.headers.get(CREDENTIAL_HEADER)).toBe(`Bearer ${tokens[owner]}`);
     expect(read.headers.get("Authorization")).toBeNull();
-    expect(read.headers.get(BODY_HASH_HEADER)).toBeNull();
     expect(write.method).toBe("POST");
-    expect(write.headers.get(BODY_HASH_HEADER)).toBe(createHash("sha256").update(write.body!).digest("hex"));
-  });
-
-  it("hashes exactly the bytes sent", async () => {
-    expect(await bodyHash("")).toBe(createHash("sha256").update("").digest("hex"));
-    const text = JSON.stringify({ name: "café ₿" });
-    expect(await bodyHash(text)).toBe(createHash("sha256").update(text, "utf8").digest("hex"));
+    expect(write.headers.get(CREDENTIAL_HEADER)).toBe(`Bearer ${tokens[owner]}`);
+    expect([...write.headers.keys()].sort()).toEqual(["content-type", CREDENTIAL_HEADER.toLowerCase()]);
   });
 });

@@ -26,7 +26,7 @@ export type ScriptBackfill = {
 
 /**
  * Reserve the script of each vault row that has no reservation, the row POST /api/vaults writes
- * with a new vault: `SCRIPT#<scriptHash>`, with attribute_not_exists. Without `apply` it only
+ * with a new vault: `SCRIPT#<scriptHash>`, written create-only. Without `apply` it only
  * reports. A script another vault holds is reported and never reassigned. Of two rows sharing a
  * script, the one whose deposit got furthest keeps it (confirmed or spent, then submitted, then
  * none), then the one whose `createdAt` names the earlier time. The deposit routes refuse the
@@ -101,9 +101,9 @@ export async function backfillScriptReservations(
         await store.put(reservation);
       } catch (error) {
         // Another write to this reservation between the read and the write: a registration of
-        // the same script, or another run. A plain PutItem meets a transaction still in flight
-        // as TransactionConflictException, which the store doesn't turn into a Conflict.
-        if (!(error instanceof Conflict) && (error as Error).name !== "TransactionConflictException") throw error;
+        // the same script, or another run. A plain create can meet a transaction still holding the
+        // document as Firestore's ABORTED (gRPC code 10), which the store doesn't turn into a Conflict.
+        if (!(error instanceof Conflict) && (error as { code?: unknown }).code !== 10) throw error;
         if (!settle(await store.get(reservation.pk, reservation.sk))) {
           result.unsettled.push(vaultId);
           claimed.set(scriptHash, null);

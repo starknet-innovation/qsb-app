@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as btc from "@scure/btc-signer";
 import { hex } from "@scure/base";
 import { z } from "zod";
-import { SFNClient } from "@aws-sdk/client-sfn";
+import { ExecutionsClient } from "@google-cloud/workflows";
 import { createApp } from "../server/app";
 import type { ServiceFeeDependencies } from "../server/service-fee";
 import { SERVICE_FEE_KEY } from "./service-fee-fixture";
@@ -279,16 +279,16 @@ const slipstreamWith = (answer: () => Response) => {
 const cases: [ApiErrorCode, number, (f: Fixture) => Response | Promise<Response>][] = [
   ["invalid_request", 400, (f) => f.call("POST", "/auth/challenge", {})],
   ["app_origin_unavailable", 503, (f) => {
-    // On Lambda without APP_ORIGIN, before Terraform writes the SYSTEM#DEPLOYMENT row. createApp reads both
+    // On Cloud Run without APP_ORIGIN. createApp reads both
     // variables when it's built, which f.call does before it returns.
-    const saved = { lambda: process.env.AWS_LAMBDA_FUNCTION_NAME, origin: process.env.APP_ORIGIN };
-    process.env.AWS_LAMBDA_FUNCTION_NAME = "qsb-test-api";
+    const saved = { service: process.env.K_SERVICE, origin: process.env.APP_ORIGIN };
+    process.env.K_SERVICE = "qsb-api";
     delete process.env.APP_ORIGIN;
     try {
       return f.call("POST", "/auth/challenge", { address: owner });
     } finally {
-      if (saved.lambda === undefined) delete process.env.AWS_LAMBDA_FUNCTION_NAME;
-      else process.env.AWS_LAMBDA_FUNCTION_NAME = saved.lambda;
+      if (saved.service === undefined) delete process.env.K_SERVICE;
+      else process.env.K_SERVICE = saved.service;
       if (saved.origin !== undefined) process.env.APP_ORIGIN = saved.origin;
     }
   }],
@@ -925,8 +925,8 @@ describe("a deployment that serves PQB vaults only", () => {
 
   it("creates no withdrawal for an existing funded Config A vault: no job, no outpoint reservation, no workflow", async () => {
     vi.stubEnv("SOLVER_RELEASE_ID", servedRelease.id);
-    vi.stubEnv("WORKFLOW_ARN", "arn:aws:states:eu-west-1:123456789012:stateMachine:test");
-    const workflow = vi.spyOn(SFNClient.prototype, "send").mockResolvedValue({} as never);
+    vi.stubEnv("WORKFLOW_NAME", "projects/qsb-test/locations/europe-west2/workflows/qsb-withdrawal");
+    const workflow = vi.spyOn(ExecutionsClient.prototype, "createExecution").mockResolvedValue([{ name: "execution" }] as never);
     const f = await setup();
     await f.putVault(configAVault(confirmedVault));
     const { helper: _helper, ...withoutHelper } = manifest;
@@ -973,8 +973,8 @@ describe("a deployment that serves PQB vaults only", () => {
   ])("creates no withdrawal for a PQB vault when %s", async (_name, deployed, requested) => {
     expect(qsbSolverRelease).toMatchObject({ schemaVersion: 3, protocol: "pqb-v1" });
     vi.stubEnv("SOLVER_RELEASE_ID", deployed);
-    vi.stubEnv("WORKFLOW_ARN", "arn:aws:states:eu-west-1:123456789012:stateMachine:test");
-    const workflow = vi.spyOn(SFNClient.prototype, "send").mockResolvedValue({} as never);
+    vi.stubEnv("WORKFLOW_NAME", "projects/qsb-test/locations/europe-west2/workflows/qsb-withdrawal");
+    const workflow = vi.spyOn(ExecutionsClient.prototype, "createExecution").mockResolvedValue([{ name: "execution" }] as never);
     const f = await setup();
     await f.putVault(confirmedVault);
     const before = rows(f);
@@ -993,8 +993,8 @@ describe("a deployment that serves PQB vaults only", () => {
 
   it("creates the withdrawal for a PQB vault on the served grinder release, reserving its inputs with the job", async () => {
     vi.stubEnv("SOLVER_RELEASE_ID", servedRelease.id);
-    vi.stubEnv("WORKFLOW_ARN", "arn:aws:states:eu-west-1:123456789012:stateMachine:test");
-    const workflow = vi.spyOn(SFNClient.prototype, "send").mockResolvedValue({} as never);
+    vi.stubEnv("WORKFLOW_NAME", "projects/qsb-test/locations/europe-west2/workflows/qsb-withdrawal");
+    const workflow = vi.spyOn(ExecutionsClient.prototype, "createExecution").mockResolvedValue([{ name: "execution" }] as never);
     const f = await setup();
     await f.putVault(confirmedVault);
     vi.spyOn(f.chain, "unspent").mockResolvedValue({ previousTxHex: "00", confirmations: 1 });

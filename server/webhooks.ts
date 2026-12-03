@@ -32,18 +32,16 @@ export const ROUND_LIMIT = 10;
 
 /**
  * An owner's webhooks live in their own partition, WEBHOOK#<owner> / WEBHOOKS, apart from the
- * owner's OWNER# rows (jobs, vaults, intents, events), so a role can be granted webhook rows and
- * nothing else by partition key. Nothing was deployed under the old OWNER#<owner> / WEBHOOKS key.
+ * owner's OWNER# rows (jobs, vaults, intents, events).
  */
 export const WEBHOOK_PARTITION = "WEBHOOK#";
 /**
- * The due-delivery index: a sparse, keys-only global secondary index of the WEBHOOKS rows
- * (terraform/data.tf). A row is in it, under WEBHOOK_DUE_QUEUE and sorted by webhookDueAt,
- * exactly while it holds a delivery an active webhook can send. update() sets both attributes
- * from the row's own queue on every write, so the index can't disagree with the row it was
- * written with, and keeping it adds no request.
+ * The due-delivery queue: a WEBHOOKS row carries webhookQueue = WEBHOOK_DUE_QUEUE and its
+ * webhookDueAt exactly while it holds a delivery an active webhook can send, and the store copies
+ * both into the fields the dispatcher queries (server/store.ts). update() sets both from the row's
+ * own queue on every write, so the query can't disagree with the row it was written with, and
+ * keeping it adds no request.
  */
-export const WEBHOOK_DUE_INDEX = "webhook-due";
 export const WEBHOOK_DUE_QUEUE = "due";
 
 export type WebhookRequest = {
@@ -178,7 +176,7 @@ export function parseWebhookUrl(input: string): URL {
 
 /**
  * The address to connect to: every address the name resolves to must be public. IPv4 is
- * preferred, since a Lambda outside a VPC may have no IPv6 route.
+ * preferred, since a Cloud Run service without a dual-stack VPC network has no IPv6 route.
  */
 async function pinAddress(url: URL, resolve: Resolver, timeoutMs: number) {
   const host = url.hostname.replace(/^\[|\]$/g, "");
@@ -406,7 +404,7 @@ async function round(
  * - A round claims its deliveries with a token until the lease ends, so a concurrent round
  *   skips them. Results are written back only to deliveries this round still holds; one that
  *   another round has since claimed is left alone. A round that outlived its lease (for
- *   example frozen with its Lambda) counts no failures, only successes.
+ *   example frozen with its container instance) counts no failures, only successes.
  * - A webhook's failed round backs it off; after FAILING_AFTER in a row it is marked failing
  *   and gets no more deliveries.
  * Returns how many deliveries the round claimed (fewer than ROUND_LIMIT means it claimed all that

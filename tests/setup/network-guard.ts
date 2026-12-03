@@ -7,9 +7,9 @@ import https from "node:https";
 import net from "node:net";
 import { syncBuiltinESMExports } from "node:module";
 
-// The AWS SDK's default credential chain would otherwise probe the instance
-// metadata endpoint when a test constructs a client without mocking `send`.
-process.env.AWS_EC2_METADATA_DISABLED = "true";
+// Google's default credentials would otherwise probe the metadata server when a
+// test constructs a client without mocking the call it makes.
+process.env.METADATA_SERVER_DETECTION = "none";
 
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
 function loopback(hostname: string): boolean {

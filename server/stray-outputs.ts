@@ -74,16 +74,20 @@ export async function flagStrayPayments(
     return known;
   }
   store.recordStrayPayment(row.pk.slice("OWNER#".length), vault.id);
-  // One object, not a string: the API's JSON log record keeps it as its `message` object, which
-  // is what the stray-payments alarm's filter selects (terraform/workflow.tf).
-  console.warn({
-    strayPayment: {
-      vaultId: vault.id,
-      count: record.count,
-      newCount: record.count - (known?.count ?? 0),
-      sats: record.sats,
-      outputs: added.map(point),
-    },
-  });
+  // One JSON line: Cloud Logging keeps it as the entry's jsonPayload, whose strayPayment.newCount
+  // the stray-payments metric selects (terraform/workflow.tf). Cloud Logging reads `severity` as the
+  // entry's level.
+  console.warn(
+    JSON.stringify({
+      severity: "WARNING",
+      strayPayment: {
+        vaultId: vault.id,
+        count: record.count,
+        newCount: record.count - (known?.count ?? 0),
+        sats: record.sats,
+        outputs: added.map(point),
+      },
+    }),
+  );
   return record;
 }

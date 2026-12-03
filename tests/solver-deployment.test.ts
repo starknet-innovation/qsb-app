@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import * as btc from "@scure/btc-signer";
 import { hex } from "@scure/base";
-import { SFNClient } from "@aws-sdk/client-sfn";
+import { ExecutionsClient } from "@google-cloud/workflows";
 vi.mock("../src/lib/releases/registry.generated", async () => {
   const { servedFixture, otherFixture, retiredFixture } = await import("./solver-fixture");
   const old = (await import("../src/lib/releases/qsb-solver-v0-1-0.json")).default;
@@ -28,8 +28,8 @@ async function fixture(vaultFields: Record<string, unknown> = fixtureVault) {
   await store.put({pk:`SESSION#${createHash("sha256").update(token).digest("hex")}`,sk:"AUTH",version:0,owner,network:"mainnet"});
   const unspent = vi.fn().mockResolvedValue({});
   const app = createApp(store,{enabled:true,chain:{unspent} as any});
-  vi.stubEnv("WORKFLOW_ARN","arn:aws:states:eu-west-1:123456789012:stateMachine:test");
-  const workflow = vi.spyOn(SFNClient.prototype,"send").mockResolvedValue({} as never);
+  vi.stubEnv("WORKFLOW_NAME", "projects/qsb-test/locations/europe-west2/workflows/qsb-withdrawal");
+  const workflow = vi.spyOn(ExecutionsClient.prototype, "createExecution").mockResolvedValue([{ name: "execution" }] as never);
   const manifest = {vaultId:vault.id,funding,helper:{txid:"22".repeat(32),vout:0,value:"500"},destination:owner,outputScript:hex.encode(payment.script),outputValue:"1200",fee:"300",idempotencyKey:crypto.randomUUID(),costAccepted:true};
   const post = (body: unknown) => app.request("/api/jobs",{method:"POST",headers:{Authorization:`Bearer ${token}`,"Content-Type":"application/json"},body:JSON.stringify(body)});
   return {store,app,manifest,post,workflow,unspent};

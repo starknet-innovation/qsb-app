@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as btc from "@scure/btc-signer";
 import { hex } from "@scure/base";
-import { SFNClient } from "@aws-sdk/client-sfn";
+import { ExecutionsClient } from "@google-cloud/workflows";
 import contract from "../contracts/pqb-grinder-v1.json";
 import v0 from "./fixtures/pqb-reference.json";
 import v1 from "./fixtures/pqb-reference-v1.json";
@@ -78,8 +78,8 @@ const prior = (fixture: typeof v0) => {
 };
 async function created(fixture: typeof v0, version?: "v1") {
   vi.stubEnv("SOLVER_RELEASE_ID", grinderRelease.id);
-  vi.stubEnv("WORKFLOW_ARN", "arn:aws:states:eu-west-1:123456789012:stateMachine:test");
-  vi.spyOn(SFNClient.prototype, "send").mockResolvedValue({} as never);
+  vi.stubEnv("WORKFLOW_NAME", "projects/qsb-test/locations/europe-west2/workflows/qsb-withdrawal");
+  vi.spyOn(ExecutionsClient.prototype, "createExecution").mockResolvedValue([{ name: "execution" }] as never);
   const generated = adoptPqb(JSON.stringify({ config: "PQB", seed: fixture.seed, ...(version ? { version } : {}) }));
   const store = new MemoryStore(), token = "a".repeat(43);
   const payment = btc.p2wpkh(hex.decode("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"));

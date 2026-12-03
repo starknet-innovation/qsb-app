@@ -25,7 +25,7 @@ Before assembling a witness, the local client re-derives all three solved digest
 
 A deployment serves one release, `SOLVER_RELEASE_ID`, derived from the upstream grinder commit and canonical search contract as `pqb-grinder-v1-<64 hex>` ([app / grinder boundary](GRINDER.md)). `/config` returns its `solverProtocol` (`pqb-v1`) as well as `solverReleaseId`. A withdrawal requires the served release's protocol and generator to match its vault. The job pins that descriptor. The deployment serves PQB vaults only: it registers no Config A vault and creates no Config A withdrawal.
 
-The coordinator runs the search through Step Functions on a Runpod serverless endpoint, with the same reservations, unknown-submission reconciliation and GPU spend caps as every withdrawal ([runbook](OPERATIONAL-RUNBOOK.md#gpu-capacity-and-spend)). Its CPU reference, `server/pqb-reference.ts`, runs inside the coordinator: it builds the public problem from the vault and approved manifest, and re-checks every returned candidate. All deployment bundles are hashed in the build manifest.
+The coordinator, called by the withdrawal workflow (Cloud Workflows), runs the search on a Runpod serverless endpoint, with the same reservations, unknown-submission reconciliation and GPU spend caps as every withdrawal ([runbook](OPERATIONAL-RUNBOOK.md#gpu-capacity-and-spend)). Its CPU reference, `server/pqb-reference.ts`, runs inside the coordinator: it builds the public problem from the vault and approved manifest, and re-checks every returned candidate. All deployment bundles are hashed in the build manifest.
 
 | App job stage | Worker stage | Search |
 | --- | --- | --- |

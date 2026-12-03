@@ -2,46 +2,46 @@
 
 A web app, API and SDK for quantum-safe Bitcoin PQB vaults: vault secrets are generated and kept on the user's machine, a GPU search on a Runpod serverless endpoint solves the withdrawal puzzle, an independent CPU verifier re-checks every hit, and the user signs the withdrawal locally. Existing QSB Config A vaults stay readable; the deployment registers no new one and searches none.
 
-**Not a production release.** It runs on Bitcoin mainnet without production hardening, and mainnet operations are off unless the deployment's switches turn them on. Do not use this repository to hold real funds. [Status](docs/STATUS.md) lists what's deployed and what's open.
+**Not a production release.** It runs on Bitcoin mainnet without production hardening, and mainnet operations are off unless the deployment's switches turn them on. Do not use this repository to hold real funds. [Status](docs/STATUS.md) describes the deployment and what's open.
 
 ## What is included
 
 - `src/`: React application: encrypted local backups, wallet integration, and staged signing and recovery flows.
-- `server/`: the API (`server/app.ts`), the Step Functions coordinator, storage, chain and miner clients, and the exact-submit checks.
+- `server/`: the API (`server/app.ts`), the Workflows coordinator (a Cloud Run service), Firestore storage, chain and miner clients, and the exact-submit checks.
 - [`sdk/`](sdk/README.md): TypeScript SDK and `qsb` CLI for the same API. Key material, recovery storage, signing and credential management are supplied by external caller-owned providers.
 - `src/pqb-core/`: the pinned MIT PQB generator and CPU reference; [PQB support](docs/PQB.md) describes custody, stages, completed-work accounting and release requirements.
 - [`worker/gpu/`](worker/gpu/README.md): the GPU worker image, upstream's PQB grinder behind a Runpod serverless handler, built by `.github/workflows/grinder-image.yml` ([app / grinder boundary](docs/GRINDER.md)).
 - [`consensus/`](consensus/README.md): the offline Bitcoin Core script check run before a withdrawal is submitted.
 - `contracts/`: versioned search contracts: `pqb-grinder-v1.json`, which the coordinator and the worker share, and the contracts the descriptors kept for old jobs name.
-- [`terraform/`](terraform/README.md): the AWS app stack. The Runpod endpoint is set up by hand ([Runpod endpoint](terraform/README.md#runpod-endpoint)).
-- `ops/`: AWS identities and IAM tooling ([`github-aws`](ops/github-aws/README.md)) and the [IAM sandbox](ops/iam-sandbox/README.md).
+- [`terraform/`](terraform/README.md): the Google Cloud stack (project `qsb-app`, `europe-west2`, serving https://qsbvault.app). The Runpod endpoint is set up by hand ([Runpod endpoint](terraform/README.md#runpod-endpoint)).
+- `ops/`: the one-time Google Cloud bootstrap for the GitHub deploy ([`github-gcp`](ops/github-gcp/README.md)) and the service fee key ([`service-fee-key`](ops/service-fee-key/README.md)).
 - `scripts/`: vendoring, OpenAPI generation, the operator reconcile CLIs and the script-reservation backfill.
-- Optional service fee: the [KMS key tooling](ops/service-fee-key/README.md) in `ops/service-fee-key/` and the operator sweep in `scripts/service-fee.ts`.
+- Optional service fee: the [Cloud KMS key tooling](ops/service-fee-key/README.md) in `ops/service-fee-key/` and the operator sweep in `scripts/service-fee.ts`.
 - `tests/`: unit, browser and reference tests.
 
 ## How a withdrawal runs
 
 1. The browser generates the vault locally. The SDK registers a public descriptor produced and durably backed up by an external key manager ([SDK custody](sdk/README.md#pqb-external-custody)). Both register only public data. The user signs the one deposit in their wallet, and the API relays it to MARA Slipstream. If the deployment offers it, the user can choose to pay the optional USD 200 service fee in BTC as a second output of that deposit ([service fee](docs/API.md#service-fee)).
-2. `POST /api/jobs` in `createApp` (`server/app.ts`) checks the served solver release, reserves the vault's outpoints atomically, writes the job and calls `startWorkflow`, which starts the withdrawal state machine.
-3. The state machine's `CoordinateSearch` task invokes the coordinator Lambda (`terraform/workflow.tf`). The coordinator submits GPU work to the Runpod endpoint (`server/runpod.ts`), as many chunks at once as the endpoint's worker maximum allows (at most `workersMax`, 30, per withdrawal), polls them, and re-checks every hit with its own CPU reference (`server/pqb-reference.ts`). If the CPU refuses any candidate, the coordinator holds its chunk for operator review without applying a hit from that chunk. Before the first paid submission it reads the RTX 4090 price from Runpod and freezes it on the job; each withdrawal may reserve at most USD 100 of GPU worker time at that price, where every submission reserves a worker cold start, its execution timeout and the worker's idle wait after it. A temporary failure at its read-only chain identity check is retried; a persistent outage pauses the withdrawal and drains existing GPU jobs without repeating submissions.
+2. `POST /api/jobs` in `createApp` (`server/app.ts`) checks the served solver release, reserves the vault's outpoints atomically, writes the job and calls `startWorkflow`, which starts an execution of the `qsb-withdrawal` workflow (`server/workflow-start.ts`).
+3. The workflow's `coordinateSearch` step calls the coordinator service (`terraform/workflow.tf`). The coordinator submits GPU work to the Runpod endpoint (`server/runpod.ts`), as many chunks at once as the endpoint's worker maximum allows (at most `workersMax`, 30, per withdrawal), polls them, and re-checks every hit with its own CPU reference (`server/pqb-reference.ts`). If the CPU refuses any candidate, the coordinator holds its chunk for operator review without applying a hit from that chunk. Before the first paid submission it reads the RTX 4090 price from Runpod and freezes it on the job; each withdrawal may reserve at most USD 100 of GPU worker time at that price, where every submission reserves a worker cold start, its execution timeout and the worker's idle wait after it. A temporary failure at its read-only chain identity check is retried; a persistent outage pauses the withdrawal and drains existing GPU jobs without repeating submissions.
 4. Once solved, the browser assembles and signs the withdrawal locally. `POST /api/jobs/:id/submit` checks the exact spend, runs the offline Core check and posts it once to MARA Slipstream ([exact submission](docs/EXACT-SUBMIT.md)).
 
 The GPU search is upstream's grinder from `fireblocks-labs/pqb` at the commit `src/pqb-core/provenance.json` pins; the served release is derived from that pin ([app / grinder boundary](docs/GRINDER.md), [PQB vaults](docs/PQB.md)). Crash loops and Runpod's own retries are outside the cap ([GPU capacity and spend](docs/OPERATIONAL-RUNBOOK.md#gpu-capacity-and-spend)).
 
-The deployed API Lambda (`server/lambda.ts`) serves mainnet only. The deploy-time switches `mainnet_enabled` and `exact_submit_enabled` gate funding, search and submission ([runbook](docs/OPERATIONAL-RUNBOOK.md#deploy-time-mainnet-and-submit-switches)).
+The deployed API (`server/cloud-run.ts`, on Cloud Run) serves mainnet only. The deploy-time switches `mainnet_enabled` and `exact_submit_enabled` gate funding, search and submission ([runbook](docs/OPERATIONAL-RUNBOOK.md#deploy-time-mainnet-and-submit-switches)).
 
 ## Documentation
 
-- [Status](docs/STATUS.md): what's deployed, what's done and what's open.
+- [Status](docs/STATUS.md): the deployment, what's done and what's open.
 - [First mainnet withdrawal](docs/FIRST-MAINNET-WITHDRAWAL.md): the on-chain record of the first deposit and withdrawal (#22).
 - [API](docs/API.md): prefixes, OpenAPI, errors, per-owner limits, events and webhooks, idempotency and API keys.
 - [Operational runbook](docs/OPERATIONAL-RUNBOOK.md): switches, GPU capacity and spend, incidents, reconciliation and rollback.
 - [Exact submission](docs/EXACT-SUBMIT.md): how a signed withdrawal reaches the miner once.
 - [PQB vaults](docs/PQB.md): constructions, local seed custody, the search stages and independent reference checks.
 - [App / grinder boundary](docs/GRINDER.md): the pinned upstream grinder, the worker image, the served release and the search contract.
-- [Moving to eu-west-2](docs/REGION-MIGRATION.md): how a new account is built, and retiring the old stack.
+- [Google Cloud bootstrap](ops/github-gcp/README.md): what a project owner sets up before the first deploy, in order.
 - [Key custody](docs/KEY-CUSTODY.md): who holds each key, passphrase and credential through vault creation, deposit and withdrawal, and what the service receives, as text and a [diagram](docs/key-custody.png).
-- [App-role IAM validation](docs/APP-ROLE-SANDBOX.md) and the [browser safety check](docs/ci/BROWSER-SAFETY.md).
+- The [browser safety check](docs/ci/BROWSER-SAFETY.md).
 
 ## Local development
 

@@ -1,25 +1,44 @@
+variable "project" {
+  description = "The Google Cloud project the stack runs in. Every resource and IAM binding is in this project; the deploy service account can act in no other."
+  type        = string
+  default     = "qsb-app"
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9-]{4,28}[a-z0-9]$", var.project))
+    error_message = "Use a Google Cloud project ID such as qsb-app."
+  }
+}
 variable "region" {
-  description = "Deploy region, set explicitly in every tfvars. QSB runs only in eu-west-2 (organisation requirement), and check-single-pipeline.py --deploy refuses any other; the retired eu-west-1 stack is planned only to destroy it. Moving region is a new stack, never an in-place change: see docs/REGION-MIGRATION.md."
+  description = "Deploy region, set explicitly in every tfvars. QSB runs only in europe-west2 (organisation requirement), and check-single-pipeline.py --deploy refuses any other. Moving region is a new stack, never an in-place change."
   type        = string
+  default     = "europe-west2"
   validation {
-    condition     = can(regex("^[a-z]{2}-[a-z]+-[0-9]$", var.region))
-    error_message = "Use an AWS region name such as eu-west-2."
+    condition     = can(regex("^[a-z]+-[a-z]+[0-9]$", var.region))
+    error_message = "Use a Google Cloud region name such as europe-west2."
   }
 }
-variable "aws_account_id" {
-  description = "Explicit intended AWS account; prevents accidental deployment elsewhere."
+variable "domain" {
+  description = "The app's host name, such as qsb.example.org. The load balancer's Google-managed certificate covers it, the API names https://<domain> as the app's origin (sign-in challenge and CORS), and its DNS A record must point at the web_ip output."
   type        = string
   validation {
-    condition     = can(regex("^[0-9]{12}$", var.aws_account_id))
-    error_message = "Supply a 12-digit AWS account ID."
+    condition     = can(regex("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$", var.domain))
+    error_message = "Use a lowercase host name such as qsb.example.org, without scheme, port or path."
   }
 }
-variable "name" {
-  type    = string
-  default = "qsb-research"
+variable "dns_zone" {
+  description = "Name of the human-created Cloud DNS managed zone that holds domain, the zone the domain is registered with through Cloud Domains. Terraform reads it and owns only the domain's A and AAAA records."
+  type        = string
+  default     = "qsbvault-app"
   validation {
-    condition     = can(regex("^[a-z][a-z0-9-]{2,29}$", var.name))
-    error_message = "Use 3–30 lowercase letters, numbers or hyphens; start with a letter."
+    condition     = can(regex("^[a-z][a-z0-9-]{0,62}$", var.dns_zone))
+    error_message = "Use a Cloud DNS managed zone name such as qsbvault-app."
+  }
+}
+variable "app_image" {
+  description = "The runtime image the three Cloud Run services run, by digest, as .github/workflows/deploy.yml pushed it to this project's qsb repository: europe-west2-docker.pkg.dev/<project>/qsb/app@sha256:<64 hex>. data.tf requires it to carry a tag naming source_commit."
+  type        = string
+  validation {
+    condition     = can(regex("^[a-z0-9-]+-docker\\.pkg\\.dev/[a-z][a-z0-9-]{4,28}[a-z0-9]/qsb/app@sha256:[a-f0-9]{64}$", var.app_image))
+    error_message = "Use <region>-docker.pkg.dev/<project>/qsb/app@sha256:<64 hex>: a digest, never a tag."
   }
 }
 variable "source_commit" {
@@ -39,7 +58,7 @@ variable "network" {
   }
 }
 variable "runpod_endpoint_id" {
-  description = "ID of the Runpod serverless endpoint the coordinator submits GPU searches to. An operator creates the endpoint (terraform/README.md, \"Runpod endpoint\"); Terraform creates nothing at Runpod. Set it with runpod_api_key_secret_arn, grinder_image and grinder_commit, or leave all four empty: without them the stack serves no solver release and refuses new withdrawals."
+  description = "ID of the Runpod serverless endpoint the coordinator submits GPU searches to. An operator creates the endpoint; Terraform creates nothing at Runpod. Set it with runpod_api_key_secret, grinder_image and grinder_commit, or leave all four empty: without them the stack serves no solver release and refuses new withdrawals."
   type        = string
   default     = ""
   validation {
@@ -47,16 +66,13 @@ variable "runpod_endpoint_id" {
     error_message = "Use the endpoint's ID (lowercase letters and digits), not its name or URL."
   }
 }
-variable "runpod_api_key_secret_arn" {
-  description = "Existing Secrets Manager secret qsb/runpod, created by an administrator in this account and region with the default aws/secretsmanager key and holding the Runpod API key as its plain string value. It can be read by the coordinator function, when it calls Runpod; by a qsb-operator session, for reconciliation; by the account administrator; and by anyone who can deploy runtime code to the coordinator. Terraform only references it: the value never enters state or plans."
+variable "runpod_api_key_secret" {
+  description = "ID of the existing Secret Manager secret qsb-runpod in this project, created by an administrator with its replica in this stack's region only and holding the Runpod API key as its latest version. It can be read by the coordinator service, when it calls Runpod; by the operators, for reconciliation; by the project owners; and by anyone who can deploy runtime code to the coordinator. Terraform only references it: the value never enters state or plans."
   type        = string
   default     = ""
   validation {
-    condition = var.runpod_api_key_secret_arn == "" || (
-      can(regex("^arn:aws:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:qsb/runpod-[A-Za-z0-9]{6}$", var.runpod_api_key_secret_arn)) &&
-      try(split(":", var.runpod_api_key_secret_arn)[3] == var.region && split(":", var.runpod_api_key_secret_arn)[4] == var.aws_account_id, false)
-    )
-    error_message = "Supply the full ARN of the qsb/runpod secret in this stack's account and region, or leave it empty."
+    condition     = contains(["", "qsb-runpod"], var.runpod_api_key_secret)
+    error_message = "Use the secret ID qsb-runpod, or leave it empty."
   }
 }
 variable "grinder_image" {
@@ -77,37 +93,31 @@ variable "grinder_commit" {
     error_message = "Use the pqb commit src/pqb-core/provenance.json pins, which the grinder image must have been built from, or leave it empty."
   }
 }
-variable "lambda_concurrency" {
-  description = "Reserved concurrency for each application function. 0 freezes the stack: every function is throttled, so nothing reads or writes the records table."
+variable "max_instances" {
+  description = "Most instances of the API and of the coordinator service, each serving one request at a time, so at most this many requests run at once on each. 0 freezes the stack: every service, the webhook dispatcher too, is scaled manually to zero instances, so nothing reads or writes the records database."
   type        = number
   default     = 2
   validation {
-    condition     = var.lambda_concurrency >= 0 && var.lambda_concurrency <= 10 && floor(var.lambda_concurrency) == var.lambda_concurrency
-    error_message = "Concurrency must be an integer from 0 (frozen) to 10 (AWS account quota must also permit it)."
+    condition     = var.max_instances >= 0 && var.max_instances <= 10 && floor(var.max_instances) == var.max_instances
+    error_message = "Use an integer from 0 (frozen) to 10."
   }
 }
-variable "alarm_actions" {
-  description = "Optional existing SNS topic ARNs for failure notifications. Empty creates visible alarms without notifications."
+variable "alert_notification_channels" {
+  description = "Optional existing Cloud Monitoring notification channels (projects/<project>/notificationChannels/<id>) for failure alerts. Empty creates the alert policies without notifications."
   type        = list(string)
   default     = []
+  validation {
+    condition     = alltrue([for c in var.alert_notification_channels : can(regex("^projects/[a-z][a-z0-9-]{4,28}[a-z0-9]/notificationChannels/[0-9]+$", c))])
+    error_message = "Use notification channel resource names: projects/<project>/notificationChannels/<id>."
+  }
 }
-variable "iam_role_path" {
-  description = "Use /qsb/runtime/ for the dedicated GitHub deployment identity."
-  type        = string
-  default     = "/"
-}
-variable "iam_permissions_boundary_arn" {
-  description = "Administrator-managed boundary required for GitHub-created runtime roles."
-  type        = string
-  default     = null
-}
-variable "operator_principal_arns" {
-  description = "Explicit IAM user/role principals allowed to assume the reconciliation role with MFA. No account-root delegation, wildcard or default."
+variable "operator_members" {
+  description = "Exactly the people (user:<email>) or groups (group:<email>) who reconcile withdrawals by hand: they may read, query and write records and delete a refused workflow claim, restart the withdrawal workflow, read logs and, with a GPU provider configured, read the Runpod key. No service account, domain or public member; the organisation enforces 2-step verification at sign-in."
   type        = set(string)
   nullable    = false
   validation {
-    condition     = length(var.operator_principal_arns) > 0 && alltrue([for arn in var.operator_principal_arns : can(regex("^arn:aws(-[a-z]+)?:iam::[0-9]{12}:(user|role)/[A-Za-z0-9+=,.@_/-]+$", arn))])
-    error_message = "Supply at least one exact IAM user or role ARN; root, wildcard and session principals are not accepted."
+    condition     = length(var.operator_members) > 0 && alltrue([for m in var.operator_members : can(regex("^(user|group):[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[a-z]{2,63}$", m))])
+    error_message = "Supply at least one user:<email> or group:<email>; service accounts, domains and public members are not accepted."
   }
 }
 variable "exact_submit_enabled" {
@@ -116,31 +126,38 @@ variable "exact_submit_enabled" {
   default     = false
 }
 variable "api_keys_enabled" {
-  description = "Scoped API keys (#85) for the API Lambda only. Keep false until the maintainer explicitly approves third-party access. Does not enable mainnet, deposits, withdrawals or submission."
+  description = "Scoped API keys (#85) for the API service only. Keep false until the maintainer explicitly approves third-party access. Does not enable mainnet, deposits, withdrawals or submission."
   type        = bool
   default     = false
 }
 variable "webhook_dispatcher_enabled" {
-  description = "Scheduled webhook dispatcher: a dispatcher Lambda and an EventBridge Scheduler schedule every 5 minutes, each with its own role (webhooks.tf); the due-delivery index it queries is on the table either way. It sends queued webhook retries that would otherwise wait for the owner's next API request or coordinator tick. Keep false until the AWS administrator has installed the reviewed deploy-policy update (ops/github-aws/update_installed.py): before that the scoped roles can't create the schedule. Does not enable mainnet, deposits, withdrawals or submission."
+  description = "Scheduled webhook dispatcher: a private Cloud Run service and a Cloud Scheduler job that calls it every 5 minutes, each with its own service account (webhooks.tf); the due-delivery index it queries exists either way. It sends queued webhook retries that would otherwise wait for the owner's next API request or coordinator tick. Does not enable mainnet, deposits, withdrawals or submission."
   type        = bool
   default     = false
 }
-variable "slipstream_secret_arn" {
-  description = "Optional existing Secrets Manager secret qsb/slipstream, created by an administrator in this account and region with the default aws/secretsmanager key and holding a JSON object with client_code (MARA's client code, added to the body of transaction submissions only), authorization (sent as the Authorization header) or both. Both go to MARA Slipstream only. Empty sends no credential. Terraform only references it: the value never enters state or plans."
+variable "slipstream_secret" {
+  description = "Optional ID of the existing Secret Manager secret qsb-slipstream in this project, created by an administrator with its replica in this stack's region only and holding a JSON object with client_code (MARA's client code, added to the body of transaction submissions only), authorization (sent as the Authorization header) or both. Both go to MARA Slipstream only. Empty sends no credential. Terraform only references it: the value never enters state or plans."
   type        = string
   default     = ""
   validation {
-    condition = var.slipstream_secret_arn == "" || (
-      can(regex("^arn:aws:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:qsb/slipstream-[A-Za-z0-9]{6}$", var.slipstream_secret_arn)) &&
-      try(split(":", var.slipstream_secret_arn)[3] == var.region && split(":", var.slipstream_secret_arn)[4] == var.aws_account_id, false)
-    )
-    error_message = "Supply the full ARN of the qsb/slipstream secret in this stack's account and region, or leave it empty."
+    condition     = contains(["", "qsb-slipstream"], var.slipstream_secret)
+    error_message = "Use the secret ID qsb-slipstream, or leave it empty."
   }
 }
 variable "service_fee_enabled" {
-  description = "Offer the optional USD 200 service fee. Needs the administrator-created KMS key alias/qsb/service-fee (ops/service-fee-key) in this account and region: Terraform reads its public key at plan time and gives the API only that, from which it derives the fee's P2WPKH address. No role in this stack may sign with the key. False offers no fee."
+  description = "Offer the optional USD 200 service fee. Needs the administrator-created Cloud KMS key qsb/service-fee (ops/service-fee-key) in this project and region: Terraform reads its public key at plan time and gives the API only that, from which it derives the fee's P2WPKH address. No service account in this stack may sign with the key, and data.tf refuses a key policy that lets anyone but service_fee_signers sign. False offers no fee."
   type        = bool
   default     = false
+}
+variable "service_fee_signers" {
+  description = "With service_fee_enabled, exactly the users (user:<email>) ops/service-fee-key named as signers of the fee key. The plan reads the key's IAM policy and refuses any other signer."
+  type        = set(string)
+  default     = []
+  nullable    = false
+  validation {
+    condition     = alltrue([for m in var.service_fee_signers : can(regex("^user:[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[a-z]{2,63}$", m))])
+    error_message = "List signers as user:<email>; groups, service accounts and public members are not accepted."
+  }
 }
 variable "mainnet_enabled" {
   description = "Enable mainnet funding/search routes and coordinator. Changing it needs the user's explicit approval (AGENTS.md); miner submission has a separate switch, exact_submit_enabled."
@@ -148,7 +165,7 @@ variable "mainnet_enabled" {
   default     = false
 }
 variable "owner_allowlist" {
-  description = "Partner-phase owner allowlist (QSB_OWNER_ALLOWLIST) for the API and coordinator. Empty allows every signed-in owner, as today. When set, only these Bitcoin addresses may register vaults, deposit, or create or resume withdrawals, and the coordinator pauses other owners' withdrawals. Lambda environments hold 4 KB in all, so keep it to a short partner list."
+  description = "Partner-phase owner allowlist (QSB_OWNER_ALLOWLIST) for the API and coordinator. Empty allows every signed-in owner, as today. When set, only these Bitcoin addresses may register vaults, deposit, or create or resume withdrawals, and the coordinator pauses other owners' withdrawals. Keep it to a short partner list."
   type        = set(string)
   default     = []
   nullable    = false
@@ -156,11 +173,9 @@ variable "owner_allowlist" {
     condition     = alltrue([for address in var.owner_allowlist : can(regex("^[A-Za-z0-9]{14,100}$", address))])
     error_message = "List Bitcoin addresses exactly as the wallet signs in with them."
   }
-  # Both Lambdas get the list; this leaves either one room for its other variables under the
-  # 4 KB environment limit, so an apply can't update one and fail the other.
   validation {
     condition     = length(join(",", var.owner_allowlist)) <= 2500
-    error_message = "The allowlist must stay within 2500 characters, joined with commas, to fit the 4 KB Lambda environment."
+    error_message = "The allowlist must stay within 2500 characters, joined with commas."
   }
 }
 variable "owner_max_active_jobs" {
@@ -180,4 +195,9 @@ variable "owner_max_gpu_seconds" {
     condition     = var.owner_max_gpu_seconds == null ? true : var.owner_max_gpu_seconds >= local.submission_reservation_seconds && var.owner_max_gpu_seconds <= 9007199254740991 && floor(var.owner_max_gpu_seconds) == var.owner_max_gpu_seconds
     error_message = "Use an integer number of seconds of at least one submission's reservation (maxInitSeconds + executionTimeoutMs / 1000 + maxIdleSeconds in server/gpu-spend.json), or null for no owner budget."
   }
+}
+variable "build_manifest_path" {
+  type        = string
+  default     = null
+  description = "Optional build manifest path; artifact hashes are always checked against this module's .build directory."
 }

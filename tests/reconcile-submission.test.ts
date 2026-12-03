@@ -582,21 +582,21 @@ it("does not overwrite a concurrent pause/revision change", async () => {
   expect((await store.list(pk, "RECONCILIATION#")).length).toBe(0);
   expect(await store.list(pk, "RECONCILIATION_REQUEST#")).toHaveLength(0);
 });
-it("requires a durable table before opening credentials in the CLI", async () => {
-  const old = process.env.TABLE_NAME;
-  delete process.env.TABLE_NAME;
+it("requires the records collection before opening credentials in the CLI", async () => {
+  const old = process.env.RECORDS_COLLECTION;
+  delete process.env.RECORDS_COLLECTION;
   const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
   try {
     await reconcileSubmissionCli([owner, jobId]);
     expect(stderr).toHaveBeenCalledWith(
-      expect.stringContaining("TableNameRequired"),
+      expect.stringContaining("RecordsCollectionRequired"),
     );
     expect(process.exitCode).toBe(1);
   } finally {
     process.exitCode = 0;
     stderr.mockRestore();
-    if (old === undefined) delete process.env.TABLE_NAME;
-    else process.env.TABLE_NAME = old;
+    if (old === undefined) delete process.env.RECORDS_COLLECTION;
+    else process.env.RECORDS_COLLECTION = old;
   }
 });
 
@@ -826,7 +826,7 @@ it("counts a reconciled job whose claim the query sees only half", async () => {
     store, owner, jobId, decision, lookup, now, log: () => {}, resumePolling, pollingAllowed: () => true, maxActiveJobs: 1,
   });
   expect(await store.get(pk, ACTIVE_JOBS_SK)).toMatchObject({ jobId, jobVersion: paused.version + 1 });
-  // DynamoDB: the fence write is visible, the job still at its pre-claim, paused version.
+  // Separate reads see different moments: the fence write is visible, the job still at its pre-claim, paused version.
   const list = store.list.bind(store);
   vi.spyOn(store, "list").mockImplementation(async (rowPk, prefix) =>
     (await list(rowPk, prefix)).map((row) => (row.sk === sk ? paused : row)),
