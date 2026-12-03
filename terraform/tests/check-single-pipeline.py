@@ -431,7 +431,10 @@ def validate(rows, expanded):
     for row in invokers:
         service, caller = INVOKERS[row['name']]
         values = row.get('values', {})
-        require(values.get('role') == 'roles/run.invoker' and values.get('name') in (None, f'qsb-{service}')
+        # Once the service exists, the provider records the grant's name as the service's full resource name.
+        require(values.get('role') == 'roles/run.invoker'
+                and values.get('name') in (None, f'qsb-{service}',
+                                           f'projects/{project}/locations/{STACK_REGION}/services/qsb-{service}')
                 and values.get('member') in (None, sa_member(project, caller)),
                 f'Only qsb-{caller} may invoke qsb-{service}')
     schedules = [r for r in rows if r['type'] == 'google_cloud_scheduler_job']
@@ -479,11 +482,15 @@ def deploy_checks(plan, first_apply):
     existing = module_resources((plan.get('prior_state') or {}).get('values', {}).get('root_module', {}))
     require(first_apply or existing, 'the state holds no resources: wrong backend? A new stack needs --first-apply')
     rows = module_resources(plan['planned_values']['root_module'])
+    project = (plan.get('variables', {}).get('project') or {}).get('value')
+    # Once a regional Compute resource exists, the provider records its region as that region's URL.
+    region_url = f'https://www.googleapis.com/compute/v1/projects/{project}/regions/{region}'
     for row in rows:
         values = row.get('values', {})
         for key in ('region', 'location', 'location_id'):
             if isinstance(values.get(key), str) and values[key]:
-                require(values[key].lower() in (region, 'global'), f"{row['address']} is planned in {values[key]}, not {region}")
+                require(values[key].lower() in (region, 'global') or values[key] == region_url,
+                        f"{row['address']} is planned in {values[key]}, not {region}")
     names = [r['values'].get('name', '') for r in rows if r['type'] == 'google_cloud_run_v2_service']
     accounts = [r['values'].get('account_id', '') for r in rows if r['type'] == 'google_service_account']
     require(names and all(n.startswith('qsb-') for n in names + accounts), 'services and service accounts must be qsb-*')

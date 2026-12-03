@@ -204,6 +204,17 @@ class Inventory(unittest.TestCase):
         find(plan, 'google_cloud_run_v2_service_iam_member', 'coordinator_invoker')['values']['member'] = 'allUsers'
         self.refused(plan, 'Only qsb-workflow may invoke qsb-coordinator')
 
+    def test_invoker_grant_of_an_existing_service(self):
+        # After the first apply the provider records the service's full resource name.
+        plan = rows()
+        grant = find(plan, 'google_cloud_run_v2_service_iam_member', 'coordinator_invoker')['values']
+        grant['name'] = 'projects/qsb-app/locations/europe-west2/services/qsb-coordinator'
+        self.ok(plan)
+        grant['name'] = 'projects/qsb-app/locations/europe-west2/services/qsb-api'
+        self.refused(plan, 'Only qsb-workflow may invoke qsb-coordinator')
+        grant['name'] = 'projects/other/locations/europe-west2/services/qsb-coordinator'
+        self.refused(plan, 'Only qsb-workflow may invoke qsb-coordinator')
+
     def test_concurrency_bounds(self):
         plan = rows()
         find(plan, 'google_cloud_run_v2_service', 'app', 'api')['values']['template'][0]['max_instance_request_concurrency'] = 80
@@ -398,7 +409,7 @@ def plan_file(plan_rows, prior=True, region='europe-west2', actions=('update',))
     for r in resources:
         if r['type'] == 'google_service_account':
             r['values'].setdefault('account_id', f'qsb-{r.get("index") or r["name"]}')
-    return {'variables': {'region': {'value': 'europe-west2'}}, 'planned_values': {'root_module': {'resources': resources}},
+    return {'variables': {'region': {'value': 'europe-west2'}, 'project': {'value': PROJECT}}, 'planned_values': {'root_module': {'resources': resources}},
             'prior_state': {'values': {'root_module': {'resources': resources if prior else []}}},
             'resource_changes': [{'address': r['address'], 'type': r['type'], 'mode': 'managed', 'change': {'actions': list(actions)}}
                                  for r in resources]}
@@ -430,6 +441,15 @@ class Deploy(unittest.TestCase):
         plan = plan_file(rows())
         plan['variables']['region']['value'] = 'europe-west1'
         self.assertIn('QSB runs only in europe-west2', self.run_check(plan, '--deploy').stderr)
+
+    def test_existing_regional_resource_reports_its_region_url(self):
+        url = 'https://www.googleapis.com/compute/v1/projects/qsb-app/regions/'
+        out = self.run_check(plan_file(rows(), region=url + 'europe-west2'), '--deploy')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        out = self.run_check(plan_file(rows(), region=url + 'us-central1'), '--deploy')
+        self.assertIn('not europe-west2', out.stderr)
+        out = self.run_check(plan_file(rows(), region='https://www.googleapis.com/compute/v1/projects/other/regions/europe-west2'), '--deploy')
+        self.assertIn('not europe-west2', out.stderr)
 
     def test_drift_is_refused(self):
         plan = plan_file(rows())
