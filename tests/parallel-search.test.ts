@@ -95,6 +95,8 @@ import { EVENT_SETTLE_MS, listOwnerEvents } from "../server/owner-events";
 import { registerWebhook } from "../server/webhooks";
 import { coordinatorPublicSolvedResult } from "../src/mainnet/coordinatorResult";
 import { GPU_SECONDS_SK, OWNER_GPU_BUDGET_REACHED } from "../server/owner-limits";
+import { repinGrinderImage } from "../server/repin-grinder-image";
+import { applyWithdrawal, resumeRefusal } from "../src/lib/withdrawal-machine";
 
 const event = { owner: "test", jobId: "test-job", revision: 0 };
 const pk = "OWNER#test",
@@ -1727,6 +1729,29 @@ describe("grinder image", () => {
     expect(mocks.endpointImage).toHaveBeenCalledOnce();
     expect(mocks.cpu).not.toHaveBeenCalled();
     expect(mocks.run).not.toHaveBeenCalled();
+  });
+
+  it("submits a re-pinned withdrawal, once resumed, on the deployment's image without pausing for it", async () => {
+    // Every chunk on the old image ended without a result, then the deployment's image changed.
+    await seed({ grinderImage: OTHER, gpuSubmissions: 4, gpuBudgetReservedSeconds: 4 * UNIT, gpuUsdPerHour: 1.34, gpuCapSeconds: CAP,
+      parallelSlots: [] });
+    expect(await handler(event)).toMatchObject({ done: true });
+    expect(await saved()).toMatchObject({ status: "paused", error: GRINDER_IMAGE_CHANGED, grinderImageChanged: true, grinderImage: OTHER });
+    await repinGrinderImage({ store, owner: event.owner, jobId: event.jobId, decision: { operator: "op", evidence: "audit://1" },
+      image: mocks.image, grinderCommit: servedFixture.grinderCommit, log: () => {} });
+    // What the resume route writes once it accepts the job.
+    const row = (await store.get(pk, sk))!;
+    const job = row.job as Job;
+    expect(resumeRefusal(job)).toBeUndefined();
+    applyWithdrawal(job, { type: "resume" });
+    job.revision++;
+    await store.put({ ...row, version: row.version + 1, job }, row.version);
+    expect(await handler({ ...event, revision: job.revision })).toMatchObject({ done: false });
+    expect(mocks.run.mock.calls.map((c) => c[0].attempt)).toEqual([0, 1, 2, 3]);
+    const resumed = await saved();
+    expect(resumed).toMatchObject({ status: "searching", grinderImage: mocks.image, gpuBudgetReservedSeconds: 8 * UNIT,
+      gpuSubmissions: 8, gpuUsdPerHour: 1.34, gpuCapSeconds: CAP });
+    expect(resumed.grinderImageChanged).toBeUndefined();
   });
 
   it.each([new ProviderRateLimited(), new Error("ProviderImageUnconfirmed")])(

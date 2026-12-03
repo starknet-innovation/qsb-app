@@ -23,6 +23,24 @@ export function reconciliationEnvironmentError(
 }
 
 /**
+ * Import-safe preflight of the grinder re-pin CLI (server/repin-grinder-image.ts): the records
+ * database and the deployment's served release, grinder commit and image. It reads no provider.
+ */
+export function repinEnvironmentError(env: NodeJS.ProcessEnv): string | undefined {
+  const required = {
+    RECORDS_COLLECTION: "RecordsCollectionRequired",
+    GOOGLE_CLOUD_PROJECT: "GoogleCloudProjectRequired",
+    SOLVER_RELEASE_ID: "SolverReleaseRequired",
+    QSB_GRINDER_COMMIT: "GrinderCommitRequired",
+    QSB_GRINDER_IMAGE: "GrinderImageRequired",
+    QSB_NETWORK: "QsbNetworkRequired",
+  };
+  for (const [name, reason] of Object.entries(required))
+    if (!env[name]?.trim()) return reason;
+  if (env.QSB_NETWORK !== "mainnet") return "QsbNetworkInvalid";
+}
+
+/**
  * The deployment's QSB_OWNER_MAX_ACTIVE_JOBS as the reconcile CLI must be given it: a positive
  * integer, or the literal `off` (null) that only this CLI accepts. Undefined when missing or malformed.
  */
