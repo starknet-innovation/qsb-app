@@ -1,18 +1,15 @@
-variable "build_manifest_path" {
-  type        = string
-  default     = null
-  description = "Optional build manifest path; artifact hashes are always checked against this module's .build directory."
-}
 locals {
   artifacts     = "${path.module}/.build"
   build         = jsondecode(file("${local.artifacts}/manifest.json"))
   checked_build = var.build_manifest_path != null ? jsondecode(file(var.build_manifest_path)) : local.build
-  workflow_arn  = "arn:${data.aws_partition.current.partition}:states:${var.region}:${var.aws_account_id}:stateMachine:${var.name}-withdrawal"
+  # The withdrawal workflow's resource name (workflow.tf), which the API starts executions of.
+  workflow_name = "projects/${var.project}/locations/${var.region}/workflows/qsb-withdrawal"
   # The GPU provider's four settings, counted only: all of them configure the provider, none leaves it off
   # (terraform_data.release refuses anything between). check-single-pipeline.py keeps this the list's only use.
-  runpod_bindings = compact([var.runpod_endpoint_id, var.runpod_api_key_secret_arn, var.grinder_image, var.grinder_commit])
+  runpod_bindings = compact([var.runpod_endpoint_id, var.runpod_api_key_secret, var.grinder_image, var.grinder_commit])
   compute         = length(local.runpod_bindings) == 4
   gpu_spend       = jsondecode(file("${path.module}/../server/gpu-spend.json"))
+  handler_budgets = jsondecode(file("${path.module}/../server/handler-budgets.json"))
   # The endpoint-ID and image patterns and the release-ID prefix, shared with the registry and plan checks.
   grinder_identifiers = jsondecode(file("${path.module}/../server/grinder-identifiers.json"))
   pqb_commit          = jsondecode(file("${path.module}/../src/pqb-core/provenance.json")).commit
@@ -40,8 +37,12 @@ locals {
     var.owner_max_active_jobs == null ? {} : { QSB_OWNER_MAX_ACTIVE_JOBS = tostring(var.owner_max_active_jobs) },
     var.owner_max_gpu_seconds == null ? {} : { QSB_OWNER_MAX_GPU_SECONDS = tostring(var.owner_max_gpu_seconds) },
   )
-  # The webhook dispatcher (webhooks.tf) gets the same role, log group and error alarm as the others, only when enabled.
-  functions = toset(concat(["api", "coordinator"], var.webhook_dispatcher_enabled ? ["webhooks"] : []))
+  # The Firestore custom roles and the predefined project roles a deploy may grant (policies/roles.json):
+  # ops/github-gcp creates the custom roles from the same file and limits the deploy's project IAM grants to them.
+  roles        = jsondecode(file("${path.module}/policies/roles.json"))
+  records_role = { for name, role in local.roles.customRoles : name => "projects/${var.project}/roles/${name}" }
+  # Where every service finds the records (server/store.ts).
+  records_env = { GOOGLE_CLOUD_PROJECT = var.project, FIRESTORE_DATABASE = google_firestore_database.records.name, RECORDS_COLLECTION = "records" }
   mime = {
     html = "text/html; charset=utf-8", js = "application/javascript", mjs = "application/javascript",
     css  = "text/css", json = "application/json", svg = "image/svg+xml", wasm = "application/wasm",
@@ -67,104 +68,161 @@ resource "terraform_data" "release" {
       condition     = contains([0, 4], length(local.runpod_bindings))
       error_message = "Supply the Runpod endpoint, its API key secret, the grinder image and its pqb commit together, or none of them."
     }
-  }
-}
-resource "aws_dynamodb_table" "records" {
-  name                        = "${var.name}-records"
-  billing_mode                = "PAY_PER_REQUEST"
-  hash_key                    = "pk"
-  range_key                   = "sk"
-  deletion_protection_enabled = true
-  attribute {
-    name = "pk"
-    type = "S"
-  }
-  attribute {
-    name = "sk"
-    type = "S"
-  }
-  # The due-delivery index the webhook dispatcher queries (server/webhooks.ts). Sparse: only WEBHOOKS rows with a
-  # delivery due carry its keys. Keys only, so a query of it returns no hook, secret or event. It doesn't depend on
-  # webhook_dispatcher_enabled: this provider keeps an index whose block is removed (the blocks are Optional and
-  # Computed), so switching it off couldn't take the index away cleanly, and on its own it costs next to nothing.
-  attribute {
-    name = "webhookQueue"
-    type = "S"
-  }
-  attribute {
-    name = "webhookDueAt"
-    type = "N"
-  }
-  global_secondary_index {
-    name            = local.webhook_due_index
-    projection_type = "KEYS_ONLY"
-    key_schema {
-      attribute_name = "webhookQueue"
-      key_type       = "HASH"
-    }
-    key_schema {
-      attribute_name = "webhookDueAt"
-      key_type       = "RANGE"
+    precondition {
+      condition     = startswith(var.app_image, "${var.region}-docker.pkg.dev/${var.project}/qsb/app@sha256:")
+      error_message = "app_image must be in this project's qsb repository, in this stack's region."
     }
   }
-  ttl {
-    attribute_name = "expiresAt"
-    enabled        = true
-  }
-  point_in_time_recovery { enabled = true }
-  server_side_encryption { enabled = true }
-  lifecycle { prevent_destroy = true }
 }
-resource "aws_s3_bucket" "frontend" {
-  bucket        = "${var.name}-${var.aws_account_id}-${var.region}-web"
-  force_destroy = false
-  lifecycle { prevent_destroy = true }
-}
-resource "aws_s3_bucket_public_access_block" "frontend" {
-  bucket                  = aws_s3_bucket.frontend.id
-  block_public_acls       = true
-  block_public_policy     = true
-  ignore_public_acls      = true
-  restrict_public_buckets = true
-}
-resource "aws_s3_bucket_versioning" "frontend" {
-  bucket = aws_s3_bucket.frontend.id
-  versioning_configuration { status = "Enabled" }
-}
-resource "aws_s3_bucket_server_side_encryption_configuration" "frontend" {
-  bucket = aws_s3_bucket.frontend.id
-  rule {
-    apply_server_side_encryption_by_default { sse_algorithm = "AES256" }
+# The runtime image, read by digest. The deploy workflow pushes it with a tag naming the commit it was built from,
+# and the repository's tags are immutable (ops/github-gcp), so the tag can't since have moved to it.
+data "google_artifact_registry_docker_image" "app" {
+  location      = var.region
+  repository_id = "qsb"
+  image_name    = "app@${split("@", var.app_image)[1]}"
+  lifecycle {
+    postcondition {
+      condition     = self.self_link == var.app_image && anytrue([for tag in coalesce(self.tags, []) : startswith(tag, var.source_commit)])
+      error_message = "app_image must be the image the deploy workflow pushed for source_commit: a tag starting with that commit."
+    }
   }
 }
-# Upload order. index.html is the only file that names the content-hashed assets/*, so it is uploaded on its own,
-# after every other file. Those use create_before_destroy: a file dropped from the build (the previous bundle's
-# hashed assets) is then deleted after the new index.html is uploaded, not at the start of the apply, where
-# Terraform otherwise puts it. A removed instance takes that flag from state, so this holds from the second apply
-# on. check-single-pipeline.py keeps this shape.
-resource "aws_s3_object" "frontend" {
-  for_each      = setsubtract(fileset("${local.artifacts}/frontend", "**"), ["index.html"])
-  bucket        = aws_s3_bucket.frontend.id
-  key           = each.value
-  source        = "${local.artifacts}/frontend/${each.value}"
-  source_hash   = filesha256("${local.artifacts}/frontend/${each.value}")
-  content_type  = lookup(local.mime, reverse(split(".", each.value))[0], "application/octet-stream")
-  cache_control = startswith(each.value, "assets/") ? "public,max-age=31536000,immutable" : "no-cache,max-age=0,must-revalidate"
-  depends_on    = [terraform_data.release, aws_s3_bucket_public_access_block.frontend]
-  lifecycle { create_before_destroy = true }
+# The repository ops/github-gcp created. Tags must be immutable for the check above to mean anything.
+data "google_artifact_registry_repository" "app" {
+  location      = var.region
+  repository_id = "qsb"
+  lifecycle {
+    postcondition {
+      condition     = self.format == "DOCKER" && try(self.docker_config[0].immutable_tags, false)
+      error_message = "The qsb repository must be a Docker repository with immutable tags (ops/github-gcp)."
+    }
+  }
 }
-resource "aws_s3_object" "index" {
-  bucket        = aws_s3_bucket.frontend.id
-  key           = "index.html"
-  source        = "${local.artifacts}/frontend/index.html"
-  source_hash   = filesha256("${local.artifacts}/frontend/index.html")
-  content_type  = local.mime.html
-  cache_control = "no-cache,max-age=0,must-revalidate"
-  depends_on    = [terraform_data.release, aws_s3_bucket_public_access_block.frontend, aws_s3_object.frontend]
+# The Firestore custom roles ops/github-gcp created from policies/roles.json. A role whose permissions differ from
+# the reviewed file would grant something unreviewed.
+data "google_iam_role" "records" {
+  for_each = local.records_role
+  name     = each.value
+  lifecycle {
+    postcondition {
+      condition     = toset(self.included_permissions) == toset(local.roles.customRoles[each.key].permissions)
+      error_message = "A records custom role differs from terraform/policies/roles.json; re-run ops/github-gcp."
+    }
+  }
 }
-# The same S3 object, so the first apply moves it in state instead of deleting and re-creating index.html.
-# check-single-pipeline.py requires this mapping; tests/frontend_migration.tftest.hcl plans it against the old state.
-moved {
-  from = aws_s3_object.frontend["index.html"]
-  to   = aws_s3_object.index
+resource "google_firestore_database" "records" {
+  name                              = "(default)"
+  location_id                       = var.region
+  type                              = "FIRESTORE_NATIVE"
+  concurrency_mode                  = "PESSIMISTIC"
+  app_engine_integration_mode       = "DISABLED"
+  point_in_time_recovery_enablement = "POINT_IN_TIME_RECOVERY_ENABLED"
+  delete_protection_state           = "DELETE_PROTECTION_ENABLED"
+  deletion_policy                   = "ABANDON"
+  depends_on                        = [google_project_service.required]
+  lifecycle { prevent_destroy = true }
+}
+# Rows with expiresAt carry it as the Timestamp expireAt (server/store.ts); Firestore deletes them once it passes,
+# and reads already treat them as absent. Not indexed: nothing queries it.
+resource "google_firestore_field" "expire_at" {
+  database   = google_firestore_database.records.name
+  collection = "records"
+  field      = "expireAt"
+  ttl_config {}
+  index_config {}
+}
+# body is the whole row as a JSON string (server/store.ts): large, and never queried, so it isn't indexed.
+resource "google_firestore_field" "body" {
+  database   = google_firestore_database.records.name
+  collection = "records"
+  field      = "body"
+  index_config {}
+}
+# The composite indexes the store's queries need: a partition's rows by sort key, a sort key across partitions,
+# and the due-delivery query the webhook dispatcher runs (server/webhooks.ts), whatever webhook_dispatcher_enabled.
+resource "google_firestore_index" "records" {
+  for_each = {
+    pk_sk       = ["pk", "sk"]
+    sk_pk       = ["sk", "pk"]
+    webhook_due = ["webhookQueue", "webhookDueAt"]
+  }
+  database    = google_firestore_database.records.name
+  collection  = "records"
+  query_scope = "COLLECTION"
+  dynamic "fields" {
+    for_each = each.value
+    content {
+      field_path = fields.value
+      order      = "ASCENDING"
+    }
+  }
+}
+# The administrator-created secrets (ops/github-gcp). Terraform reads their metadata only, never a version.
+# Each must be replicated in this stack's region only.
+data "google_secret_manager_secret" "runpod" {
+  count     = local.compute ? 1 : 0
+  secret_id = var.runpod_api_key_secret
+  lifecycle {
+    postcondition {
+      condition     = try(length(self.replication[0].auto) == 0 && length(self.replication[0].user_managed[0].replicas) == 1 && self.replication[0].user_managed[0].replicas[0].location == var.region, false)
+      error_message = "qsb-runpod must be replicated in this stack's region only."
+    }
+  }
+}
+data "google_secret_manager_secret" "slipstream" {
+  count     = var.slipstream_secret == "" ? 0 : 1
+  secret_id = var.slipstream_secret
+  lifecycle {
+    postcondition {
+      condition     = try(length(self.replication[0].auto) == 0 && length(self.replication[0].user_managed[0].replicas) == 1 && self.replication[0].user_managed[0].replicas[0].location == var.region, false)
+      error_message = "qsb-slipstream must be replicated in this stack's region only."
+    }
+  }
+}
+# The optional service fee's key, created by an administrator (ops/service-fee-key). Only its public key is read,
+# at plan time; the API derives the fee address from it and holds no Cloud KMS permission.
+data "google_kms_crypto_key" "service_fee" {
+  count    = var.service_fee_enabled ? 1 : 0
+  name     = "service-fee"
+  key_ring = "projects/${var.project}/locations/${var.region}/keyRings/qsb"
+  lifecycle {
+    postcondition {
+      condition     = self.purpose == "ASYMMETRIC_SIGN" && try(self.version_template[0].algorithm == "EC_SIGN_SECP256K1_SHA256" && self.version_template[0].protection_level == "HSM", false)
+      error_message = "qsb/service-fee must be an ASYMMETRIC_SIGN EC_SIGN_SECP256K1_SHA256 HSM key in this stack's project and region."
+    }
+  }
+}
+data "google_kms_crypto_key_version" "service_fee" {
+  count      = var.service_fee_enabled ? 1 : 0
+  crypto_key = data.google_kms_crypto_key.service_fee[0].id
+  version    = 1
+  lifecycle {
+    postcondition {
+      condition     = self.algorithm == "EC_SIGN_SECP256K1_SHA256" && self.protection_level == "HSM" && self.state == "ENABLED" && length(self.public_key) == 1
+      error_message = "qsb/service-fee version 1 must be an enabled EC_SIGN_SECP256K1_SHA256 HSM key version."
+    }
+  }
+}
+# Who may sign with the fee key: only the named users, and no service account of this stack or any other.
+data "google_kms_crypto_key_iam_policy" "service_fee" {
+  count         = var.service_fee_enabled ? 1 : 0
+  crypto_key_id = data.google_kms_crypto_key.service_fee[0].id
+  lifecycle {
+    postcondition {
+      # The key's policy holds only the roles ops/service-fee-key grants (no custom or broader role), and the
+      # signers are exactly service_fee_signers, unconditionally.
+      condition = length(var.service_fee_signers) > 0 && alltrue([
+        for binding in try(jsondecode(self.policy_data).bindings, []) :
+        contains(["roles/cloudkms.signer", "roles/cloudkms.publicKeyViewer", "roles/cloudkms.viewer"], binding.role) &&
+        (binding.role != "roles/cloudkms.signer" || !can(binding.condition))
+        ]) && toset(flatten([
+          for binding in try(jsondecode(self.policy_data).bindings, []) : binding.members if binding.role == "roles/cloudkms.signer"
+      ])) == toset(var.service_fee_signers)
+      error_message = "Only service_fee_signers may sign with qsb/service-fee, all of them, unconditionally, and the key holds no role but signer, publicKeyViewer and viewer."
+    }
+  }
+}
+locals {
+  # The key's public key as base64 DER SubjectPublicKeyInfo, the form the API reads (server/service-fee.ts).
+  service_fee_public_key = var.service_fee_enabled ? replace(replace(data.google_kms_crypto_key_version.service_fee[0].public_key[0].pem, "/-----(BEGIN|END) PUBLIC KEY-----/", ""), "/\\s+/", "") : ""
 }

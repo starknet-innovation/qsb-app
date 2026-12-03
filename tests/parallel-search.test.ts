@@ -64,7 +64,8 @@ vi.mock("../server/compute-provider", () => ({
 vi.mock("../server/pqb-reference", () => ({ pqbReference: (input: unknown) => mocks.cpu(input) }));
 import { fixtureVault, servedFixture } from "./solver-fixture";
 import { pinSolver } from "../src/lib/provenance";
-import { handler, TICK_SETTLE_LIMIT_MS, TIMEOUT_MARGIN_MS } from "../server/coordinator";
+import { handler, LOCAL_TICK_MS, TICK_SETTLE_LIMIT_MS, TIMEOUT_MARGIN_MS } from "../server/coordinator";
+import handlerBudgets from "../server/handler-budgets.json";
 import { store, MemoryStore, Conflict } from "../server/store";
 import type { Job, ProviderSubmissionIdentity, SearchSlot } from "../src/lib/model";
 import { pqbWorkerStage, trialsPerNonce, workRange } from "../server/pqb-search";
@@ -77,6 +78,7 @@ import {
   CONFIG_READ_NEEDS_MS,
   NETWORK_CHECK_MIN_MS,
   POST_NEEDS_MS,
+  SEND_NEEDS_MS,
   READ_NEEDS_MS,
   REVIEW,
   METER_NEEDS_MS,
@@ -532,9 +534,9 @@ describe("expired chunk", () => {
 });
 
 describe("tick deadline", () => {
-  /** The coordinator Lambda's remaining time, which each test moves as its fake provider works. */
+  /** The coordinator request's remaining time, which each test moves as its fake provider works. */
   let remaining: number;
-  const context = { getRemainingTimeInMillis: () => remaining };
+  const context = { remainingMs: () => remaining };
   const tick = (e: typeof event & { polls?: number } = event) => handler(e, context);
   beforeEach(() => {
     remaining = 90_000;
@@ -570,6 +572,37 @@ describe("tick deadline", () => {
     const job = await saved();
     expect(job).toMatchObject({ status: "queued", gpuBudgetReservedSeconds: 0, parallelSlots: [] });
     expect(job).not.toHaveProperty("gpuSubmissions");
+  });
+
+  it("sends nothing when a slow reservation write leaves too little time for the POST, and the next tick pauses it", async () => {
+    // The POST, the save of its ID and the tick's end; the reservation's write comes before.
+    expect(SEND_NEEDS_MS).toBe(POST_NEEDS_MS - 5_000);
+    await seed();
+    const atomicPut = store.atomicPut.bind(store);
+    const slow = vi.spyOn(store, "atomicPut").mockImplementation(async (writes) => {
+      await atomicPut(writes);
+      // The write that reserves a slot for a paid submission took the client's retries.
+      if (writes.some(({ row }) => (row.job as Job | undefined)?.parallelSlots?.some((s) => !s.runpodId)))
+        remaining = SEND_NEEDS_MS - 1;
+    });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await tick()).toMatchObject({ done: false });
+    expect(mocks.run).not.toHaveBeenCalled();
+    const job = await saved();
+    expect(job).toMatchObject({ status: "searching", gpuSubmissions: 1, gpuBudgetReservedSeconds: UNIT });
+    expect(job.parallelSlots).toHaveLength(1);
+    expect(job.parallelSlots![0].runpodId).toBeUndefined();
+    expect(logged.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual({
+      runpod: "submission_not_sent",
+      requestToken: job.parallelSlots![0].providerSubmission!.requestToken,
+    });
+    // The slot without an ID is never sent again: the next tick pauses it for an operator.
+    remaining = 90_000;
+    await tick();
+    expect(mocks.run).not.toHaveBeenCalled();
+    expect(await saved()).toMatchObject({ status: "paused" });
+    slow.mockRestore();
+    logged.mockRestore();
   });
 
   it("reads the provider's configuration only with time left for one request and a POST after it", async () => {
@@ -728,7 +761,7 @@ describe("tick deadline", () => {
     expect(mocks.cancel.mock.calls.map((c) => c[0])).toEqual(["c0"]);
   });
 
-  it("gives a tick outside Lambda the coordinator Lambda's timeout", async () => {
+  it("gives a tick without a request clock the coordinator service's request timeout", async () => {
     await seed();
     await handler(event);
     expect(mocks.run).toHaveBeenCalledTimes(4);
@@ -1795,8 +1828,15 @@ describe("grinder commit", () => {
   });
 });
 
-it("keeps time at a tick's end for its last save, the event settle and the Lambda margin", () => {
+it("keeps time at a tick's end for its last save, the event settle and the request's margin", () => {
   expect(TICK_END_RESERVE_MS).toBeGreaterThanOrEqual(WRITE_ALLOWANCE_MS + TICK_SETTLE_LIMIT_MS + TIMEOUT_MARGIN_MS);
+});
+
+it("fits a tick's first read, and a network check before it, within the coordinator's handler budget", () => {
+  // LOCAL_TICK_MS is the deployed handler budget (server/handler-budgets.json).
+  expect(LOCAL_TICK_MS).toBe(handlerBudgets.coordinator * 1000);
+  expect(READ_NEEDS_MS + NETWORK_CHECK_MIN_MS).toBeLessThanOrEqual(LOCAL_TICK_MS);
+  expect(CONFIG_READ_NEEDS_MS).toBeLessThan(READ_NEEDS_MS);
 });
 
 describe("a pause with chunks in flight", () => {
@@ -1865,12 +1905,12 @@ describe("a pause with chunks in flight", () => {
       remaining = METER_NEEDS_MS - 1;
       return states[id];
     });
-    expect(await handler(event, { getRemainingTimeInMillis: () => remaining })).toMatchObject({ done: false });
+    expect(await handler(event, { remainingMs: () => remaining })).toMatchObject({ done: false });
     expect(await saved()).toMatchObject({ parallelSlots: [{ runpodId: "c0" }] });
     expect((await saved()).usage).toBeUndefined();
     remaining = 90_000;
     mocks.status.mockImplementation(async (id: string) => states[id]);
-    expect(await handler(event, { getRemainingTimeInMillis: () => remaining })).toMatchObject({ done: true });
+    expect(await handler(event, { remainingMs: () => remaining })).toMatchObject({ done: true });
     expect(await saved()).toMatchObject({ parallelSlots: [], usage: { chunks: 1, failed: 1 } });
   });
 });
@@ -2065,7 +2105,7 @@ describe("a held GPU-candidate review", () => {
     refuseFirst();
     states.c0 = output("round2", 0, [R1]);
     states.c1 = output("round2", 1, [H1]);
-    await handler(event, { getRemainingTimeInMillis: () => 90_000 });
+    await handler(event, { remainingMs: () => 90_000 });
     const job = await saved();
     expect(job).toMatchObject({ status: "paused", error: REVIEW, reviewHeld: true });
     expect(job.parallelSlots).toMatchObject([{ runpodId: "c0", heldForReview: true }]);

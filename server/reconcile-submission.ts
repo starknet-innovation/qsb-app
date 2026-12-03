@@ -1,6 +1,6 @@
 import { assertSolverRuntime } from "./search-protocol";
 import { pqbWorkerStage } from "./pqb-search";
-import { SFNClient, StartExecutionCommand } from "@aws-sdk/client-sfn";
+import { startWithdrawalWorkflow } from "./workflow-start";
 import { z } from "zod";
 import { reconciliationEnvironmentError } from "./reconciliation-environment";
 import type { Job, ProviderSubmissionIdentity, PublicVault, SearchSlot } from "../src/lib/model";
@@ -226,8 +226,8 @@ export async function reconcileUnknownSubmission(input: {
     }
   }
   if (decision.kind === "provider-id") {
-    // Even an already-recorded provider ID needs a fresh polling revision:
-    // STANDARD execution names cannot be reused after the execution closes.
+    // Even an already-recorded provider ID needs a fresh polling revision: each
+    // revision's execution is started once, under its own WORKFLOW# claim row.
     // Commit that revision and audit row atomically before starting the workflow.
     if (!recorded) {
       target.runpodId = decision.providerId;
@@ -333,25 +333,15 @@ async function startPolling(job: Job): Promise<PollingStart> {
   if (!job.parallelSlots?.some((s) => s.runpodId)) return { started: false, reason: "provider-id-missing" };
   if (!pollingStartAllowed(job.owner))
     return { started: false, reason: "transactions-disabled" };
-  const arn = process.env.WORKFLOW_ARN;
-  if (!arn) return { started: false, reason: "workflow-unconfigured" };
+  const workflow = process.env.WORKFLOW_NAME;
+  if (!workflow) return { started: false, reason: "workflow-unconfigured" };
+  let start;
   try {
-    await new SFNClient({ region: process.env.AWS_REGION }).send(
-      new StartExecutionCommand({
-        stateMachineArn: arn,
-        name: `${job.id}-r${job.revision}`,
-        input: JSON.stringify({
-          owner: job.owner,
-          jobId: job.id,
-          revision: job.revision,
-        }),
-      }),
-    );
-  } catch (error) {
-    if ((error as Error).name === "ExecutionAlreadyExists")
-      return { started: false, reason: "execution-already-exists" };
+    start = await startWithdrawalWorkflow(defaultStore, workflow, job);
+  } catch {
     throw new ReconciliationError("WorkflowStartFailed");
   }
+  if (start === "already-started") return { started: false, reason: "execution-already-exists" };
   return { started: true };
 }
 

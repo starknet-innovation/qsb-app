@@ -118,8 +118,8 @@ const SETTLED_PER_TURN = 3;
 // For a deposit that isn't mined yet, the funding route exports its signed bytes, a versioned
 // write that stops a first submission still in flight from clearing a refused intent. So a
 // pending deposit is checked automatically only once this tab has seen that deposit (its txid)
-// pending for well over the longest a submission can run: the API Lambda's 120-second timeout
-// (terraform/compute.tf), not CloudFront's 30 seconds, which only ends the client's wait.
+// pending for well over the longest a submission can run: the API service's 120-second request
+// timeout (terraform/compute.tf), not the client's own wait.
 const PENDING_SETTLE_MS = 5 * 60 * 1000;
 const pendingKey = (vault: PublicVault) => `${vault.id}:${vault.funding?.txid}`;
 // Automatic checks need Web Locks to be exclusive; without them only "Check now" runs.
@@ -146,7 +146,7 @@ const statusDetail: Record<Status, string> = {
   checking: "Checking this server's settings.",
   unknown:
     "The app couldn't read this server's settings, so transactions stay off. Creating a vault and saving its backup still work.",
-  on: "Deposits are sent to MARA Slipstream, and withdrawal searches run on AWS GPUs. Creating a vault and saving its backup happen on this device.",
+  on: "Deposits are sent to MARA Slipstream, and withdrawal searches run on Runpod GPUs. Creating a vault and saving its backup happen on this device.",
   "search-only":
     "Withdrawal searches can start, but submission to MARA is off: deposits can't be sent and a signed withdrawal can't be submitted. Creating a vault and saving its backup still work.",
   off: "This server has deposits and withdrawals switched off. Creating a vault and saving its backup still work, on this device.",
@@ -1364,7 +1364,7 @@ export default function App() {
                   {
                     icon: Activity,
                     title: "03. Compute a withdrawal",
-                    text: "AWS GPUs search public transaction data. The GPU never needs your recovery secrets.",
+                    text: "Runpod GPUs search public transaction data. The GPU never needs your recovery secrets.",
                   },
                   {
                     icon: CheckCheck,

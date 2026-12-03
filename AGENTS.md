@@ -2,7 +2,7 @@
 
 Don't reopen these in code or PRs.
 
-- **One pipeline.** The Step Functions coordinator is the single mainnet pipeline (#9). The supervised stacks (the in-process handoff and the deployed Lambda → queue → host path) were removed under #23. QSB deploys on mainnet only.
+- **One pipeline.** The Workflows coordinator (the `qsb-withdrawal` Cloud Workflows workflow calling the coordinator service) is the single mainnet pipeline (#9). The supervised stacks (the in-process handoff and the deployed function → queue → host path) were removed under #23. QSB deploys on mainnet only.
 - **Solver release.** The GPU search is upstream's grinder from `fireblocks-labs/pqb`, at the commit `src/pqb-core/provenance.json` pins. This repository builds the worker image (`worker/gpu`) and takes the grinder binary only through upstream's own checksum check. The one servable release is derived from that pin and `contracts/pqb-grinder-v1.json` by `scripts/generate-solver-registry.mjs`; the deployment's image is `QSB_GRINDER_IMAGE`, by digest. Never edit an enrolled descriptor in `src/lib/releases`; keep `qsb-config-a-ranked-v2.json` byte-identical. A withdrawal pins the release the deployment serves (`SOLVER_RELEASE_ID`) when it's created, and the grinder image (`QSB_GRINDER_IMAGE`) its first paid submission ran on; it never submits on another image. A deposit is never bound to one solver.
 - **PQB only.** The deployment serves PQB vaults only. It registers no new Config A vault and takes no deposit into one; existing Config A vaults and jobs stay readable.
 - **GPUs on Runpod.** GPU work runs on one Runpod serverless endpoint, RTX 4090 only. There is no other GPU provider and no fallback.
@@ -14,7 +14,7 @@ Don't reopen these in code or PRs.
 These are the funds-safety invariants:
 
 - Keys, passphrases and one-time material stay on the user's machine (browser, SDK or CLI) and never reach any request body, except the HORS preimages and PQB witness material a signed withdrawal reveals by design.
-- Job creation writes outpoint reservations atomically (`attribute_not_exists`).
+- Job creation writes outpoint reservations atomically and create-only.
 - A paid provider submission is never resubmitted. An unknown outcome is reconciled by an operator.
 - The CPU re-checks every GPU hit.
 - The exact-spend check binds the inputs, the single output's script, the amount and the fee.

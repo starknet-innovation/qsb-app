@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { format } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as btc from "@scure/btc-signer";
 import { hex } from "@scure/base";
@@ -94,29 +93,30 @@ async function fixture(utxos: (deposit: string) => Utxo[] | Response) {
 const stray = { txid: "cd".repeat(32), vout: 3, value: 25_000, status: { confirmed: true } };
 const pending = { txid: "ef".repeat(32), vout: 0, value: 7_000, status: { confirmed: false } };
 
-// The stray-payments alarm's metric filter (terraform/workflow.tf): one numeric JSON comparison.
+// The stray-payments metric's log filter (terraform/workflow.tf): one numeric comparison on the jsonPayload.
 const [, selector, least] =
-  /^\{ \$\.([\w.]+) >= (\d+) \}$/.exec(
-    /resource "aws_cloudwatch_log_metric_filter" "stray_payments" \{[\s\S]*?\bpattern\s*=\s*"([^"]*)"/.exec(
+  /\bjsonPayload\.([\w.]+) >= (\d+)"/.exec(
+    /resource "google_logging_metric" "stray_payments" \{[\s\S]*?\bfilter\s*=\s*"((?:[^"\\]|\\.)*)"/.exec(
       readFileSync(new URL("../terraform/workflow.tf", import.meta.url), "utf8"),
-    )?.[1] ?? "",
+    )?.[1] + '"',
   ) ?? [];
 
 /**
- * How many of these console calls the alarm counts. The API logs in JSON (terraform/compute.tf):
- * a call's sole argument is the record's `message` as is, and several are formatted into one
- * string, as is an argument that can't be serialized.
+ * How many of these console calls the metric counts. Cloud Run keeps a line that is one JSON object
+ * as the entry's jsonPayload; any other line (several arguments, an object Node formats itself) is
+ * text, with no jsonPayload.
  */
 function alarmed(calls: unknown[][]) {
-  if (!selector) throw new Error("The stray-payments pattern is no longer one `{ $.path >= n }` comparison");
+  if (!selector) throw new Error("The stray-payments filter no longer has one `jsonPayload.path >= n` comparison");
   return calls.filter((args) => {
-    let record: unknown;
+    if (args.length !== 1 || typeof args[0] !== "string" || args[0].includes("\n")) return false;
+    let payload: unknown;
     try {
-      record = JSON.parse(JSON.stringify({ message: args.length === 1 ? args[0] : format(...args) }));
+      payload = JSON.parse(args[0]);
     } catch {
       return false;
     }
-    const value = selector.split(".").reduce<any>((node, key) => node?.[key], record);
+    const value = selector.split(".").reduce<any>((node, key) => node?.[key], payload);
     return typeof value === "number" && value >= Number(least);
   }).length;
 }
@@ -166,7 +166,7 @@ describe("stray payments to a vault's script", () => {
       { type: "deposit.stray_payment", subjectId: f.vault.id, status: "stray_payment" },
     ]);
     expect(warn.mock.calls).toEqual([
-      [{ strayPayment: { vaultId: f.vault.id, count: 1, newCount: 1, sats: "25000", outputs: [`${stray.txid}:3`] } }],
+      [JSON.stringify({ severity: "WARNING", strayPayment: { vaultId: f.vault.id, count: 1, newCount: 1, sats: "25000", outputs: [`${stray.txid}:3`] } })],
     ]);
     expect(alarmed(calls)).toBe(1);
     expect(JSON.stringify(calls)).not.toContain(owner);
@@ -207,7 +207,7 @@ describe("stray payments to a vault's script", () => {
     expect(await f.events()).toHaveLength(2);
     expect(warn).toHaveBeenCalledTimes(2);
     expect(warn.mock.calls[1]).toEqual([
-      { strayPayment: { vaultId: f.vault.id, count: 5000, newCount: 4975, sats: String(5000 * 546), outputs: [] } },
+      JSON.stringify({ severity: "WARNING", strayPayment: { vaultId: f.vault.id, count: 5000, newCount: 4975, sats: String(5000 * 546), outputs: [] } }),
     ]);
     expect(alarmed(calls)).toBe(2);
   });

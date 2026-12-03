@@ -4,17 +4,11 @@ import {
   exactSubmitEnabled,
 } from "./exact-submit-permit";
 import { z } from "zod";
-import {
-  SecretsManagerClient,
-  GetSecretValueCommand,
-} from "@aws-sdk/client-secrets-manager";
 import { minerBase } from "./network";
 import { withApiErrorCode } from "./api-errors";
 import { transactionId } from "./miner-inclusion";
+import { secretText } from "./secrets";
 
-const minerSecrets = new SecretsManagerClient({
-  region: process.env.AWS_REGION,
-});
 /**
  * What the miner secret may hold. MARA's privileged submission uses `client_code` in the POST body;
  * `authorization`, if present, is sent as the Authorization header. At least one is required.
@@ -43,13 +37,10 @@ export function parseMinerSecret(secretString: string | undefined): MinerSecret 
 // The service resolves this at request time. The value never leaves this module: callers
 // only hold an opaque MinerCredential, and it never appears in responses or logs.
 async function minerSecret(): Promise<MinerSecret | undefined> {
-  const arn = process.env.SLIPSTREAM_SECRET_ARN;
-  if (!arn) return undefined;
+  const name = process.env.SLIPSTREAM_SECRET;
+  if (!name) return undefined;
   try {
-    const secret = await minerSecrets.send(
-      new GetSecretValueCommand({ SecretId: arn }),
-    );
-    return parseMinerSecret(secret.SecretString);
+    return parseMinerSecret(await secretText(name));
   } catch {
     throw new MinerAuthenticationError(
       "Miner API credential is unavailable. Contact the service operator.",

@@ -1,38 +1,39 @@
-aws_account_id = "123456789012" # Replace with your intended account.
-region         = "eu-west-2" # Organisation requirement; see docs/REGION-MIGRATION.md.
-name           = "qsb-app"
-network        = "mainnet" # Network identity only; transactions remain disabled.
-# Set source_commit from: git rev-parse HEAD
+project  = "qsb-app"
+region   = "europe-west2" # Organisation requirement.
+network  = "mainnet"      # Network identity only; transactions remain disabled.
+domain   = "qsbvault.app"
+dns_zone = "qsbvault-app" # The human-created Cloud DNS zone the domain is registered with.
+# Set source_commit from: git rev-parse HEAD. The deploy workflow passes both of these itself.
 # source_commit = "<full clean pushed commit SHA>"
+# app_image     = "europe-west2-docker.pkg.dev/qsb-app/qsb/app@sha256:<64 hex digest>"
 
-# Optional failure notification topic.
-# alarm_actions = ["arn:aws:sns:eu-west-2:123456789012:operations"]
+# The people who reconcile withdrawals by hand.
+operator_members = ["group:qsb-operators@example.org"]
 
-# Required so the scoped deploy and operator roles can manage this stack (see README).
-iam_role_path                = "/qsb/runtime/"
-iam_permissions_boundary_arn = "arn:aws:iam::123456789012:policy/qsb/bootstrap/qsb-runtime-boundary"
-# Reconcile runs as qsb-operator; this keeps the reconcile role dormant.
-operator_principal_arns = ["arn:aws:iam::123456789012:role/qsb/bootstrap/qsb-operator"]
+# Optional failure notification channels.
+# alert_notification_channels = ["projects/qsb-app/notificationChannels/1234567890"]
 
 # Changing either switch needs the user's explicit approval (AGENTS.md); no activation here.
-mainnet_enabled = false
+mainnet_enabled      = false
 exact_submit_enabled = false
 # Scoped API keys (#85). Requires the maintainer's explicit approval of third-party access.
 api_keys_enabled = false
 
-# The GPU provider: a Runpod serverless endpoint an operator created (README.md, "Runpod endpoint"), the
-# administrator-created qsb/runpod secret holding its API key, the grinder image the endpoint runs, by digest, and
-# the pqb commit that image was built from (the commit src/pqb-core/provenance.json pins). Set all four or none;
-# without them the stack serves no solver release and refuses new withdrawals. Set the secret only after the
-# runtime boundary allows it (ops/github-aws/update_installed.py).
-# runpod_endpoint_id        = "abcdefghij1234"
-# runpod_api_key_secret_arn = "arn:aws:secretsmanager:eu-west-2:123456789012:secret:qsb/runpod-AbC123"
-# grinder_image             = "ghcr.io/starknet-innovation/qsb-app-grinder@sha256:<64 hex digest>"
-# grinder_commit            = "<the 40-hex commit in src/pqb-core/provenance.json>"
+# The GPU provider: a Runpod serverless endpoint an operator created, the administrator-created qsb-runpod secret
+# holding its API key, the grinder image the endpoint runs, by digest, and the pqb commit that image was built from
+# (the commit src/pqb-core/provenance.json pins). Set all four or none; without them the stack serves no solver
+# release and refuses new withdrawals.
+# runpod_endpoint_id    = "abcdefghij1234"
+# runpod_api_key_secret = "qsb-runpod"
+# grinder_image         = "ghcr.io/starknet-innovation/qsb-app-grinder@sha256:<64 hex digest>"
+# grinder_commit        = "<the 40-hex commit in src/pqb-core/provenance.json>"
 
-# Optional MARA Slipstream credential: the ARN of the administrator-created qsb/slipstream secret.
-# Set it only after the runtime boundary allows that secret (ops/github-aws/update_installed.py).
-# slipstream_secret_arn = "arn:aws:secretsmanager:eu-west-2:123456789012:secret:qsb/slipstream-AbC123"
+# Optional MARA Slipstream credential: the administrator-created qsb-slipstream secret.
+# slipstream_secret = "qsb-slipstream"
+
+# Optional service fee: the key ops/service-fee-key created, and exactly the signers it named.
+# service_fee_enabled = true
+# service_fee_signers = ["user:signer@example.org"]
 
 # Optional partner-phase per-owner limits, all off by default (docs/OPERATIONAL-RUNBOOK.md#per-owner-limits).
 # owner_allowlist       = ["<partner address, exactly as it signs in>"]

@@ -1,5 +1,5 @@
-import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { RunpodServerless } from "./runpod";
+import { secretText } from "./secrets";
 
 /**
  * What polling, cancelling and reconciliation need. A paid submission also needs QSB_GRINDER_COMMIT
@@ -8,17 +8,12 @@ import { RunpodServerless } from "./runpod";
 export function computeConfigured() {
   return Boolean(
     process.env.RUNPOD_ENDPOINT_ID &&
-    process.env.RUNPOD_API_KEY_SECRET_ARN &&
+    process.env.RUNPOD_API_KEY_SECRET &&
     process.env.QSB_GRINDER_IMAGE,
   );
 }
-/** The Runpod API key, from the secret whose whole value is the key. */
-async function runpodApiKey(): Promise<string | undefined> {
-  const secret = await new SecretsManagerClient({ region: process.env.AWS_REGION }).send(
-    new GetSecretValueCommand({ SecretId: process.env.RUNPOD_API_KEY_SECRET_ARN }),
-  );
-  return secret.SecretString;
-}
+/** The Runpod API key, from the secret version RUNPOD_API_KEY_SECRET names, whose whole value is the key. */
+const runpodApiKey = () => secretText(process.env.RUNPOD_API_KEY_SECRET!);
 export async function configuredCompute() {
   if (!computeConfigured()) throw new Error("ComputeConfigurationRequired");
   return new RunpodServerless(

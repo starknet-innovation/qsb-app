@@ -1,9 +1,8 @@
 import { readFileSync } from "node:fs";
-import { BODY_HASH_HEADER } from "../src/lib/session";
 import { inspectRoutes } from "hono/dev";
 import { describe, expect, it, vi } from "vitest";
 import { createApp } from "../server/app";
-import { deployedApiApp } from "../server/lambda";
+import { deployedApiApp } from "../server/app";
 import {
   API_ERROR_CODES,
   apiErrorCodes,
@@ -87,11 +86,11 @@ function checkParameters(method: string, path: string, params: Json[]) {
   for (const p of params.filter((p) => p.in !== "path" && p.in !== "query"))
     expect(p).toMatchObject({
       in: "header",
-      // The body hash is required on every POST (CloudFront origin access control); Idempotency-Key is optional.
-      ...(p.name === BODY_HASH_HEADER ? { required: true } : { name: "Idempotency-Key", required: false }),
+      // Idempotency-Key is the only header parameter, and it is optional.
+      name: "Idempotency-Key",
+      required: false,
       schema: { type: "string", pattern: expect.any(String) },
     });
-  expect(params.some((p) => p.name === BODY_HASH_HEADER), `${method} ${path}`).toBe(method === "post");
 }
 
 describe("OpenAPI document", () => {
@@ -103,7 +102,7 @@ describe("OpenAPI document", () => {
     expect(committed).toBe(serializeOpenApi(openApiDocument()));
   });
 
-  it("documents exactly the routes the mainnet Lambda serves", () => {
+  it("documents exactly the routes the mainnet API serves", () => {
     // Hono's own test for middleware: a handler that takes `next`. An app.all
     // route stays in as ALL, which no documented operation matches.
     const served = inspectRoutes(deployedApiApp(new MemoryStore()))
@@ -149,10 +148,7 @@ describe("OpenAPI document", () => {
       const header = ((operation.parameters ?? []) as Json[]).filter((p) => p.in === "header");
       expect({ route: route.operationId, header: header.map((p) => p.name) }).toEqual({
         route: route.operationId,
-        header: [
-          ...(acceptsIdempotencyKey(route) ? ["Idempotency-Key"] : []),
-          ...(route.method === "post" ? [BODY_HASH_HEADER] : []),
-        ],
+        header: acceptsIdempotencyKey(route) ? ["Idempotency-Key"] : [],
       });
       if (acceptsIdempotencyKey(route))
         expect(routeErrors(route)[409]).toEqual(

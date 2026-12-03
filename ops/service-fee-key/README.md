@@ -1,25 +1,33 @@
 # Service fee key
 
-The optional USD 200 service fee ([docs/API.md](../../docs/API.md#service-fee)) is paid to the P2WPKH address of an AWS KMS key. An administrator creates that key once per account and region with `key.py`. The app stack only reads its public key ([terraform/README.md](../../terraform/README.md#service-fee-key)).
+The optional USD 200 service fee ([docs/API.md](../../docs/API.md#service-fee)) is paid to the P2WPKH address of a Cloud KMS key. A project owner creates that key once with `key.py`. The app stack only reads its public key and checks who may sign with it ([terraform/README.md](../../terraform/README.md#service-fee-key)).
 
 The key:
 
-- is `ECC_SECG_P256K1` with `SIGN_VERIFY`, aliased `alias/qsb/service-fee`;
-- keeps its private half in KMS. It can't be exported, so **the fee address's funds exist only as long as the key does**: don't disable or delete it while the address holds anything;
-- has a key policy that lets the account manage it through IAM, except signing and scheduling its deletion. Deleting it first takes a key policy change;
-- lets only the signer principals named at creation sign (`aws:PrincipalArn`), and only a digest with `ECDSA_SHA_256`. That's what a Bitcoin sighash is, and what the [sweep](../../docs/OPERATIONAL-RUNBOOK.md#service-fee) uses. Signing is granted to the account and limited to those principals, so each signer also needs its own IAM grant (below). The policy doesn't test `aws:MultiFactorAuthPresent`, which sessions from IAM Identity Center don't carry: MFA comes from Identity Center's sign-in, which the administrator keeps "always-on".
+- is `qsb/service-fee` (key ring `qsb`, key `service-fee`) in the stack's project and region, purpose `ASYMMETRIC_SIGN`, algorithm `EC_SIGN_SECP256K1_SHA256`, protection level `HSM`. The API derives the fee address from version 1's public key;
+- keeps its private half in the HSM. It can't be exported, so **the fee address's funds exist only as long as the key version does**: don't disable or destroy it while the address holds anything. A destroyed version stays recoverable for 120 days (`--destroy-scheduled-duration`, the longest Cloud KMS allows);
+- lets only the users named at creation sign: each gets `roles/cloudkms.signer` and `roles/cloudkms.publicKeyViewer` on this key alone. Signers are users only (`user:<email>`), never service accounts or groups, so every signature comes from a person signed in with the organisation's 2-step verification. No IAM condition of the key checks it; the organisation's sign-in policy does;
+- gives the deploy service account `qsb-deploy` read access only (`roles/cloudkms.viewer` and `roles/cloudkms.publicKeyViewer`), so Terraform can read the public key and the key's IAM policy at plan time. No service account can sign.
+
+`key.py` manages the key's IAM. Terraform never changes it: with `service_fee_enabled` its plan reads the key's IAM policy and refuses one where anyone but `service_fee_signers` holds a signing role, any signing grant is conditional, or anyone holds `roles/cloudkms.admin`, `roles/owner` or `roles/editor` on the key itself (`terraform/data.tf`). Project-level roles, such as a project owner's, aren't on the key's policy and aren't checked: project owners can always change the key's IAM.
 
 ## Create it
 
-As the administrator, in the stack's account and region. Name each IAM role that may move the fee funds with `--signer` (roles only: no IAM user's access keys). In this account that's the Identity Center permission set's role; its name has a random suffix, so match it with a trailing `*` on the reserved path, as `qsb-operator`'s trust does ([ops/github-aws](../github-aws/README.md#human-access-without-root)). `qsb-operator` itself is a poor signer: everyone who deploys has it.
+As a project owner, with `gcloud` signed in. Name each user who may move the fee funds with `--signer`:
 
 ```sh
-python3 ops/service-fee-key/key.py --profile <admin> --account <id> --region eu-west-2 \
-  --signer 'arn:aws:iam::<id>:role/aws-reserved/sso.amazonaws.com/eu-west-2/AWSReservedSSO_<permission set>_*'
+python3 ops/service-fee-key/key.py --project qsb-app --region europe-west2 \
+  --signer user:<signer's email> [--signer user:<another>]
 ```
 
-That prints the key policy and plans only. Review it, then run it again with `--apply`. It refuses if the alias already exists, and prints the key's ARN and `signerGrant`: the statement (`kms:Sign` and `kms:GetPublicKey` on this key) to add to each signer's IAM policy, for Identity Center the permission set's inline policy. Until that's added, the signer can't sign. To change the signers later, edit the key policy as the administrator. If `create-alias` fails after the key is created, delete the stray key (it holds nothing) before running again.
+That prints the `gcloud` commands and changes nothing. Review them, then run it again with `--apply`. It creates the key ring `qsb` if it's missing, then the key and its IAM bindings, and prints the key version's resource name and the signers. It refuses if `service-fee` already exists in the key ring: inspect that key before changing anything. Cloud KMS requires the `cloudkms.googleapis.com` API, which `gcloud` offers to enable on first use.
+
+Then set `service_fee_signers` in the app tfvars to exactly the same members, and `service_fee_enabled = true` ([terraform/README.md](../../terraform/README.md#service-fee-key)). To change the signers later, change the key's IAM with `gcloud kms keys add-iam-policy-binding` / `remove-iam-policy-binding` and `service_fee_signers` together: a plan refuses a key whose signers differ from the variable, or that holds any role besides signer, public key viewer and viewer.
+
+## Use it
+
+Signers move what the fee address received with the operator sweep ([runbook](../../docs/OPERATIONAL-RUNBOOK.md#service-fee)). It signs one digest per input with `asymmetricSign` and broadcasts nothing.
 
 ## Checks
 
-`python3 ops/service-fee-key/test_key.py` checks the policy offline: only the named signers sign, and only digests; account management can't sign or delete the key.
+`python3 ops/service-fee-key/test_key.py` checks the commands offline: the key's algorithm and protection level, the signer and deploy grants, and that signers can only be users.

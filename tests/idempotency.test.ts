@@ -279,7 +279,7 @@ describe("Idempotency-Key", () => {
   it("an unfinished request's lease lapses to the handler, which never resubmits a withdrawal", async () => {
     const f = await fixture();
     const w = await f.exact();
-    // The outcome is never recorded, as if the Lambda stopped right after the handler.
+    // The outcome is never recorded, as if the instance stopped right after the handler.
     const put = f.store.put.bind(f.store);
     vi.spyOn(f.store, "put").mockImplementation(async (row, expected) => {
       if (row.sk.startsWith("IDEMPOTENCY#") && row.response) throw new Error("storage unavailable");
@@ -377,9 +377,9 @@ describe("Idempotency-Key", () => {
     expect((await f.call(`/jobs/${job.id}/resume`, {})).status).toBe(409);
   });
 
-  it("holds a lease longer than the API Lambda can run", () => {
+  it("holds a lease longer than the API service can run a request", () => {
     const compute = readFileSync(new URL("../terraform/compute.tf", import.meta.url), "utf8");
-    const timeout = Number(/resource "aws_lambda_function" "api" \{[\s\S]*?\btimeout\s*=\s*(\d+)/.exec(compute)?.[1]);
+    const timeout = Number(/\bapi\s*=\s*\{\s*timeout\s*=\s*(\d+)/.exec(compute)?.[1]);
     expect(timeout).toBeGreaterThan(0);
     expect(leaseSeconds).toBeGreaterThan(timeout);
   });

@@ -1,13 +1,14 @@
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 
-const usage = `Usage (QSB_NETWORK=mainnet, AWS credentials for the fee key's account and region):
+const usage = `Usage (QSB_NETWORK=mainnet, QSB_SERVICE_FEE_KEY_VERSION=<the fee key's Cloud KMS key version resource name>,
+Google Cloud application default credentials):
   npm run service-fee -- address
-      The fee address, from alias/qsb/service-fee's public key.
+      The fee address, from the fee key version's public key.
   npm run service-fee -- sweep --to <address> --fee-rate <sat/vB> [--sign]
       Plan moving every confirmed output at the fee address to <address>, less the miner fee.
-      --sign signs it with the KMS key (a signer role's kms:Sign) and prints the raw transaction. Nothing is broadcast:
-      review it, then broadcast it yourself.`;
+      --sign signs it with the Cloud KMS key (a named signer's roles/cloudkms.signer) and prints the raw
+      transaction. Nothing is broadcast: review it, then broadcast it yourself.`;
 
 export async function serviceFeeCli(args: string[]): Promise<void> {
   const { positionals, values } = parseArgs({
@@ -22,11 +23,14 @@ export async function serviceFeeCli(args: string[]): Promise<void> {
   const { chain } = await import("../server/chain");
   const btc = await import("@scure/btc-signer");
   const command = positionals.join(" ");
-  if (command !== "address" && (command !== "sweep" || !values.to || !values["fee-rate"])) throw new Error(usage);
-  // Checked before any KMS or chain call.
+  const keyVersion = process.env.QSB_SERVICE_FEE_KEY_VERSION?.trim();
+  const versionName = /^projects\/[^/]+\/locations\/[^/]+\/keyRings\/[^/]+\/cryptoKeys\/[^/]+\/cryptoKeyVersions\/\d+$/;
+  if (!keyVersion || !versionName.test(keyVersion) || (command !== "address" && (command !== "sweep" || !values.to || !values["fee-rate"])))
+    throw new Error(usage);
+  // Checked before any Cloud KMS or chain call.
   const rate = command === "sweep" ? parseFeeRate(values["fee-rate"]!) : 0n;
   if (command === "sweep") btc.Address(BITCOIN_NETWORK).decode(values.to!);
-  const key = kmsFeeKey();
+  const key = kmsFeeKey(keyVersion);
   const publicKey = await key.publicKey();
   const address = btc.p2wpkh(publicKey, BITCOIN_NETWORK).address!;
   const print = (value: unknown): void => void process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);

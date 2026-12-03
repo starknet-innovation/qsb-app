@@ -1,8 +1,8 @@
 name: Deploy the app stack
 # Plans every push to main, then applies that exact plan once a reviewer approves the qsb-deploy environment.
 # See "Deploy from GitHub" in terraform/README.md. The repository is public, so its logs and step summaries are
-# too: raw Terraform and AWS output never reaches them (terraform/scripts/github_deploy.py). The account, role
-# and state bucket are secrets, so step headers show them masked; repository variables would show in plain text.
+# too: raw Terraform and gcloud output never reaches them (terraform/scripts/github_deploy.py). The workload identity
+# provider and the deploy service account are secrets, so step headers show them masked.
 on:
   push:
     branches:
@@ -22,17 +22,22 @@ env:
   TF_IN_AUTOMATION: "1"
   TF_INPUT: "0"
   PYTHONDONTWRITEBYTECODE: "1"
+  # The state bucket (terraform/versions.tf) and the image repository. Neither is secret.
+  STATE_BUCKET: qsb-app-tfstate
+  IMAGE_REPOSITORY: europe-west2-docker.pkg.dev/qsb-app/qsb/app
 jobs:
   build:
-    # No AWS credentials in this job: the build runs npm and Docker.
-    if: github.ref == 'refs/heads/main' && vars.QSB_AWS_DEPLOY_ENABLED == 'true'
-    runs-on: ubuntu-24.04-arm
+    # No cloud credentials in this job: the build runs npm and Docker. The runtime image is linux/amd64, so is this.
+    if: github.ref == 'refs/heads/main' && vars.QSB_GCP_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
       actions: read
     outputs:
       digest: ${{ steps.pack.outputs.digest }}
+      image_archive: ${{ steps.image.outputs.archive }}
+      image_digest: ${{ steps.image.outputs.digest }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -54,18 +59,46 @@ jobs:
         run: |
           tar -C terraform -cf "$RUNNER_TEMP/build.tar" .build
           echo "digest=$(sha256sum "$RUNNER_TEMP/build.tar" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      # The build is public source and the network name only, so a public artifact is fine.
+      - name: Build the runtime image from the manifest's context
+        id: image
+        run: |
+          m=terraform/.build/manifest.json
+          context="terraform/.build/$(jq -er '.image.context' "$m")"
+          dockerfile="terraform/.build/$(jq -er '.image.dockerfile' "$m")"
+          platform="$(jq -er '.image.platform' "$m")"
+          test "$platform" = linux/amd64 || { echo "The image must target linux/amd64, not $platform."; exit 1; }
+          # The context is exactly the files the manifest lists, with the hashes it recorded.
+          prefix="$(jq -er '.image.context' "$m")/"
+          diff <(jq -r '.image.files[]' "$m" | sed "s|^$prefix||" | LC_ALL=C sort) \
+            <(cd "$context" && find . -type f | sed 's|^\./||' | LC_ALL=C sort)
+          test "$(cd "$context" && jq -r '.image.files[]' "$OLDPWD/$m" | sed "s|^$prefix||" | xargs sha256sum | sha256sum | cut -d' ' -f1)" \
+            = "$(jq -er '.image.context_sha256' "$m")"
+          # The runner's own Docker Engine builds the image (as in pull-request.yml's worker-image job), so no
+          # BuildKit image is pulled; its containerd image store lets the default builder write an OCI archive.
+          current="$(sudo cat /etc/docker/daemon.json 2>/dev/null || true)"
+          [[ -n "$current" ]] || current='{}'
+          printf '%s' "$current" | jq '.features["containerd-snapshotter"] = true' | sudo tee /etc/docker/daemon.json >/dev/null
+          sudo systemctl restart docker
+          docker buildx use default
+          docker buildx build --platform "$platform" --provenance=false --sbom=false --file "$dockerfile" \
+            --output "type=oci,dest=$RUNNER_TEMP/image.tar" "$context"
+          digest="$(tar -xOf "$RUNNER_TEMP/image.tar" index.json | jq -er '.manifests | if length == 1 then .[0].digest else error("one manifest") end')"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "Unexpected image digest."; exit 1; }
+          { echo "digest=$digest"; echo "archive=$(sha256sum "$RUNNER_TEMP/image.tar" | cut -d' ' -f1)"; } >> "$GITHUB_OUTPUT"
+      # The build and the image are public source and the network name only, so public artifacts are fine.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: app-build
-          path: ${{ runner.temp }}/build.tar
+          path: |
+            ${{ runner.temp }}/build.tar
+            ${{ runner.temp }}/image.tar
           if-no-files-found: error
           retention-days: 30
           overwrite: true
 
   plan:
     needs: build
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
@@ -75,12 +108,8 @@ jobs:
       plan_digest: ${{ steps.plan.outputs.plan_digest }}
       record: ${{ steps.plan.outputs.record }}
     env:
-      STATE_BUCKET: ${{ secrets.QSB_TERRAFORM_STATE_BUCKET }}
-      QSB_ROLE_ARN: ${{ secrets.QSB_AWS_ROLE_ARN }}
-      QSB_ACCOUNT_ID: ${{ secrets.QSB_AWS_ACCOUNT_ID }}
-      QSB_SESSION: qsb-plan-${{ github.run_id }}
-      AWS_REGION: ${{ vars.QSB_AWS_REGION }}
-      AWS_DEFAULT_REGION: ${{ vars.QSB_AWS_REGION }}
+      QSB_WIF_PROVIDER: ${{ secrets.QSB_GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      QSB_SERVICE_ACCOUNT: ${{ secrets.QSB_GCP_SERVICE_ACCOUNT }}
       # Where this run keeps what's private: the saved plan and the raw logs, readable only through the state bucket.
       RECORD: qsb/github-deploy/${{ github.run_id }}-${{ github.run_attempt }}
     steps:
@@ -94,49 +123,68 @@ jobs:
       - name: Unpack the build it made
         env:
           DIGEST: ${{ needs.build.outputs.digest }}
+          IMAGE_ARCHIVE: ${{ needs.build.outputs.image_archive }}
         run: |
           echo "$DIGEST  $RUNNER_TEMP/build.tar" | sha256sum --check --quiet
+          echo "$IMAGE_ARCHIVE  $RUNNER_TEMP/image.tar" | sha256sum --check --quiet
           tar -C terraform -xf "$RUNNER_TEMP/build.tar"
           mkdir -p "$RUNNER_TEMP/logs"
           echo "LOGS=$RUNNER_TEMP/logs" >> "$GITHUB_ENV"
           echo "QSB_REDACT_FILE=$RUNNER_TEMP/redact.txt" >> "$GITHUB_ENV"
+          for v in QSB_WIF_PROVIDER QSB_SERVICE_ACCOUNT; do
+            test -n "${!v}" || { echo "$v is empty: set its repository secret (see terraform/README.md)"; exit 1; }
+          done
+          printf '%s\n' "$QSB_WIF_PROVIDER" "$QSB_SERVICE_ACCOUNT" > "$RUNNER_TEMP/redact.txt"
       - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
         with:
           terraform_version: 1.15.5
           terraform_wrapper: false
-      - name: Use the deploy role through GitHub's OIDC token
+      # Workload Identity Federation: GitHub's OIDC token for this repository's main branch, exchanged for the deploy
+      # service account. The credentials file refreshes itself, so it outlasts a long plan or apply.
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
+        with:
+          workload_identity_provider: ${{ secrets.QSB_GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.QSB_GCP_SERVICE_ACCOUNT }}
+          create_credentials_file: true
+          export_environment_variables: true
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db
+      - name: Check the deploy service account
         run: |
-          for v in STATE_BUCKET QSB_ROLE_ARN QSB_ACCOUNT_ID AWS_REGION; do
-            test -n "${!v}" || { echo "$v is empty: set its repository secret or variable (see terraform/README.md)"; exit 1; }
-          done
-          printf '%s\n' "$STATE_BUCKET" "$QSB_ROLE_ARN" "$QSB_ACCOUNT_ID" > "$QSB_REDACT_FILE"
-          # Each AWS CLI and Terraform process asks the helper for credentials; nothing stores or prints them.
-          printf '[profile qsb-deploy]\ncredential_process = python3 %s/terraform/scripts/github_deploy.py credential-process\n' \
-            "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/aws-config"
-          # Terraform's provider drops a credential_process's stderr, so the helper also notes failures privately.
-          { echo "AWS_CONFIG_FILE=$RUNNER_TEMP/aws-config"; echo "AWS_PROFILE=qsb-deploy"
-            echo "QSB_CREDENTIAL_LOG=$LOGS/credentials.log"; } >> "$GITHUB_ENV"
-          AWS_CONFIG_FILE="$RUNNER_TEMP/aws-config" AWS_PROFILE=qsb-deploy QSB_CREDENTIAL_LOG="$LOGS/credentials.log" \
-            aws sts get-caller-identity --query Arn --output text > "$RUNNER_TEMP/caller" 2>&1 \
-            || { python3 terraform/scripts/github_deploy.py redact < "$RUNNER_TEMP/caller"; exit 1; }
-          grep -q ':assumed-role/qsb-github-deploy/' "$RUNNER_TEMP/caller" || { echo "That isn't qsb-github-deploy."; exit 1; }
-          echo "Using qsb-github-deploy."
+          gcloud auth list --filter=status:ACTIVE --format='value(account)' > "$RUNNER_TEMP/caller" 2> "$LOGS/auth.log" \
+            || { python3 terraform/scripts/github_deploy.py redact < "$LOGS/auth.log"; exit 1; }
+          test "$(cat "$RUNNER_TEMP/caller")" = "$QSB_SERVICE_ACCOUNT" || { echo "gcloud isn't using the deploy service account."; exit 1; }
+          [[ "$QSB_SERVICE_ACCOUNT" == qsb-deploy@qsb-app.iam.gserviceaccount.com ]] || { echo "That isn't qsb-deploy."; exit 1; }
+          echo "Using qsb-deploy."
+      - name: Push the image by digest
+        id: image
+        env:
+          IMAGE_DIGEST: ${{ needs.build.outputs.image_digest }}
+        run: |
+          d=terraform/scripts/github_deploy.py
+          python3 $d run "$LOGS/push.log" -- gcloud auth configure-docker europe-west2-docker.pkg.dev --quiet
+          # The tag names the commit, which Terraform checks; the repository's tags are immutable, so each attempt
+          # adds its own. --preserve-digests refuses any copy that would change the digest the build recorded.
+          python3 $d run "$LOGS/push.log" -- skopeo copy --preserve-digests --digestfile "$RUNNER_TEMP/pushed" \
+            "oci-archive:$RUNNER_TEMP/image.tar" \
+            "docker://$IMAGE_REPOSITORY:$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test "$(cat "$RUNNER_TEMP/pushed")" = "$IMAGE_DIGEST" || { echo "The pushed digest isn't the built one."; exit 1; }
+          echo "APP_IMAGE=$IMAGE_REPOSITORY@$IMAGE_DIGEST" >> "$GITHUB_ENV"
+          echo "Pushed $IMAGE_DIGEST." | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Plan
         id: plan
         run: |
           d=terraform/scripts/github_deploy.py
           python3 $d run "$LOGS/fetch.log" -- \
-            aws s3 cp --only-show-errors "s3://$STATE_BUCKET/qsb/main/app.tfvars.json" "$RUNNER_TEMP/app.tfvars.json"
+            gcloud storage cp --no-user-output-enabled "gs://$STATE_BUCKET/qsb/main/app.tfvars.json" "$RUNNER_TEMP/app.tfvars.json"
           python3 $d masks "$RUNNER_TEMP/app.tfvars.json"
-          python3 $d run "$LOGS/init.log" -- terraform -chdir=terraform init -no-color -input=false -lockfile=readonly \
-            -backend-config="bucket=$STATE_BUCKET" -backend-config="region=$AWS_REGION"
+          python3 $d run "$LOGS/init.log" -- terraform -chdir=terraform init -no-color -input=false -lockfile=readonly
           terraform -chdir=terraform output -no-color -json > "$RUNNER_TEMP/outputs.json" 2>> "$LOGS/init.log" \
             || { python3 $d redact < "$LOGS/init.log" | tail -20; exit 1; }
           python3 $d masks --outputs "$RUNNER_TEMP/outputs.json"
           set +e
           python3 $d run "$LOGS/plan.log" --ok 0,2 -- terraform -chdir=terraform plan -no-color -input=false \
             -lock-timeout=5m -detailed-exitcode -var-file="$RUNNER_TEMP/app.tfvars.json" \
-            -var="source_commit=$GITHUB_SHA" -out="$RUNNER_TEMP/app.tfplan"
+            -var="source_commit=$GITHUB_SHA" -var="app_image=$APP_IMAGE" -out="$RUNNER_TEMP/app.tfplan"
           code=$?
           set -e
           case $code in
@@ -150,14 +198,14 @@ jobs:
           QSB_PLAN_DIGEST="$digest" python3 $d summary "$RUNNER_TEMP/app.plan.json" >> "$GITHUB_STEP_SUMMARY"
           python3 $d run "$LOGS/check.log" -- python3 terraform/tests/check-single-pipeline.py "$RUNNER_TEMP/app.plan.json" --deploy
           python3 $d run "$LOGS/store.log" -- \
-            aws s3 cp --only-show-errors "$RUNNER_TEMP/app.tfplan" "s3://$STATE_BUCKET/$RECORD/app.tfplan"
+            gcloud storage cp --no-user-output-enabled "$RUNNER_TEMP/app.tfplan" "gs://$STATE_BUCKET/$RECORD/app.tfplan"
           echo "plan_digest=$digest" >> "$GITHUB_OUTPUT"
           echo "record=$RECORD" >> "$GITHUB_OUTPUT"
       - name: Keep the raw logs privately
         if: always()
         run: |
           test -n "${LOGS:-}" && test -d "$LOGS" || exit 0
-          aws s3 cp --only-show-errors --recursive "$LOGS" "s3://$STATE_BUCKET/$RECORD/plan/" >/dev/null 2>&1 \
+          gcloud storage cp --no-user-output-enabled --recursive "$LOGS/*" "gs://$STATE_BUCKET/$RECORD/plan/" >/dev/null 2>&1 \
             && echo "Raw logs kept privately in the state bucket under $RECORD/plan/" \
             || echo "Could not keep the raw logs"
 
@@ -177,19 +225,15 @@ jobs:
   apply:
     # Re-running this job alone reuses the approval above, which is tied to the same plan digest.
     needs: [build, plan, approve]
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       contents: read
       actions: read
       id-token: write
     env:
-      STATE_BUCKET: ${{ secrets.QSB_TERRAFORM_STATE_BUCKET }}
-      QSB_ROLE_ARN: ${{ secrets.QSB_AWS_ROLE_ARN }}
-      QSB_ACCOUNT_ID: ${{ secrets.QSB_AWS_ACCOUNT_ID }}
-      QSB_SESSION: qsb-apply-${{ github.run_id }}
-      AWS_REGION: ${{ vars.QSB_AWS_REGION }}
-      AWS_DEFAULT_REGION: ${{ vars.QSB_AWS_REGION }}
+      QSB_WIF_PROVIDER: ${{ secrets.QSB_GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      QSB_SERVICE_ACCOUNT: ${{ secrets.QSB_GCP_SERVICE_ACCOUNT }}
       # The plan job's record, even when only this job is re-run.
       RECORD: ${{ needs.plan.outputs.record }}
     steps:
@@ -213,40 +257,40 @@ jobs:
           mkdir -p "$RUNNER_TEMP/logs"
           echo "LOGS=$RUNNER_TEMP/logs" >> "$GITHUB_ENV"
           echo "QSB_REDACT_FILE=$RUNNER_TEMP/redact.txt" >> "$GITHUB_ENV"
+          for v in QSB_WIF_PROVIDER QSB_SERVICE_ACCOUNT; do
+            test -n "${!v}" || { echo "$v is empty: set its repository secret (see terraform/README.md)"; exit 1; }
+          done
+          printf '%s\n' "$QSB_WIF_PROVIDER" "$QSB_SERVICE_ACCOUNT" > "$RUNNER_TEMP/redact.txt"
       - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
         with:
           terraform_version: 1.15.5
           terraform_wrapper: false
-      - name: Use the deploy role through GitHub's OIDC token
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
+        with:
+          workload_identity_provider: ${{ secrets.QSB_GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.QSB_GCP_SERVICE_ACCOUNT }}
+          create_credentials_file: true
+          export_environment_variables: true
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db
+      - name: Check the deploy service account
         run: |
-          for v in STATE_BUCKET QSB_ROLE_ARN QSB_ACCOUNT_ID AWS_REGION; do
-            test -n "${!v}" || { echo "$v is empty: set its repository secret or variable (see terraform/README.md)"; exit 1; }
-          done
-          printf '%s\n' "$STATE_BUCKET" "$QSB_ROLE_ARN" "$QSB_ACCOUNT_ID" > "$QSB_REDACT_FILE"
-          # Each AWS CLI and Terraform process asks the helper for credentials; nothing stores or prints them.
-          printf '[profile qsb-deploy]\ncredential_process = python3 %s/terraform/scripts/github_deploy.py credential-process\n' \
-            "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/aws-config"
-          # Terraform's provider drops a credential_process's stderr, so the helper also notes failures privately.
-          { echo "AWS_CONFIG_FILE=$RUNNER_TEMP/aws-config"; echo "AWS_PROFILE=qsb-deploy"
-            echo "QSB_CREDENTIAL_LOG=$LOGS/credentials.log"; } >> "$GITHUB_ENV"
-          AWS_CONFIG_FILE="$RUNNER_TEMP/aws-config" AWS_PROFILE=qsb-deploy QSB_CREDENTIAL_LOG="$LOGS/credentials.log" \
-            aws sts get-caller-identity --query Arn --output text > "$RUNNER_TEMP/caller" 2>&1 \
-            || { python3 terraform/scripts/github_deploy.py redact < "$RUNNER_TEMP/caller"; exit 1; }
-          grep -q ':assumed-role/qsb-github-deploy/' "$RUNNER_TEMP/caller" || { echo "That isn't qsb-github-deploy."; exit 1; }
-          echo "Using qsb-github-deploy."
+          gcloud auth list --filter=status:ACTIVE --format='value(account)' > "$RUNNER_TEMP/caller" 2> "$LOGS/auth.log" \
+            || { python3 terraform/scripts/github_deploy.py redact < "$LOGS/auth.log"; exit 1; }
+          test "$(cat "$RUNNER_TEMP/caller")" = "$QSB_SERVICE_ACCOUNT" || { echo "gcloud isn't using the deploy service account."; exit 1; }
+          [[ "$QSB_SERVICE_ACCOUNT" == qsb-deploy@qsb-app.iam.gserviceaccount.com ]] || { echo "That isn't qsb-deploy."; exit 1; }
+          echo "Using qsb-deploy."
       - name: Apply the approved plan
         env:
           DIGEST: ${{ needs.plan.outputs.plan_digest }}
         run: |
           d=terraform/scripts/github_deploy.py
           python3 $d run "$LOGS/fetch.log" -- \
-            aws s3 cp --only-show-errors "s3://$STATE_BUCKET/qsb/main/app.tfvars.json" "$RUNNER_TEMP/app.tfvars.json"
+            gcloud storage cp --no-user-output-enabled "gs://$STATE_BUCKET/qsb/main/app.tfvars.json" "$RUNNER_TEMP/app.tfvars.json"
           python3 $d masks "$RUNNER_TEMP/app.tfvars.json"
           python3 $d run "$LOGS/fetch.log" -- \
-            aws s3 cp --only-show-errors "s3://$STATE_BUCKET/$RECORD/app.tfplan" "$RUNNER_TEMP/app.tfplan"
+            gcloud storage cp --no-user-output-enabled "gs://$STATE_BUCKET/$RECORD/app.tfplan" "$RUNNER_TEMP/app.tfplan"
           echo "$DIGEST  $RUNNER_TEMP/app.tfplan" | sha256sum --check --quiet
-          python3 $d run "$LOGS/init.log" -- terraform -chdir=terraform init -no-color -input=false -lockfile=readonly \
-            -backend-config="bucket=$STATE_BUCKET" -backend-config="region=$AWS_REGION"
+          python3 $d run "$LOGS/init.log" -- terraform -chdir=terraform init -no-color -input=false -lockfile=readonly
           terraform -chdir=terraform output -no-color -json > "$RUNNER_TEMP/outputs.json" 2>> "$LOGS/init.log" \
             || { python3 $d redact < "$LOGS/init.log" | tail -20; exit 1; }
           python3 $d masks --outputs "$RUNNER_TEMP/outputs.json"
@@ -254,14 +298,13 @@ jobs:
           python3 $d run "$LOGS/apply.log" -- terraform -chdir=terraform apply -no-color -input=false -lock-timeout=10m \
             "$RUNNER_TEMP/app.tfplan"
           grep -E '^Apply complete!' "$LOGS/apply.log" | python3 $d redact | tee -a "$GITHUB_STEP_SUMMARY"
-      # The profile fetches fresh credentials, so this works however long the apply took. A failed apply may
-      # leave errored.tfstate to push by hand.
+      # A failed apply may leave errored.tfstate to push by hand.
       - name: Keep the raw logs privately
         if: always()
         run: |
           test -n "${LOGS:-}" && test -d "$LOGS" || exit 0
           if [ -f terraform/errored.tfstate ]; then cp terraform/errored.tfstate "$LOGS/"; fi
-          aws s3 cp --only-show-errors --recursive "$LOGS" "s3://$STATE_BUCKET/$RECORD/apply-$GITHUB_RUN_ATTEMPT/" \
-            >/dev/null 2>&1 \
+          gcloud storage cp --no-user-output-enabled --recursive "$LOGS/*" \
+            "gs://$STATE_BUCKET/$RECORD/apply-$GITHUB_RUN_ATTEMPT/" >/dev/null 2>&1 \
             && echo "Raw logs kept privately in the state bucket under $RECORD/apply-$GITHUB_RUN_ATTEMPT/" \
             || echo "Could not keep the raw logs"

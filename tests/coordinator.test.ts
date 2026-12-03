@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // The coordinator handler on a PQB withdrawal that uses one GPU slot. Several slots at once are
 // covered by tests/parallel-search.test.ts. Unsigned fixtures and synthetic provider IDs only.
@@ -70,7 +71,6 @@ import { gpuSpendLimits, SUBMISSION_RESERVATION_SECONDS } from "../server/gpu-sp
 import { GRINDER_IMAGE_CHANGED, RETIRED_PROVIDER, UNKNOWN_SUBMISSION } from "../server/parallel-search";
 import { EVENT_SETTLE_MS, listOwnerEvents } from "../server/owner-events";
 import { registerWebhook } from "../server/webhooks";
-import { decideAppRoleAccess } from "./app-role-records";
 import {
   ACTIVE_JOBS_SK,
   GPU_SECONDS_SK,
@@ -292,17 +292,6 @@ it("resumes an interrupted range without advancing or replaying a still-running 
   expect(await saved()).toMatchObject({ attempt: 0, status: "searching" });
   expect(mocks.run).toHaveBeenCalledTimes(1);
   expect(mocks.run.mock.calls[0][0].attempt).toBe(0);
-});
-
-it("checks provider credentials without starting work or requiring a funded vault", async () => {
-  const health = { jobs: { inQueue: 0 }, workers: { running: 0 } };
-  mocks.health.mockResolvedValue(health);
-  expect(await handler({ action: "providerHealth" })).toEqual(health);
-  for (const call of [mocks.prepareRun, mocks.run, mocks.status, mocks.cancel]) expect(call).not.toHaveBeenCalled();
-  expect((store as MemoryStore).rows.size).toBe(0);
-  await expect(
-    handler({ action: "providerHealth", owner: "test" } as any),
-  ).rejects.toThrow();
 });
 
 it("credits nothing from an output with more candidates than the contract allows", async () => {
@@ -847,7 +836,8 @@ describe("owner events and webhooks", () => {
     expect(mocks.transport).toHaveBeenCalledTimes(1);
   });
 
-  it("reads and writes only the owner's and Runpod admission records, as the coordinator role allows", async () => {
+  // The coordinator's records role (terraform/policies/roles.json) reads by key and writes: no query, no delete.
+  it("reads and writes only the owner's and Runpod admission records, by key, with no query or delete", async () => {
     await seed();
     await registerWebhook(store, event.owner, { url: "https://hooks.example.com/" }, mocks.resolve);
     mocks.transport.mockResolvedValue({ status: 500 });
@@ -866,12 +856,10 @@ describe("owner events and webhooks", () => {
     expect(new Set(keys)).toEqual(new Set([pk, webhooks, admission]));
     expect(atomicPut).toHaveBeenCalledOnce();
     expect(atomicPut.mock.calls[0][0].map(({ row }) => row.pk)).toEqual([pk, admission, pk]);
-    for (const key of [pk, webhooks, admission]) {
-      expect(decideAppRoleAccess("dynamodb:PutItem", [key], "coordinator")).toBe("allow");
-      expect(decideAppRoleAccess("dynamodb:GetItem", [key], "coordinator")).toBe("allow");
-    }
-    expect(decideAppRoleAccess("dynamodb:PutItem", [admission])).toBe("deny");
     for (const spy of [puts, gets, atomicPut, ...other]) spy.mockRestore();
+    const role = JSON.parse(readFileSync("terraform/policies/roles.json", "utf8")).customRoles.qsbCoordinatorRecords;
+    for (const permission of ["datastore.entities.list", "datastore.entities.delete"])
+      expect(role.permissions).not.toContain(permission);
   });
 
   it.each(["WEBHOOKS get", "WEBHOOKS put", "EVENT put"])(
@@ -933,7 +921,7 @@ describe("owner events and webhooks", () => {
     expect((await store.get(`WEBHOOK#${event.owner}`, "WEBHOOKS"))!.pending).toEqual([]);
   });
 
-  it("skips delivery unless the Lambda has ample time left, and still records", async () => {
+  it("skips delivery unless the request has ample time left, and still records", async () => {
     await seed();
     await registerWebhook(store, event.owner, { url: "https://hooks.example.com/" }, mocks.resolve);
     expect(await handler(event, shortAfterPost())).toMatchObject({ done: false });
@@ -942,14 +930,14 @@ describe("owner events and webhooks", () => {
   });
 });
 
-/** A Lambda context with time for the POST, and too little left after it to deliver webhooks. */
+/** A request clock with time for the POST, and too little left after it to deliver webhooks. */
 function shortAfterPost() {
   let left = LOCAL_TICK_MS;
   mocks.run.mockImplementationOnce(async () => {
     left = 20_000;
     return { id: "compute-1" };
   });
-  return { getRemainingTimeInMillis: () => left };
+  return { remainingMs: () => left };
 }
 
 describe("owner limits", () => {

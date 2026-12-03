@@ -26,7 +26,7 @@ const common = {
   target: "node22",
   format: "esm",
   packages: "external",
-  // The network comes only from QSB_NETWORK at run time, as for the Lambdas; there's no build-time default.
+  // The network comes only from QSB_NETWORK at run time, as for the deployed services; there's no build-time default.
   define: { "import.meta.env": "undefined" },
   legalComments: "inline",
   logLevel: "warning",

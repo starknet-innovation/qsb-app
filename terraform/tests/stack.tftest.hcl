@@ -1,155 +1,242 @@
-mock_provider "aws" {
-  mock_data "aws_partition" { defaults = { partition = "aws" } }
-  mock_data "aws_caller_identity" { defaults = { account_id = "123456789012" } }
-  mock_data "aws_kms_public_key" {
+mock_provider "google" {
+  mock_data "google_artifact_registry_repository" {
+    defaults = { format = "DOCKER", docker_config = [{ immutable_tags = true }] }
+  }
+  mock_data "google_artifact_registry_docker_image" {
+    defaults = { self_link = "europe-west2-docker.pkg.dev/qsb-app/qsb/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+  }
+  mock_data "google_secret_manager_secret" {
+    defaults = { replication = [{ auto = [], user_managed = [{ replicas = [{ location = "europe-west2", customer_managed_encryption = [] }] }] }] }
+  }
+  mock_data "google_kms_crypto_key" {
     defaults = {
-      arn                      = "arn:aws:kms:eu-west-2:123456789012:key/11111111-2222-3333-4444-555555555555"
-      customer_master_key_spec = "ECC_SECG_P256K1"
-      key_usage                = "SIGN_VERIFY"
-      public_key               = "MFYwEAYHKoZIzj0CAQYFK4EEAAoDQgAEmJwLdstWOXH9yb7zHsBsNWDzJJ1u6eXYPFdiVZbgX29jH00Fs65Rh3buCHVadwPmSy68MlR1BN4LVaFC1OzfgA=="
+      id               = "projects/qsb-app/locations/europe-west2/keyRings/qsb/cryptoKeys/service-fee"
+      purpose          = "ASYMMETRIC_SIGN"
+      version_template = [{ algorithm = "EC_SIGN_SECP256K1_SHA256", protection_level = "HSM" }]
     }
   }
-}
-# The distribution's ARN, known at plan, so each CloudFront permission's source_arn can be checked against it.
-override_resource {
-  target          = aws_cloudfront_distribution.web
-  override_during = plan
-  values          = { arn = "arn:aws:cloudfront::123456789012:distribution/E1EXAMPLE12345" }
-}
-variables {
-  operator_principal_arns = ["arn:aws:iam::123456789012:user/reconcile-test"]
-  aws_account_id          = "123456789012"
-  region                  = "eu-west-2"
-  name                    = "qsb-test"
-  network                 = "mainnet"
-}
-run "app_role_record_denies" {
-  command = plan
-  variables { network = "mainnet" }
-  assert {
-    condition = alltrue([
-      for role in ["api"] :
-      length([
-        for statement in jsondecode(aws_iam_role_policy.records[role].policy).Statement : statement
-        if statement.Sid == "DenyReservationDelete" && statement.Effect == "Deny" && contains(statement.Action, "dynamodb:DeleteItem") && contains(try(statement.Condition["ForAnyValue:StringLike"]["dynamodb:LeadingKeys"], []), "OUTPOINT#*") && contains(try(statement.Condition["ForAnyValue:StringLike"]["dynamodb:LeadingKeys"], []), "SCRIPT#*") && !contains(statement.Action, "dynamodb:PutItem")
-        ]) == 1 && length([
-        for statement in jsondecode(aws_iam_role_policy.records[role].policy).Statement : statement
-        if statement.Sid == "DenySystemRowWrites" && statement.Effect == "Deny" && contains(statement.Action, "dynamodb:PutItem") && contains(statement.Action, "dynamodb:DeleteItem") && contains(try(statement.Condition["ForAnyValue:StringLike"]["dynamodb:LeadingKeys"], []), "SYSTEM#*")
-        ]) == 1 && length([
-        for statement in jsondecode(aws_iam_role_policy.records[role].policy).Statement : statement
-        if statement.Sid == "TableDataAccess" && statement.Effect == "Allow" && contains(statement.Action, "dynamodb:PutItem") && contains(statement.Action, "dynamodb:ConditionCheckItem") && !contains(keys(statement), "Condition")
-      ]) == 1
-    ])
-    error_message = "App roles must be able to create an outpoint or script reservation, must deny deleting one, and must deny system-row writes."
+  mock_data "google_kms_crypto_key_version" {
+    defaults = {
+      algorithm        = "EC_SIGN_SECP256K1_SHA256"
+      protection_level = "HSM"
+      state            = "ENABLED"
+      public_key = [{
+        algorithm = "EC_SIGN_SECP256K1_SHA256"
+        pem       = "-----BEGIN PUBLIC KEY-----\nMFYwEAYHKoZIzj0CAQYFK4EEAAoDQgAEmJwLdstWOXH9yb7zHsBsNWDzJJ1u6eXY\nPFdiVZbgX29jH00Fs65Rh3buCHVadwPmSy68MlR1BN4LVaFC1OzfgA==\n-----END PUBLIC KEY-----\n"
+      }]
+    }
+  }
+  mock_data "google_kms_crypto_key_iam_policy" {
+    defaults = { policy_data = "{\"bindings\":[{\"role\":\"roles/cloudkms.signer\",\"members\":[\"user:signer@example.org\"]},{\"role\":\"roles/cloudkms.publicKeyViewer\",\"members\":[\"serviceAccount:qsb-deploy@qsb-app.iam.gserviceaccount.com\"]}]}" }
+  }
+  mock_data "google_dns_managed_zone" {
+    defaults = { name = "qsbvault-app", dns_name = "qsbvault.app." }
   }
 }
-run "coordinator_least_privilege" {
+# The image the deploy workflow pushed, tagged with the build's commit.
+override_data {
+  target = data.google_artifact_registry_docker_image.app
+  values = {
+    self_link = "europe-west2-docker.pkg.dev/qsb-app/qsb/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    tags      = ["${jsondecode(file(".build/manifest.json")).commit}-1-1"]
+  }
+}
+# The administrator-created secrets, each replicated in the stack's region only.
+override_data {
+  target = data.google_secret_manager_secret.runpod
+  values = { id = "projects/qsb-app/secrets/qsb-runpod", replication = [{ auto = [], user_managed = [{ replicas = [{ location = "europe-west2", customer_managed_encryption = [] }] }] }] }
+}
+override_data {
+  target = data.google_secret_manager_secret.slipstream
+  values = { id = "projects/qsb-app/secrets/qsb-slipstream", replication = [{ auto = [], user_managed = [{ replicas = [{ location = "europe-west2", customer_managed_encryption = [] }] }] }] }
+}
+# The custom roles as ops/github-gcp creates them from policies/roles.json.
+override_data {
+  target = data.google_iam_role.records["qsbApiRecords"]
+  values = { included_permissions = jsondecode(file("policies/roles.json")).customRoles.qsbApiRecords.permissions }
+}
+override_data {
+  target = data.google_iam_role.records["qsbCoordinatorRecords"]
+  values = { included_permissions = jsondecode(file("policies/roles.json")).customRoles.qsbCoordinatorRecords.permissions }
+}
+override_data {
+  target = data.google_iam_role.records["qsbWebhookRecords"]
+  values = { included_permissions = jsondecode(file("policies/roles.json")).customRoles.qsbWebhookRecords.permissions }
+}
+override_data {
+  target = data.google_iam_role.records["qsbOperatorRecords"]
+  values = { included_permissions = jsondecode(file("policies/roles.json")).customRoles.qsbOperatorRecords.permissions }
+}
+# Service account identities and service URLs, known at plan, so each grant's member can be checked.
+override_resource {
+  target          = google_service_account.runtime["api"]
+  override_during = plan
+  values          = { email = "qsb-api@qsb-app.iam.gserviceaccount.com", member = "serviceAccount:qsb-api@qsb-app.iam.gserviceaccount.com", id = "projects/qsb-app/serviceAccounts/qsb-api@qsb-app.iam.gserviceaccount.com" }
+}
+override_resource {
+  target          = google_service_account.runtime["coordinator"]
+  override_during = plan
+  values          = { email = "qsb-coordinator@qsb-app.iam.gserviceaccount.com", member = "serviceAccount:qsb-coordinator@qsb-app.iam.gserviceaccount.com", id = "projects/qsb-app/serviceAccounts/qsb-coordinator@qsb-app.iam.gserviceaccount.com" }
+}
+override_resource {
+  target          = google_service_account.runtime["webhooks"]
+  override_during = plan
+  values          = { email = "qsb-webhooks@qsb-app.iam.gserviceaccount.com", member = "serviceAccount:qsb-webhooks@qsb-app.iam.gserviceaccount.com", id = "projects/qsb-app/serviceAccounts/qsb-webhooks@qsb-app.iam.gserviceaccount.com" }
+}
+override_resource {
+  target          = google_service_account.workflow
+  override_during = plan
+  values          = { email = "qsb-workflow@qsb-app.iam.gserviceaccount.com", member = "serviceAccount:qsb-workflow@qsb-app.iam.gserviceaccount.com", id = "projects/qsb-app/serviceAccounts/qsb-workflow@qsb-app.iam.gserviceaccount.com" }
+}
+override_resource {
+  target          = google_service_account.scheduler[0]
+  override_during = plan
+  values          = { email = "qsb-scheduler@qsb-app.iam.gserviceaccount.com", member = "serviceAccount:qsb-scheduler@qsb-app.iam.gserviceaccount.com", id = "projects/qsb-app/serviceAccounts/qsb-scheduler@qsb-app.iam.gserviceaccount.com" }
+}
+override_resource {
+  target          = google_cloud_run_v2_service.app["coordinator"]
+  override_during = plan
+  values          = { uri = "https://qsb-coordinator-abc123-nw.a.run.app" }
+}
+override_resource {
+  target          = google_cloud_run_v2_service.app["webhooks"]
+  override_during = plan
+  values          = { uri = "https://qsb-webhooks-abc123-nw.a.run.app" }
+}
+variables {
+  project          = "qsb-app"
+  region           = "europe-west2"
+  domain           = "qsbvault.app"
+  network          = "mainnet"
+  app_image        = "europe-west2-docker.pkg.dev/qsb-app/qsb/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  operator_members = ["user:operator@example.org"]
+}
+run "records_roles_least_privilege" {
   command = plan
-  variables { network = "mainnet" }
   assert {
-    condition     = jsondecode(aws_iam_role_policy.coordinator_records.policy).Statement[0].Action == ["dynamodb:GetItem"] && jsondecode(aws_iam_role_policy.coordinator_records.policy).Statement[1].Action == ["dynamodb:PutItem"] && jsondecode(aws_iam_role_policy.coordinator_records.policy).Statement[1].Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"] == ["OWNER#*", "WEBHOOK#*", "SYSTEM#RUNPOD#*"] && jsondecode(aws_iam_role_policy.coordinator_records.policy).Statement[1].Condition.Null["dynamodb:LeadingKeys"] == "false" && length(jsondecode(aws_iam_role_policy.coordinator_records.policy).Statement) == 2 && !contains(keys(aws_iam_role_policy.records), "coordinator")
-    error_message = "Coordinator may only GetItem, and PutItem on present OWNER and WEBHOOK keys (the owner's webhook row)."
+    condition     = google_project_iam_member.records["api"].role == "projects/qsb-app/roles/qsbApiRecords" && google_project_iam_member.records["coordinator"].role == "projects/qsb-app/roles/qsbCoordinatorRecords" && google_project_iam_member.records["api"].member == google_service_account.runtime["api"].member && google_project_iam_member.records["coordinator"].member == google_service_account.runtime["coordinator"].member && toset(keys(google_project_iam_member.records)) == toset(["api", "coordinator"])
+    error_message = "Each service reaches the records through its own reviewed role."
+  }
+  assert {
+    # Only the API (its challenge rows and refused workflow claims) and the operators (a refused claim) may delete;
+    # the coordinator never queries, and the operators query an owner's jobs for the reconcile CLI's slot claim.
+    condition = alltrue([
+      for name, role in local.roles.customRoles :
+      contains(role.permissions, "datastore.entities.delete") == contains(["qsbApiRecords", "qsbOperatorRecords"], name) &&
+      contains(role.permissions, "datastore.entities.list") == contains(["qsbApiRecords", "qsbWebhookRecords", "qsbOperatorRecords"], name) &&
+      alltrue([for p in role.permissions : startswith(p, "datastore.entities.") || contains(["datastore.databases.get", "datastore.databases.getMetadata"], p)])
+    ])
+    error_message = "Records roles hold Firestore entity permissions only; only the API and operators delete; the coordinator never queries."
   }
 }
 run "baseline" {
   command = plan
-  variables {
-    network = "mainnet"
+  assert {
+    condition     = google_cloud_run_v2_service.app["api"].ingress == "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER" && google_cloud_run_v2_service.app["api"].invoker_iam_disabled && google_cloud_run_v2_service.app["coordinator"].ingress == "INGRESS_TRAFFIC_INTERNAL_ONLY" && !google_cloud_run_v2_service.app["coordinator"].invoker_iam_disabled
+    error_message = "The API answers only through the load balancer; the coordinator is internal and needs an invoker grant."
   }
   assert {
-    condition     = aws_lambda_function_url.api.authorization_type == "AWS_IAM" && aws_cloudfront_origin_access_control.api.origin_access_control_origin_type == "lambda" && aws_cloudfront_origin_access_control.api.signing_behavior == "always" && aws_cloudfront_origin_access_control.api.signing_protocol == "sigv4"
-    error_message = "The API's function URL must take AWS_IAM auth, and CloudFront must sign every request to it."
+    condition     = google_cloud_run_v2_service_iam_member.coordinator_invoker.role == "roles/run.invoker" && google_cloud_run_v2_service_iam_member.coordinator_invoker.member == google_service_account.workflow.member && google_cloud_run_v2_service_iam_member.coordinator_invoker.name == google_cloud_run_v2_service.app["coordinator"].name
+    error_message = "Only the withdrawal workflow may invoke the coordinator."
   }
   assert {
-    condition     = aws_lambda_permission.api_url.principal == "cloudfront.amazonaws.com" && aws_lambda_permission.api_url.action == "lambda:InvokeFunctionUrl" && aws_lambda_permission.api_url.function_url_auth_type == "AWS_IAM" && aws_lambda_permission.api_invoke.principal == "cloudfront.amazonaws.com" && aws_lambda_permission.api_invoke.action == "lambda:InvokeFunction" && aws_lambda_permission.api_invoke.invoked_via_function_url == true && aws_lambda_permission.api_url.source_arn == aws_cloudfront_distribution.web.arn && aws_lambda_permission.api_invoke.source_arn == aws_cloudfront_distribution.web.arn
-    error_message = "Only this stack's CloudFront distribution may invoke the API's function URL."
+    condition     = google_logging_metric.stray_payments.filter == "resource.type = \"cloud_run_revision\" AND resource.labels.service_name = \"qsb-api\" AND jsonPayload.strayPayment.newCount >= 1" && strcontains(google_monitoring_alert_policy.stray_payments.conditions[0].condition_threshold[0].filter, "logging.googleapis.com/user/qsb-stray-payments") && google_monitoring_alert_policy.stray_payments.conditions[0].condition_threshold[0].threshold_value == 0 && google_monitoring_alert_policy.stray_payments.conditions[0].condition_threshold[0].comparison == "COMPARISON_GT"
+    error_message = "The API's strayPayment log objects must raise the stray-payments alert (server/stray-outputs.ts)."
   }
   assert {
-    condition     = aws_cloudwatch_log_metric_filter.stray_payments.log_group_name == aws_cloudwatch_log_group.lambda["api"].name && aws_cloudwatch_log_metric_filter.stray_payments.pattern == "{ $.message.strayPayment.newCount >= 1 }" && aws_cloudwatch_metric_alarm.stray_payments.metric_name == "StrayPayments" && aws_cloudwatch_metric_alarm.stray_payments.namespace == "QSB/${var.name}" && aws_cloudwatch_metric_alarm.stray_payments.threshold == 1
-    error_message = "The API's strayPayment log objects must raise the stray-payments alarm (server/stray-outputs.ts)."
-  }
-  assert {
-    # The filter selects a number in the JSON record's `message` object, which no logged string
-    # supplies, so a caller's request path in a log line can't raise the alarm
-    # (tests/stray-outputs.test.ts evaluates the pattern against the API's console calls).
-    condition     = aws_lambda_function.api.logging_config[0].log_format == "JSON" && contains(["TRACE", "DEBUG", "INFO", "WARN"], aws_lambda_function.api.logging_config[0].application_log_level)
-    error_message = "The API must log in JSON, keeping WARN records, for the stray-payments filter to match only its strayPayment objects."
+    condition     = strcontains(google_monitoring_alert_policy.workflow_failures.conditions[0].condition_threshold[0].filter, "metric.labels.status = \"FAILED\"") && toset(keys(google_monitoring_alert_policy.service_errors)) == toset(["api", "coordinator"])
+    error_message = "Failed withdrawal executions and every service's 5xx responses raise alerts."
   }
   assert {
     condition     = output.transactions_enabled == false && output.compute_configured == false
     error_message = "Baseline must not activate transactions or configure paid compute."
   }
   assert {
-    condition     = aws_dynamodb_table.records.deletion_protection_enabled && aws_dynamodb_table.records.point_in_time_recovery[0].enabled
-    error_message = "Durable records require deletion protection and PITR."
+    condition     = google_firestore_database.records.delete_protection_state == "DELETE_PROTECTION_ENABLED" && google_firestore_database.records.point_in_time_recovery_enablement == "POINT_IN_TIME_RECOVERY_ENABLED" && google_firestore_database.records.name == "(default)" && google_firestore_database.records.location_id == "europe-west2" && google_firestore_database.records.type == "FIRESTORE_NATIVE"
+    error_message = "Durable records require delete protection and PITR, in the stack's region."
   }
   assert {
-    condition     = length([for key in concat(keys(aws_lambda_function.api.environment[0].variables), keys(aws_lambda_function.coordinator.environment[0].variables)) : key if startswith(key, "RUNPOD_") || startswith(key, "QSB_GRINDER_")]) == 0 && length(aws_iam_role_policy.runpod_credential) == 0 && !contains(keys(aws_lambda_function.api.environment[0].variables), "QSB_REHEARSAL_ENABLED") && aws_lambda_function.api.environment[0].variables.SOLVER_RELEASE_ID == "" && aws_lambda_function.coordinator.environment[0].variables.SOLVER_RELEASE_ID == ""
-    error_message = "Without a configured provider no Lambda receives a provider binding, no role reads the Runpod key, rehearsal stays off and no solver release is served."
+    condition     = google_firestore_field.expire_at.collection == "records" && google_firestore_field.expire_at.field == "expireAt" && length(google_firestore_field.expire_at.ttl_config) == 1 && toset([for i in google_firestore_index.records : join(",", [for f in i.fields : "${f.field_path}:${f.order}"])]) == toset(["pk:ASCENDING,sk:ASCENDING", "sk:ASCENDING,pk:ASCENDING", "webhookQueue:ASCENDING,webhookDueAt:ASCENDING"])
+    error_message = "Expired rows are deleted by the TTL policy on expireAt; the three composite indexes exist."
   }
   assert {
-    condition     = !contains(keys(aws_lambda_function.api.environment[0].variables), "SUPERVISED_EXECUTION_ENABLED") && !contains(keys(aws_lambda_function.api.environment[0].variables), "SUPERVISED_DISPATCH_QUEUE_URL")
-    error_message = "The default mainnet plan must not deploy the supervised runtime."
+    condition     = length([for name, service in google_cloud_run_v2_service.app : name if anytrue([for e in service.template[0].containers[0].env : startswith(e.name, "RUNPOD_") || startswith(e.name, "QSB_GRINDER_")])]) == 0 && length(google_secret_manager_secret_iam_member.runpod_credential) == 0 && length(google_secret_manager_secret_iam_member.operator_runpod) == 0 && alltrue([for name in ["api", "coordinator"] : { for e in google_cloud_run_v2_service.app[name].template[0].containers[0].env : e.name => e.value }.SOLVER_RELEASE_ID == ""])
+    error_message = "Without a configured provider no service receives a provider binding, nobody reads the Runpod key and no solver release is served."
   }
   assert {
-    condition     = aws_lambda_function.coordinator.timeout == 90 && jsondecode(aws_sfn_state_machine.withdrawal.definition).States.CoordinateSearch.TimeoutSeconds > aws_lambda_function.coordinator.timeout
-    error_message = "Workflow timeout must cover the coordinator preflight and paid submission budget."
+    condition     = alltrue([for service in google_cloud_run_v2_service.app : !anytrue([for e in service.template[0].containers[0].env : startswith(e.name, "SUPERVISED_") || e.name == "QSB_REHEARSAL_ENABLED"])])
+    error_message = "The default mainnet plan must not deploy the supervised runtime or rehearsal."
   }
   assert {
-    # A throttled invoke never ran the coordinator, so it is the only error retried; the retrier is bounded.
+    condition     = google_cloud_run_v2_service.app["coordinator"].template[0].timeout == "300s" && google_cloud_run_v2_service.app["api"].template[0].timeout == "120s" && { for e in google_cloud_run_v2_service.app["coordinator"].template[0].containers[0].env : e.name => e.value }.QSB_REQUEST_TIMEOUT_SECONDS == "300" && { for e in google_cloud_run_v2_service.app["coordinator"].template[0].containers[0].env : e.name => e.value }.QSB_HANDLER_BUDGET_SECONDS == tostring(jsondecode(file("../server/handler-budgets.json")).coordinator) && 300 - jsondecode(file("../server/handler-budgets.json")).coordinator >= jsondecode(file("../server/handler-budgets.json")).minQueueWaitSeconds && jsondecode(google_workflows_workflow.withdrawal.source_contents).main.steps[1].coordinateSearch.try.args.timeout > 300 && jsondecode(google_workflows_workflow.withdrawal.source_contents).main.steps[1].coordinateSearch.try.args.timeout <= 1800
+    error_message = "The coordinator's handler budget comes from server/handler-budgets.json, its request timeout exceeds it by at least server/handler-budgets.json minQueueWaitSeconds, and the workflow's call timeout covers the request timeout within the Workflows limit."
+  }
+  assert {
+    condition     = !google_cloud_run_v2_service.app["coordinator"].template[0].containers[0].resources[0].cpu_idle && google_cloud_run_v2_service.app["api"].template[0].containers[0].resources[0].cpu_idle && !anytrue([for e in google_cloud_run_v2_service.app["api"].template[0].containers[0].env : contains(["QSB_REQUEST_TIMEOUT_SECONDS", "QSB_HANDLER_BUDGET_SECONDS"], e.name)])
+    error_message = "The coordinator keeps its CPU between requests so its deadline fires on time; the API idles its CPU and gets no handler budget."
+  }
+  assert {
+    # A throttled call never ran the coordinator, so it is the only error retried; the retry is bounded.
     condition = try(
-      length(jsondecode(aws_sfn_state_machine.withdrawal.definition).States.CoordinateSearch.Retry) == 1 &&
-      jsondecode(aws_sfn_state_machine.withdrawal.definition).States.CoordinateSearch.Retry[0].ErrorEquals == ["Lambda.TooManyRequestsException"] &&
-      jsondecode(aws_sfn_state_machine.withdrawal.definition).States.CoordinateSearch.Retry[0].MaxAttempts >= 1 &&
-      jsondecode(aws_sfn_state_machine.withdrawal.definition).States.CoordinateSearch.Retry[0].MaxAttempts <= 10,
+      jsondecode(google_workflows_workflow.withdrawal.source_contents).main.steps[1].coordinateSearch.retry.predicate == "$${throttled}" &&
+      jsondecode(google_workflows_workflow.withdrawal.source_contents).main.steps[1].coordinateSearch.retry.max_retries >= 1 &&
+      jsondecode(google_workflows_workflow.withdrawal.source_contents).main.steps[1].coordinateSearch.retry.max_retries <= 10 &&
+      jsonencode(jsondecode(google_workflows_workflow.withdrawal.source_contents).throttled.steps) == jsonencode([
+        { check = { switch = [{ condition = "$${\"code\" in e and e.code == 429}", return = true }] } },
+        { otherwise = { return = false } },
+      ]),
       false
     )
-    error_message = "CoordinateSearch must retry only Lambda.TooManyRequestsException, a bounded number of times. Do not add generic automatic retries around billable coordination."
+    error_message = "coordinateSearch must retry only HTTP 429, a bounded number of times. Do not add generic automatic retries around billable coordination."
   }
   assert {
-    condition = jsonencode(jsondecode(aws_sfn_state_machine.withdrawal.definition).States.CoordinateSearch.Catch) == jsonencode([
-      { ErrorEquals = ["States.ALL"], ResultPath = "$.failure", Next = "NeedsOperatorAttention" }
-    ])
-    error_message = "Every other CoordinateSearch error, including an exhausted throttling retry, must end in NeedsOperatorAttention."
+    # A return here would end an unreconciled outcome as a succeeded execution, with no failure alert.
+    condition     = jsonencode(jsondecode(google_workflows_workflow.withdrawal.source_contents).main.steps[1].coordinateSearch.except) == jsonencode({ as = "failure", steps = [{ needsOperatorAttention = { raise = { code = "WorkflowInterrupted", message = "Reconcile durable intents and provider IDs before retrying paid work." } } }] })
+    error_message = "Every other coordinateSearch error, including an exhausted throttling retry, must fail the execution with WorkflowInterrupted."
   }
   assert {
-    # A Pass or Succeed here would end an unreconciled outcome as a succeeded execution, with no failure alarm.
-    condition     = try(jsondecode(aws_sfn_state_machine.withdrawal.definition).States.NeedsOperatorAttention.Type == "Fail", false)
-    error_message = "NeedsOperatorAttention must stay a Fail state, so the execution fails and the workflow-failures alarm fires."
+    condition     = google_workflows_workflow.withdrawal.name == "qsb-withdrawal" && google_workflows_workflow.withdrawal.service_account == google_service_account.workflow.id && google_workflows_workflow.withdrawal.user_env_vars.COORDINATOR_URL == google_cloud_run_v2_service.app["coordinator"].uri && { for e in google_cloud_run_v2_service.app["api"].template[0].containers[0].env : e.name => e.value }.WORKFLOW_NAME == "projects/qsb-app/locations/europe-west2/workflows/qsb-withdrawal"
+    error_message = "The API starts the one withdrawal workflow, which calls the coordinator."
   }
   assert {
-    condition     = aws_lambda_function.coordinator.environment[0].variables.GPU_WORKERS_MAX == tostring(local.gpu_spend.workersMax) && local.gpu_spend.workersMax >= 1 && local.gpu_spend.workersMax <= 30 && aws_lambda_function.coordinator.environment[0].variables.GPU_MAX_IDLE_SECONDS == tostring(local.gpu_spend.maxIdleSeconds) && aws_lambda_function.coordinator.environment[0].variables.GPU_MAX_INIT_SECONDS == tostring(local.gpu_spend.maxInitSeconds) && output.gpu_limits.maxIdleSeconds == local.gpu_spend.maxIdleSeconds && output.gpu_limits.maxInitSeconds == local.gpu_spend.maxInitSeconds && aws_lambda_function.coordinator.environment[0].variables.GPU_WORKERS_MIN == "0" && aws_lambda_function.coordinator.environment[0].variables.GPU_EXECUTION_TIMEOUT_MS == tostring(local.gpu_spend.executionTimeoutMs) && aws_lambda_function.coordinator.environment[0].variables.MAX_JOB_USD == tostring(local.gpu_spend.maxJobUsd) && local.gpu_spend.maxJobUsd > 0 && local.gpu_spend.maxJobUsd <= 100 && output.gpu_limits.maxJobUsd == local.gpu_spend.maxJobUsd && aws_lambda_function.coordinator.environment[0].variables.MIN_USD_PER_GPU_HOUR == tostring(local.gpu_spend.minUsdPerGpuHour) && local.gpu_spend.minUsdPerGpuHour > 0 && output.gpu_limits.minUsdPerGpuHour == local.gpu_spend.minUsdPerGpuHour && !contains(keys(local.gpu_spend), "maxJobGpuSeconds") && !contains(keys(local.gpu_spend), "usdPerGpuHour") && output.gpu_limits.workersMax == local.gpu_spend.workersMax && output.gpu_limits.workersMin == 0 && output.gpu_limits.executionTimeoutMs == local.gpu_spend.executionTimeoutMs
+    condition     = { for e in google_cloud_run_v2_service.app["coordinator"].template[0].containers[0].env : e.name => e.value }.GPU_WORKERS_MAX == tostring(local.gpu_spend.workersMax) && local.gpu_spend.workersMax >= 1 && local.gpu_spend.workersMax <= 30 && { for e in google_cloud_run_v2_service.app["coordinator"].template[0].containers[0].env : e.name => e.value }.GPU_MAX_IDLE_SECONDS == tostring(local.gpu_spend.maxIdleSeconds) && { for e in google_cloud_run_v2_service.app["coordinator"].template[0].containers[0].env : e.name => e.value }.GPU_MAX_INIT_SECONDS == tostring(local.gpu_spend.maxInitSeconds) && output.gpu_limits.maxIdleSeconds == local.gpu_spend.maxIdleSeconds && output.gpu_limits.maxInitSeconds == local.gpu_spend.maxInitSeconds && { for e in google_cloud_run_v2_service.app["coordinator"].template[0].containers[0].env : e.name => e.value }.GPU_WORKERS_MIN == "0" && { for e in google_cloud_run_v2_service.app["coordinator"].template[0].containers[0].env : e.name => e.value }.GPU_EXECUTION_TIMEOUT_MS == tostring(local.gpu_spend.executionTimeoutMs) && { for e in google_cloud_run_v2_service.app["coordinator"].template[0].containers[0].env : e.name => e.value }.MAX_JOB_USD == tostring(local.gpu_spend.maxJobUsd) && local.gpu_spend.maxJobUsd > 0 && local.gpu_spend.maxJobUsd <= 100 && output.gpu_limits.maxJobUsd == local.gpu_spend.maxJobUsd && { for e in google_cloud_run_v2_service.app["coordinator"].template[0].containers[0].env : e.name => e.value }.MIN_USD_PER_GPU_HOUR == tostring(local.gpu_spend.minUsdPerGpuHour) && local.gpu_spend.minUsdPerGpuHour > 0 && output.gpu_limits.minUsdPerGpuHour == local.gpu_spend.minUsdPerGpuHour && !contains(keys(local.gpu_spend), "maxJobGpuSeconds") && !contains(keys(local.gpu_spend), "usdPerGpuHour") && output.gpu_limits.workersMax == local.gpu_spend.workersMax && output.gpu_limits.workersMin == 0 && output.gpu_limits.executionTimeoutMs == local.gpu_spend.executionTimeoutMs
     error_message = "Deployed configuration must show the reviewed workersMax (1-30), workersMin=0, the execution timeout, the idle and start-up limits and the per-withdrawal USD cap (at most 100); the GPU-seconds cap is derived per withdrawal from Runpod's price, never a static value."
   }
   assert {
-    condition = length(aws_cloudfront_distribution.web.ordered_cache_behavior) == 2 && alltrue([
-      for pattern in ["/api/*", "/v1/*"] : length([
-        for b in aws_cloudfront_distribution.web.ordered_cache_behavior : b
-        if b.path_pattern == pattern && b.target_origin_id == "api" && b.viewer_protocol_policy == "https-only" && toset(b.allowed_methods) == toset(["GET", "HEAD", "OPTIONS", "PUT", "POST", "PATCH", "DELETE"]) && toset(b.cached_methods) == toset(["GET", "HEAD"]) && b.cache_policy_id == data.aws_cloudfront_cache_policy.caching_disabled.id && b.origin_request_policy_id == data.aws_cloudfront_origin_request_policy.all_viewer_except_host_header.id
-      ]) == 1
-    ])
-    error_message = "/api/* and /v1/* must both reach the API origin uncached, with the same policies."
+    condition     = length(google_compute_url_map.web.path_matcher[0].path_rule) == 1 && toset(google_compute_url_map.web.path_matcher[0].path_rule[0].paths) == toset(["/api/*", "/v1/*"]) && [for h in google_compute_url_map.web.host_rule : toset(h.hosts)] == [toset(["qsbvault.app"])] && google_compute_backend_service.api.enable_cdn == false && google_compute_backend_service.api.load_balancing_scheme == "EXTERNAL_MANAGED" && google_compute_region_network_endpoint_group.api.cloud_run[0].service == google_cloud_run_v2_service.app["api"].name
+    error_message = "/api/* and /v1/* must both reach the API service uncached, through its serverless NEG."
+  }
+  assert {
+    condition     = toset(google_compute_backend_bucket.web.custom_response_headers) == toset(google_compute_backend_service.api.custom_response_headers) && length(google_compute_backend_bucket.web.custom_response_headers) == 5 && contains(google_compute_backend_bucket.web.custom_response_headers, "X-Frame-Options: DENY") && contains(google_compute_backend_bucket.web.custom_response_headers, "X-Content-Type-Options: nosniff") && contains(google_compute_backend_bucket.web.custom_response_headers, "Referrer-Policy: no-referrer") && contains(google_compute_backend_bucket.web.custom_response_headers, "Strict-Transport-Security: max-age=31536000; includeSubDomains") && length([for h in google_compute_backend_bucket.web.custom_response_headers : h if startswith(h, "Content-Security-Policy: default-src 'self';") && strcontains(h, "frame-ancestors 'none'")]) == 1
+    error_message = "The web bucket and the API send the same security headers."
+  }
+  assert {
+    condition     = toset(google_compute_managed_ssl_certificate.web.managed[0].domains) == toset(["qsbvault.app"]) && google_compute_ssl_policy.web.min_tls_version == "TLS_1_2" && alltrue([for rule in google_compute_global_forwarding_rule.web : rule.port_range == "443"]) && length(google_compute_global_forwarding_rule.web) == 2 && toset([for r in google_dns_record_set.web : "${r.type} ${r.name}"]) == toset(["A qsbvault.app.", "AAAA qsbvault.app."]) && { for e in google_cloud_run_v2_service.app["api"].template[0].containers[0].env : e.name => e.value }.APP_ORIGIN == "https://qsbvault.app"
+    error_message = "HTTPS only, for the one domain, whose A and AAAA records point at the load balancer and which the API names as the app's origin."
+  }
+  assert {
+    condition     = google_storage_bucket_iam_member.web_public.role == "roles/storage.legacyObjectReader" && google_storage_bucket_iam_member.web_public.member == "allUsers" && google_storage_bucket.web.uniform_bucket_level_access && google_storage_bucket.web.location == "EUROPE-WEST2"
+    error_message = "The web bucket is in the stack's region, and anyone may read its objects by name but not list them."
   }
 }
 run "frontend_index_uploaded_on_its_own" {
   command = plan
-  variables { network = "mainnet" }
   assert {
-    condition     = aws_s3_object.index.key == "index.html" && !contains(keys(aws_s3_object.frontend), "index.html") && toset(concat(keys(aws_s3_object.frontend), [aws_s3_object.index.key])) == toset(local.build.frontend_files)
-    error_message = "index.html is uploaded on its own; every other built file is an aws_s3_object.frontend object."
+    condition     = google_storage_bucket_object.index.name == "index.html" && !contains(keys(google_storage_bucket_object.assets), "index.html") && !contains(keys(google_storage_bucket_object.static), "index.html") && alltrue([for name in keys(google_storage_bucket_object.assets) : startswith(name, "assets/")]) && alltrue([for name in keys(google_storage_bucket_object.static) : !startswith(name, "assets/")]) && toset(concat(keys(google_storage_bucket_object.assets), keys(google_storage_bucket_object.static), [google_storage_bucket_object.index.name])) == toset(local.build.frontend_files)
+    error_message = "index.html is uploaded on its own; every hashed asset is a google_storage_bucket_object.assets object and every other file a .static one."
   }
   assert {
-    # index.html waits for aws_s3_object.frontend, so every asset it names must be one of those objects, and no
-    # other page may name a hashed asset.
+    # index.html waits for the assets, so every asset it names must be one of those objects, and no other page may
+    # name a hashed asset.
     condition = length(regexall("\"/(assets/[^\"]+)\"", file("${local.artifacts}/frontend/index.html"))) > 0 && alltrue([
-      for match in regexall("\"/(assets/[^\"]+)\"", file("${local.artifacts}/frontend/index.html")) : contains(keys(aws_s3_object.frontend), match[0])
+      for match in regexall("\"/(assets/[^\"]+)\"", file("${local.artifacts}/frontend/index.html")) : contains(keys(google_storage_bucket_object.assets), match[0])
       ]) && alltrue([
       for name in local.build.frontend_files : name == "index.html" || !endswith(name, ".html") || length(regexall("/assets/", file("${local.artifacts}/frontend/${name}"))) == 0
     ])
     error_message = "Only index.html may name hashed assets, and each one it names must be uploaded before it."
   }
   assert {
-    condition     = aws_s3_object.index.cache_control == "no-cache,max-age=0,must-revalidate" && aws_s3_object.index.content_type == "text/html; charset=utf-8" && alltrue([for name, object in aws_s3_object.frontend : object.cache_control == (startswith(name, "assets/") ? "public,max-age=31536000,immutable" : "no-cache,max-age=0,must-revalidate")])
+    condition     = google_storage_bucket_object.index.cache_control == "no-cache,max-age=0,must-revalidate" && google_storage_bucket_object.index.content_type == "text/html; charset=utf-8" && alltrue([for o in google_storage_bucket_object.assets : o.cache_control == "public,max-age=31536000,immutable"]) && alltrue([for o in google_storage_bucket_object.static : o.cache_control == "no-cache,max-age=0,must-revalidate"])
     error_message = "index.html revalidates on every request; only content-hashed assets/* are cached as immutable."
   }
 }
@@ -160,386 +247,358 @@ run "reject_network_mismatch" {
 }
 run "reject_partial_compute_config" {
   command = plan
-  variables {
-    network            = "mainnet"
-    runpod_endpoint_id = "abcdefghij1234"
-  }
+  variables { runpod_endpoint_id = "abcdefghij1234" }
   expect_failures = [terraform_data.release]
 }
 run "reject_wrong_commit" {
   command = plan
-  variables {
-    network       = "mainnet"
-    source_commit = "0000000000000000000000000000000000000000"
-  }
-  expect_failures = [terraform_data.release]
+  variables { source_commit = "0000000000000000000000000000000000000000" }
+  expect_failures = [terraform_data.release, data.google_artifact_registry_docker_image.app]
 }
-run "ci_runtime_roles_are_bounded" {
+run "reject_image_tag" {
   command = plan
-  variables {
-    network                      = "mainnet"
-    iam_role_path                = "/qsb/runtime/"
-    iam_permissions_boundary_arn = "arn:aws:iam::123456789012:policy/qsb/bootstrap/qsb-runtime-boundary"
+  variables { app_image = "europe-west2-docker.pkg.dev/qsb-app/qsb/app:latest" }
+  expect_failures = [var.app_image]
+}
+run "reject_image_other_project" {
+  command = plan
+  variables { app_image = "europe-west2-docker.pkg.dev/other-project/qsb/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+  expect_failures = [terraform_data.release, data.google_artifact_registry_docker_image.app]
+}
+run "reject_image_not_pushed_for_this_commit" {
+  command = plan
+  override_data {
+    target = data.google_artifact_registry_docker_image.app
+    values = {
+      self_link = "europe-west2-docker.pkg.dev/qsb-app/qsb/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      tags      = ["0000000000000000000000000000000000000000-1-1"]
+    }
   }
-  assert {
-    condition     = alltrue([for role in aws_iam_role.lambda : role.path == "/qsb/runtime/" && role.permissions_boundary == var.iam_permissions_boundary_arn]) && aws_iam_role.workflow.path == "/qsb/runtime/" && aws_iam_role.workflow.permissions_boundary == var.iam_permissions_boundary_arn
-    error_message = "CI-created Lambda and workflow roles must keep the required path and boundary."
+  expect_failures = [data.google_artifact_registry_docker_image.app]
+}
+run "reject_mutable_image_tags" {
+  command = plan
+  override_data {
+    target = data.google_artifact_registry_repository.app
+    values = { format = "DOCKER", docker_config = [{ immutable_tags = false }] }
   }
+  expect_failures = [data.google_artifact_registry_repository.app]
+}
+run "reject_records_role_drift" {
+  command = plan
+  override_data {
+    target = data.google_iam_role.records["qsbCoordinatorRecords"]
+    values = { included_permissions = concat(jsondecode(file("policies/roles.json")).customRoles.qsbCoordinatorRecords.permissions, ["datastore.entities.delete"]) }
+  }
+  expect_failures = [data.google_iam_role.records["qsbCoordinatorRecords"]]
+}
+run "reject_malformed_domain" {
+  command = plan
+  variables { domain = "https://qsbvault.app/" }
+  expect_failures = [var.domain]
+}
+run "reject_dns_zone_without_domain" {
+  command = plan
+  override_data {
+    target = data.google_dns_managed_zone.app
+    values = { name = "qsbvault-app", dns_name = "example.org." }
+  }
+  expect_failures = [data.google_dns_managed_zone.app]
 }
 
 run "configured_single_pipeline" {
   command = plan
   variables {
-    network                   = "mainnet"
-    runpod_endpoint_id        = "abcdefghij1234"
-    runpod_api_key_secret_arn = "arn:aws:secretsmanager:eu-west-2:123456789012:secret:qsb/runpod-AbC123"
-    grinder_image             = "ghcr.io/starknet-innovation/qsb-app-grinder@sha256:1111111111111111111111111111111111111111111111111111111111111111"
-    grinder_commit            = jsondecode(file("../src/pqb-core/provenance.json")).commit
+    runpod_endpoint_id    = "abcdefghij1234"
+    runpod_api_key_secret = "qsb-runpod"
+    grinder_image         = "ghcr.io/starknet-innovation/qsb-app-grinder@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+    grinder_commit        = jsondecode(file("../src/pqb-core/provenance.json")).commit
   }
   assert {
-    condition     = output.compute_configured && !output.transactions_enabled && !output.exact_submit_enabled && length(aws_iam_role_policy.runpod_credential) == 1 && aws_lambda_function.coordinator.environment[0].variables.RUNPOD_ENDPOINT_ID == var.runpod_endpoint_id && aws_lambda_function.coordinator.environment[0].variables.RUNPOD_API_KEY_SECRET_ARN == var.runpod_api_key_secret_arn && aws_lambda_function.coordinator.environment[0].variables.QSB_GRINDER_IMAGE == var.grinder_image && aws_lambda_function.coordinator.environment[0].variables.QSB_GRINDER_COMMIT == var.grinder_commit && length([for key in keys(aws_lambda_function.api.environment[0].variables) : key if startswith(key, "RUNPOD_") || startswith(key, "QSB_GRINDER_")]) == 0
+    condition     = output.compute_configured && !output.transactions_enabled && !output.exact_submit_enabled && length(google_secret_manager_secret_iam_member.runpod_credential) == 1 && { for e in google_cloud_run_v2_service.app["coordinator"].template[0].containers[0].env : e.name => e.value }.RUNPOD_ENDPOINT_ID == var.runpod_endpoint_id && { for e in google_cloud_run_v2_service.app["coordinator"].template[0].containers[0].env : e.name => e.value }.RUNPOD_API_KEY_SECRET == "projects/qsb-app/secrets/qsb-runpod/versions/latest" && { for e in google_cloud_run_v2_service.app["coordinator"].template[0].containers[0].env : e.name => e.value }.QSB_GRINDER_IMAGE == var.grinder_image && { for e in google_cloud_run_v2_service.app["coordinator"].template[0].containers[0].env : e.name => e.value }.QSB_GRINDER_COMMIT == var.grinder_commit && length([for e in google_cloud_run_v2_service.app["api"].template[0].containers[0].env : e.name if startswith(e.name, "RUNPOD_") || startswith(e.name, "QSB_GRINDER_")]) == 0
     error_message = "Only the coordinator receives the paid compute bindings; configuration cannot activate mainnet."
   }
   assert {
-    condition     = length(aws_iam_role.lambda) == 2 && toset(keys(aws_iam_role.lambda)) == toset(["api", "coordinator"]) && aws_lambda_function.coordinator.environment[0].variables.TABLE_NAME == aws_lambda_function.api.environment[0].variables.TABLE_NAME && aws_lambda_function.api.environment[0].variables.WORKFLOW_ARN == local.workflow_arn
+    condition     = toset(keys(google_cloud_run_v2_service.app)) == toset(["api", "coordinator"]) && { for e in google_cloud_run_v2_service.app["coordinator"].template[0].containers[0].env : e.name => e.value }.RECORDS_COLLECTION == "records" && { for e in google_cloud_run_v2_service.app["api"].template[0].containers[0].env : e.name => e.value }.RECORDS_COLLECTION == "records" && { for e in google_cloud_run_v2_service.app["api"].template[0].containers[0].env : e.name => e.value }.FIRESTORE_DATABASE == google_firestore_database.records.name && { for e in google_cloud_run_v2_service.app["coordinator"].template[0].containers[0].env : e.name => e.value }.FIRESTORE_DATABASE == google_firestore_database.records.name
     error_message = "Keep one coordinator pipeline and shared records."
   }
   assert {
-    condition     = jsondecode(aws_sfn_state_machine.withdrawal.definition).StartAt == "CoordinateSearch" && aws_lambda_function.api.environment[0].variables.TABLE_NAME == aws_dynamodb_table.records.name
-    error_message = "Keep the entry state and exact shared records table."
+    condition     = google_secret_manager_secret_iam_member.runpod_credential[0].role == "roles/secretmanager.secretAccessor" && google_secret_manager_secret_iam_member.runpod_credential[0].member == google_service_account.runtime["coordinator"].member && google_secret_manager_secret_iam_member.runpod_credential[0].secret_id == data.google_secret_manager_secret.runpod[0].id
+    error_message = "The Runpod key grant must be exactly secretAccessor on the configured secret, for the coordinator only."
   }
   assert {
-    condition = jsonencode(jsondecode(aws_iam_role_policy.runpod_credential[0].policy).Statement) == jsonencode([
-      { Effect = "Allow", Action = "secretsmanager:GetSecretValue", Resource = var.runpod_api_key_secret_arn, Condition = { ArnLike = { "lambda:SourceFunctionArn" = "arn:aws:lambda:${var.region}:${var.aws_account_id}:function:${aws_lambda_function.coordinator.function_name}" } } }
-    ])
-    error_message = "The Runpod key grant must be exactly GetSecretValue on the configured secret, from the coordinator function only."
+    condition     = toset([for m in google_secret_manager_secret_iam_member.operator_runpod : m.member]) == toset(var.operator_members) && length(google_secret_manager_secret_iam_member.miner_credential) == 0
+    error_message = "Besides the coordinator, only the operators read the Runpod key; the API reads no secret."
   }
   assert {
-    condition     = !strcontains(join(" ", [aws_iam_role_policy.records["api"].policy, aws_iam_role_policy.start.policy, aws_iam_role_policy.coordinator_records.policy, aws_iam_role_policy.operator_reconcile.policy]), "secretsmanager") && alltrue([for service in ["batch:", "s3:"] : !strcontains(join(" ", [aws_iam_role_policy.coordinator_records.policy, aws_iam_role_policy.runpod_credential[0].policy, aws_iam_role_policy.operator_reconcile.policy]), service)])
-    error_message = "Neither the API's nor the operator's grants read the Runpod key, and no coordinator or operator grant reaches AWS Batch or S3."
-  }
-  assert {
-    condition     = aws_lambda_function.api.environment[0].variables.SOLVER_RELEASE_ID == local.grinder_release_id && aws_lambda_function.coordinator.environment[0].variables.SOLVER_RELEASE_ID == local.grinder_release_id && can(regex("^pqb-grinder-v1-[a-f0-9]{64}$", local.grinder_release_id)) && local.build.identities.solver.id == local.grinder_release_id
+    condition     = { for e in google_cloud_run_v2_service.app["api"].template[0].containers[0].env : e.name => e.value }.SOLVER_RELEASE_ID == local.grinder_release_id && { for e in google_cloud_run_v2_service.app["coordinator"].template[0].containers[0].env : e.name => e.value }.SOLVER_RELEASE_ID == local.grinder_release_id && can(regex("^pqb-grinder-v1-[a-f0-9]{64}$", local.grinder_release_id)) && local.build.identities.solver.id == local.grinder_release_id
     error_message = "With a provider configured, API admission and the coordinator serve the same release: the grinder at the commit src/pqb-core/provenance.json pins, as the build recorded it."
   }
 }
-run "operator_reconcile_scope" {
+run "reject_runpod_secret_unreplicated_in_region" {
   command = plan
   variables {
-    network                      = "mainnet"
-    runpod_endpoint_id           = "abcdefghij1234"
-    runpod_api_key_secret_arn    = "arn:aws:secretsmanager:eu-west-2:123456789012:secret:qsb/runpod-AbC123"
-    grinder_image                = "ghcr.io/starknet-innovation/qsb-app-grinder@sha256:1111111111111111111111111111111111111111111111111111111111111111"
-    grinder_commit               = jsondecode(file("../src/pqb-core/provenance.json")).commit
-    operator_principal_arns      = ["arn:aws:iam::123456789012:user/alice", "arn:aws:iam::123456789012:role/operators"]
-    iam_role_path                = "/qsb/runtime/"
-    iam_permissions_boundary_arn = "arn:aws:iam::123456789012:policy/qsb/bootstrap/qsb-runtime-boundary"
+    runpod_endpoint_id    = "abcdefghij1234"
+    runpod_api_key_secret = "qsb-runpod"
+    grinder_image         = "ghcr.io/starknet-innovation/qsb-app-grinder@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+    grinder_commit        = jsondecode(file("../src/pqb-core/provenance.json")).commit
   }
-  assert {
-    condition     = jsondecode(aws_iam_role.operator_reconcile.assume_role_policy).Statement[0].Condition.Bool["aws:MultiFactorAuthPresent"] == "true" && aws_iam_role.operator_reconcile.path == var.iam_role_path && aws_iam_role.operator_reconcile.permissions_boundary == var.iam_permissions_boundary_arn
-    error_message = "Human MFA and the administrator boundary remain required."
+  override_data {
+    target = data.google_secret_manager_secret.runpod[0]
+    values = { replication = [{ auto = [{ customer_managed_encryption = [] }], user_managed = [] }] }
   }
-  assert {
-    condition     = toset(flatten([for s in jsondecode(aws_iam_role_policy.operator_reconcile.policy).Statement : s.Action])) == toset(["dynamodb:GetItem", "dynamodb:PutItem", "states:StartExecution"]) && alltrue([for s in slice(jsondecode(aws_iam_role_policy.operator_reconcile.policy).Statement, 0, 2) : s.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"] == ["OWNER#*"] && s.Condition.Null["dynamodb:LeadingKeys"] == "false"])
-    error_message = "The operator can reconcile OWNER records and restart the coordinator, never read the provider key, submit paid jobs or write system/outpoint rows."
-  }
-  assert {
-    condition = jsonencode(jsondecode(aws_iam_role.operator_reconcile.assume_role_policy).Statement) == jsonencode([{
-      Effect = "Allow", Principal = { AWS = sort(tolist(var.operator_principal_arns)) }, Action = "sts:AssumeRole", Condition = { Bool = { "aws:MultiFactorAuthPresent" = "true" } }
-    }])
-    error_message = "Only the exact configured principals with MFA may assume the operator role."
-  }
-  assert {
-    condition = jsonencode(jsondecode(aws_iam_role_policy.operator_reconcile.policy).Statement) == jsonencode([
-      { Sid = "ReadOwnedRecords", Effect = "Allow", Action = ["dynamodb:GetItem"], Resource = "arn:aws:dynamodb:${var.region}:${var.aws_account_id}:table/${aws_dynamodb_table.records.name}", Condition = { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["OWNER#*"] }, Null = { "dynamodb:LeadingKeys" = "false" } } },
-      { Sid = "ReconcileOwnedJobAndAudit", Effect = "Allow", Action = ["dynamodb:PutItem"], Resource = "arn:aws:dynamodb:${var.region}:${var.aws_account_id}:table/${aws_dynamodb_table.records.name}", Condition = { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["OWNER#*"] }, Null = { "dynamodb:LeadingKeys" = "false" } } },
-      { Sid = "StartCoordinator", Effect = "Allow", Action = ["states:StartExecution"], Resource = local.workflow_arn }
-    ])
-    error_message = "Operator statements must retain exact actions, effects, resources and conditions, with or without a provider."
-  }
-
+  expect_failures = [data.google_secret_manager_secret.runpod[0]]
 }
-run "operator_without_provider" {
+run "operator_scope" {
   command = plan
-  variables { network = "mainnet" }
+  variables { operator_members = ["user:alice@example.org", "group:operators@example.org"] }
   assert {
-    condition     = length(jsondecode(aws_iam_role_policy.operator_reconcile.policy).Statement) == 3
-    error_message = "The operator role holds the same three statements without a provider."
+    condition     = toset([for g in google_project_iam_member.operator : "${g.role} ${g.member}"]) == toset(flatten([for m in var.operator_members : ["projects/qsb-app/roles/qsbOperatorRecords ${m}", "roles/workflows.invoker ${m}", "roles/logging.viewer ${m}", "roles/serviceusage.serviceUsageConsumer ${m}"]]))
+    error_message = "Operators may reconcile records by key, restart the workflow and read logs, nothing more."
+  }
+  assert {
+    condition     = length(google_secret_manager_secret_iam_member.operator_runpod) == 0
+    error_message = "Without a provider, operators read no secret."
   }
 }
-run "reject_operator_wildcard" {
+run "reject_operator_service_account" {
   command = plan
-  variables {
-    network                 = "mainnet"
-    operator_principal_arns = ["arn:aws:iam::123456789012:user/*"]
-  }
-  expect_failures = [var.operator_principal_arns]
+  variables { operator_members = ["serviceAccount:qsb-api@qsb-app.iam.gserviceaccount.com"] }
+  expect_failures = [var.operator_members]
+}
+run "reject_operator_public" {
+  command = plan
+  variables { operator_members = ["allUsers"] }
+  expect_failures = [var.operator_members]
 }
 run "reject_operator_empty" {
   command = plan
-  variables {
-    network                 = "mainnet"
-    operator_principal_arns = []
-  }
-  expect_failures = [var.operator_principal_arns]
+  variables { operator_members = [] }
+  expect_failures = [var.operator_members]
 }
 
 run "service_fee_default_off" {
   command = plan
-  variables { network = "mainnet" }
   assert {
-    condition     = length(data.aws_kms_public_key.service_fee) == 0 && !contains(keys(aws_lambda_function.api.environment[0].variables), "QSB_SERVICE_FEE_PUBLIC_KEY")
+    condition     = length(data.google_kms_crypto_key.service_fee) == 0 && length(data.google_kms_crypto_key_version.service_fee) == 0 && !anytrue([for e in google_cloud_run_v2_service.app["api"].template[0].containers[0].env : e.name == "QSB_SERVICE_FEE_PUBLIC_KEY"])
     error_message = "Without service_fee_enabled, nothing reads the fee key and the API offers no fee."
   }
 }
 run "service_fee_public_key_only" {
   command = plan
   variables {
-    network             = "mainnet"
     service_fee_enabled = true
+    service_fee_signers = ["user:signer@example.org"]
   }
   assert {
-    condition     = aws_lambda_function.api.environment[0].variables.QSB_SERVICE_FEE_PUBLIC_KEY == data.aws_kms_public_key.service_fee[0].public_key && !contains(keys(aws_lambda_function.coordinator.environment[0].variables), "QSB_SERVICE_FEE_PUBLIC_KEY") && !strcontains(join(" ", [aws_iam_role_policy.records["api"].policy, aws_iam_role_policy.start.policy, aws_iam_role_policy.coordinator_records.policy]), "kms:") && !output.transactions_enabled && !output.exact_submit_enabled
-    error_message = "Only the API receives the fee key, as its public key; no role gets a KMS permission, and the fee activates nothing."
+    condition     = { for e in google_cloud_run_v2_service.app["api"].template[0].containers[0].env : e.name => e.value }.QSB_SERVICE_FEE_PUBLIC_KEY == "MFYwEAYHKoZIzj0CAQYFK4EEAAoDQgAEmJwLdstWOXH9yb7zHsBsNWDzJJ1u6eXYPFdiVZbgX29jH00Fs65Rh3buCHVadwPmSy68MlR1BN4LVaFC1OzfgA==" && !anytrue([for e in google_cloud_run_v2_service.app["coordinator"].template[0].containers[0].env : e.name == "QSB_SERVICE_FEE_PUBLIC_KEY"]) && !output.transactions_enabled && !output.exact_submit_enabled
+    error_message = "Only the API receives the fee key, as its base64 DER public key; the fee activates nothing."
   }
+}
+run "reject_service_fee_other_signer" {
+  command = plan
+  variables {
+    service_fee_enabled = true
+    service_fee_signers = ["user:signer@example.org"]
+  }
+  override_data {
+    target = data.google_kms_crypto_key_iam_policy.service_fee[0]
+    values = { policy_data = "{\"bindings\":[{\"role\":\"roles/cloudkms.signer\",\"members\":[\"user:signer@example.org\",\"serviceAccount:qsb-api@qsb-app.iam.gserviceaccount.com\"]}]}" }
+  }
+  expect_failures = [data.google_kms_crypto_key_iam_policy.service_fee[0]]
+}
+run "reject_service_fee_missing_signer" {
+  command = plan
+  variables {
+    service_fee_enabled = true
+    service_fee_signers = ["user:signer@example.org", "user:second@example.org"]
+  }
+  expect_failures = [data.google_kms_crypto_key_iam_policy.service_fee[0]]
+}
+run "reject_service_fee_custom_role" {
+  command = plan
+  variables {
+    service_fee_enabled = true
+    service_fee_signers = ["user:signer@example.org"]
+  }
+  override_data {
+    target = data.google_kms_crypto_key_iam_policy.service_fee[0]
+    values = { policy_data = "{\"bindings\":[{\"role\":\"roles/cloudkms.signer\",\"members\":[\"user:signer@example.org\"]},{\"role\":\"projects/qsb-app/roles/signAnything\",\"members\":[\"user:other@example.org\"]}]}" }
+  }
+  expect_failures = [data.google_kms_crypto_key_iam_policy.service_fee[0]]
+}
+run "reject_service_fee_without_signers" {
+  command = plan
+  variables { service_fee_enabled = true }
+  expect_failures = [data.google_kms_crypto_key_iam_policy.service_fee[0]]
+}
+run "reject_service_fee_wrong_algorithm" {
+  command = plan
+  variables {
+    service_fee_enabled = true
+    service_fee_signers = ["user:signer@example.org"]
+  }
+  override_data {
+    target = data.google_kms_crypto_key.service_fee[0]
+    values = { id = "projects/qsb-app/locations/europe-west2/keyRings/qsb/cryptoKeys/service-fee", purpose = "ASYMMETRIC_SIGN", version_template = [{ algorithm = "EC_SIGN_P256_SHA256", protection_level = "HSM" }] }
+  }
+  expect_failures = [data.google_kms_crypto_key.service_fee[0]]
 }
 run "miner_credential_default_off" {
   command = plan
-  variables { network = "mainnet" }
   assert {
-    condition     = length(aws_iam_role_policy.miner_credential) == 0 && !contains(keys(aws_lambda_function.api.environment[0].variables), "SLIPSTREAM_SECRET_ARN") && !contains(keys(aws_lambda_function.coordinator.environment[0].variables), "SLIPSTREAM_SECRET_ARN")
-    error_message = "Without a configured secret, no role may read a miner credential and no Lambda receives one."
+    condition     = length(google_secret_manager_secret_iam_member.miner_credential) == 0 && length([for s in google_cloud_run_v2_service.app : s if anytrue([for e in s.template[0].containers[0].env : e.name == "SLIPSTREAM_SECRET"])]) == 0
+    error_message = "Without a configured secret, nobody may read a miner credential and no service receives one."
   }
 }
 run "miner_credential_api_only" {
   command = plan
-  variables {
-    network               = "mainnet"
-    slipstream_secret_arn = "arn:aws:secretsmanager:eu-west-2:123456789012:secret:qsb/slipstream-AbC123"
+  variables { slipstream_secret = "qsb-slipstream" }
+  assert {
+    condition     = length(google_secret_manager_secret_iam_member.miner_credential) == 1 && google_secret_manager_secret_iam_member.miner_credential[0].member == google_service_account.runtime["api"].member && google_secret_manager_secret_iam_member.miner_credential[0].role == "roles/secretmanager.secretAccessor" && google_secret_manager_secret_iam_member.miner_credential[0].secret_id == data.google_secret_manager_secret.slipstream[0].id
+    error_message = "The miner credential grant must be exactly secretAccessor on the configured secret, for the API only."
   }
   assert {
-    condition = length(aws_iam_role_policy.miner_credential) == 1 && jsonencode(jsondecode(aws_iam_role_policy.miner_credential[0].policy).Statement) == jsonencode([
-      { Effect = "Allow", Action = "secretsmanager:GetSecretValue", Resource = var.slipstream_secret_arn, Condition = { ArnLike = { "lambda:SourceFunctionArn" = "arn:aws:lambda:${var.region}:${var.aws_account_id}:function:${aws_lambda_function.api.function_name}" } } }
-    ])
-    error_message = "The miner credential grant must be exactly GetSecretValue on the configured secret, from the API function only."
-  }
-  assert {
-    condition     = aws_lambda_function.api.environment[0].variables.SLIPSTREAM_SECRET_ARN == var.slipstream_secret_arn && !contains(keys(aws_lambda_function.coordinator.environment[0].variables), "SLIPSTREAM_SECRET_ARN") && !output.transactions_enabled && !output.exact_submit_enabled
+    condition     = { for e in google_cloud_run_v2_service.app["api"].template[0].containers[0].env : e.name => e.value }.SLIPSTREAM_SECRET == "projects/qsb-app/secrets/qsb-slipstream/versions/latest" && !anytrue([for e in google_cloud_run_v2_service.app["coordinator"].template[0].containers[0].env : e.name == "SLIPSTREAM_SECRET"]) && !output.transactions_enabled && !output.exact_submit_enabled
     error_message = "Only the API receives the miner credential reference, and configuring it activates nothing."
   }
 }
 run "reject_miner_credential_other_secret" {
   command = plan
-  variables {
-    network               = "mainnet"
-    slipstream_secret_arn = "arn:aws:secretsmanager:eu-west-2:123456789012:secret:qsb/other-AbC123"
-  }
-  expect_failures = [var.slipstream_secret_arn]
-}
-run "reject_miner_credential_other_account" {
-  command = plan
-  variables {
-    network               = "mainnet"
-    slipstream_secret_arn = "arn:aws:secretsmanager:eu-west-2:210987654321:secret:qsb/slipstream-AbC123"
-  }
-  expect_failures = [var.slipstream_secret_arn]
-}
-run "reject_miner_credential_other_region" {
-  command = plan
-  variables {
-    network               = "mainnet"
-    slipstream_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:qsb/slipstream-AbC123"
-  }
-  expect_failures = [var.slipstream_secret_arn]
-}
-run "reject_miner_credential_legacy_region" {
-  command = plan
-  variables {
-    network               = "mainnet"
-    slipstream_secret_arn = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:qsb/slipstream-AbC123"
-  }
-  expect_failures = [var.slipstream_secret_arn]
+  variables { slipstream_secret = "qsb-runpod" }
+  expect_failures = [var.slipstream_secret]
 }
 run "reject_runpod_secret_other_secret" {
   command = plan
-  variables {
-    network                   = "mainnet"
-    runpod_api_key_secret_arn = "arn:aws:secretsmanager:eu-west-2:123456789012:secret:qsb/slipstream-AbC123"
-  }
-  expect_failures = [var.runpod_api_key_secret_arn]
+  variables { runpod_api_key_secret = "qsb-slipstream" }
+  expect_failures = [var.runpod_api_key_secret]
 }
-run "reject_runpod_secret_wildcard" {
+run "reject_runpod_secret_resource_name" {
   command = plan
-  variables {
-    network                   = "mainnet"
-    runpod_api_key_secret_arn = "arn:aws:secretsmanager:eu-west-2:123456789012:secret:qsb/runpod-*"
-  }
-  expect_failures = [var.runpod_api_key_secret_arn]
-}
-run "reject_runpod_secret_other_account" {
-  command = plan
-  variables {
-    network                   = "mainnet"
-    runpod_api_key_secret_arn = "arn:aws:secretsmanager:eu-west-2:210987654321:secret:qsb/runpod-AbC123"
-  }
-  expect_failures = [var.runpod_api_key_secret_arn]
-}
-run "reject_runpod_secret_other_region" {
-  command = plan
-  variables {
-    network                   = "mainnet"
-    runpod_api_key_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:qsb/runpod-AbC123"
-  }
-  expect_failures = [var.runpod_api_key_secret_arn]
+  variables { runpod_api_key_secret = "projects/qsb-app/secrets/qsb-runpod" }
+  expect_failures = [var.runpod_api_key_secret]
 }
 run "reject_runpod_endpoint_url" {
   command = plan
-  variables {
-    network            = "mainnet"
-    runpod_endpoint_id = "https://api.runpod.ai/v2/abcdefghij1234"
-  }
+  variables { runpod_endpoint_id = "https://api.runpod.ai/v2/abcdefghij1234" }
   expect_failures = [var.runpod_endpoint_id]
 }
 run "reject_grinder_image_tag" {
   command = plan
-  variables {
-    network       = "mainnet"
-    grinder_image = "ghcr.io/starknet-innovation/qsb-app-grinder:latest"
-  }
+  variables { grinder_image = "ghcr.io/starknet-innovation/qsb-app-grinder:latest" }
   expect_failures = [var.grinder_image]
 }
 run "reject_grinder_image_other_repository" {
   command = plan
-  variables {
-    network       = "mainnet"
-    grinder_image = "ghcr.io/starknet-innovation/qsb-solver@sha256:1111111111111111111111111111111111111111111111111111111111111111"
-  }
+  variables { grinder_image = "ghcr.io/starknet-innovation/qsb-solver@sha256:1111111111111111111111111111111111111111111111111111111111111111" }
   expect_failures = [var.grinder_image]
 }
 run "reject_grinder_commit_other_than_the_pin" {
   command = plan
-  variables {
-    network        = "mainnet"
-    grinder_commit = "0000000000000000000000000000000000000000"
-  }
+  variables { grinder_commit = "0000000000000000000000000000000000000000" }
   expect_failures = [var.grinder_commit]
 }
 run "reject_partial_compute_without_grinder_commit" {
   command = plan
   variables {
-    network                   = "mainnet"
-    runpod_endpoint_id        = "abcdefghij1234"
-    runpod_api_key_secret_arn = "arn:aws:secretsmanager:eu-west-2:123456789012:secret:qsb/runpod-AbC123"
-    grinder_image             = "ghcr.io/starknet-innovation/qsb-app-grinder@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+    runpod_endpoint_id    = "abcdefghij1234"
+    runpod_api_key_secret = "qsb-runpod"
+    grinder_image         = "ghcr.io/starknet-innovation/qsb-app-grinder@sha256:1111111111111111111111111111111111111111111111111111111111111111"
   }
   expect_failures = [terraform_data.release]
 }
 run "reject_partial_compute_without_endpoint" {
   command = plan
   variables {
-    network                   = "mainnet"
-    runpod_api_key_secret_arn = "arn:aws:secretsmanager:eu-west-2:123456789012:secret:qsb/runpod-AbC123"
-    grinder_image             = "ghcr.io/starknet-innovation/qsb-app-grinder@sha256:1111111111111111111111111111111111111111111111111111111111111111"
-    grinder_commit            = jsondecode(file("../src/pqb-core/provenance.json")).commit
+    runpod_api_key_secret = "qsb-runpod"
+    grinder_image         = "ghcr.io/starknet-innovation/qsb-app-grinder@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+    grinder_commit        = jsondecode(file("../src/pqb-core/provenance.json")).commit
   }
   expect_failures = [terraform_data.release]
 }
-run "freeze_throttles_every_function" {
+run "instances_bound_concurrency" {
   command = plan
-  variables {
-    network            = "mainnet"
-    lambda_concurrency = 0
-  }
   assert {
-    condition     = aws_lambda_function.api.reserved_concurrent_executions == 0 && aws_lambda_function.coordinator.reserved_concurrent_executions == 0
-    error_message = "A freeze must throttle every application function, so nothing writes the records table."
+    condition     = alltrue([for s in google_cloud_run_v2_service.app : s.template[0].max_instance_request_concurrency == 1 && s.template[0].scaling[0].max_instance_count == var.max_instances && s.scaling[0].scaling_mode == "AUTOMATIC"])
+    error_message = "Each service serves one request per instance on at most max_instances instances."
   }
 }
-run "reject_negative_concurrency" {
+run "freeze_stops_every_service" {
   command = plan
   variables {
-    network            = "mainnet"
-    lambda_concurrency = -1
+    max_instances              = 0
+    webhook_dispatcher_enabled = true
   }
-  expect_failures = [var.lambda_concurrency]
+  assert {
+    condition     = length(google_cloud_run_v2_service.app) == 3 && alltrue([for s in google_cloud_run_v2_service.app : s.scaling[0].scaling_mode == "MANUAL" && s.scaling[0].manual_instance_count == 0 && length(s.template[0].scaling) == 0])
+    error_message = "A freeze must scale every service to zero instances, so nothing writes the records."
+  }
+}
+run "reject_negative_instances" {
+  command = plan
+  variables { max_instances = -1 }
+  expect_failures = [var.max_instances]
 }
 run "region_is_pinned" {
   command = plan
-  variables { network = "mainnet" }
   assert {
-    condition     = terraform_data.region_pin.triggers_replace == "eu-west-2"
-    error_message = "The state must be pinned to its region, so a region change can't replan the stack elsewhere."
+    condition     = terraform_data.region_pin.triggers_replace == "qsb-app/europe-west2"
+    error_message = "The state must be pinned to its project and region, so a change can't replan the stack elsewhere."
   }
 }
 run "reject_malformed_region" {
   command = plan
-  variables {
-    network = "mainnet"
-    region  = "London"
-  }
+  variables { region = "London" }
   expect_failures = [var.region]
 }
 run "exact_submit_default_off" {
   command = plan
-  variables { network = "mainnet" }
   assert {
-    condition     = !output.exact_submit_enabled && aws_lambda_function.api.environment[0].variables.QSB_EXACT_SUBMIT_ENABLED == "false"
+    condition     = !output.exact_submit_enabled && { for e in google_cloud_run_v2_service.app["api"].template[0].containers[0].env : e.name => e.value }.QSB_EXACT_SUBMIT_ENABLED == "false"
     error_message = "The exact submit switch must default off."
   }
 }
 run "exact_submit_explicit_switch" {
   command = plan
-  variables {
-    network              = "mainnet"
-    exact_submit_enabled = true
-  }
+  variables { exact_submit_enabled = true }
   assert {
-    condition     = !output.exact_submit_enabled && aws_lambda_function.api.environment[0].variables.QSB_EXACT_SUBMIT_ENABLED == "true" && !output.transactions_enabled
+    condition     = !output.exact_submit_enabled && { for e in google_cloud_run_v2_service.app["api"].template[0].containers[0].env : e.name => e.value }.QSB_EXACT_SUBMIT_ENABLED == "true" && !output.transactions_enabled
     error_message = "A submit request cannot enable the effective submit output while mainnet is disabled."
   }
 }
 run "api_keys_default_off" {
   command = plan
-  variables { network = "mainnet" }
   assert {
-    condition     = aws_lambda_function.api.environment[0].variables.QSB_API_KEYS_ENABLED == "false" && !contains(keys(aws_lambda_function.coordinator.environment[0].variables), "QSB_API_KEYS_ENABLED")
-    error_message = "API keys must default off, on the API Lambda only."
+    condition     = { for e in google_cloud_run_v2_service.app["api"].template[0].containers[0].env : e.name => e.value }.QSB_API_KEYS_ENABLED == "false" && !anytrue([for e in google_cloud_run_v2_service.app["coordinator"].template[0].containers[0].env : e.name == "QSB_API_KEYS_ENABLED"])
+    error_message = "API keys must default off, on the API service only."
   }
 }
 run "api_keys_explicit_switch" {
   command = plan
-  variables {
-    network          = "mainnet"
-    api_keys_enabled = true
-  }
+  variables { api_keys_enabled = true }
   assert {
-    condition     = aws_lambda_function.api.environment[0].variables.QSB_API_KEYS_ENABLED == "true" && !contains(keys(aws_lambda_function.coordinator.environment[0].variables), "QSB_API_KEYS_ENABLED") && !output.transactions_enabled && !output.exact_submit_enabled && aws_lambda_function.api.environment[0].variables.QSB_MAINNET_ENABLED == "false" && aws_lambda_function.api.environment[0].variables.QSB_EXACT_SUBMIT_ENABLED == "false"
-    error_message = "The API key switch reaches only the API Lambda and changes no mainnet switch."
+    condition     = { for e in google_cloud_run_v2_service.app["api"].template[0].containers[0].env : e.name => e.value }.QSB_API_KEYS_ENABLED == "true" && !anytrue([for e in google_cloud_run_v2_service.app["coordinator"].template[0].containers[0].env : e.name == "QSB_API_KEYS_ENABLED"]) && !output.transactions_enabled && !output.exact_submit_enabled && { for e in google_cloud_run_v2_service.app["api"].template[0].containers[0].env : e.name => e.value }.QSB_MAINNET_ENABLED == "false" && { for e in google_cloud_run_v2_service.app["api"].template[0].containers[0].env : e.name => e.value }.QSB_EXACT_SUBMIT_ENABLED == "false"
+    error_message = "The API key switch reaches only the API service and changes no mainnet switch."
   }
 }
 run "mainnet_defaults_off" {
   command = plan
-  variables { network = "mainnet" }
   assert {
-    condition     = !output.transactions_enabled && aws_lambda_function.api.environment[0].variables.QSB_MAINNET_ENABLED == "false" && aws_lambda_function.coordinator.environment[0].variables.QSB_MAINNET_ENABLED == "false"
+    condition     = !output.transactions_enabled && { for e in google_cloud_run_v2_service.app["api"].template[0].containers[0].env : e.name => e.value }.QSB_MAINNET_ENABLED == "false" && { for e in google_cloud_run_v2_service.app["coordinator"].template[0].containers[0].env : e.name => e.value }.QSB_MAINNET_ENABLED == "false"
     error_message = "Both mainnet entry points must default disabled."
   }
 }
 run "mainnet_on_submit_off" {
   command = plan
-  variables {
-    network         = "mainnet"
-    mainnet_enabled = true
-  }
+  variables { mainnet_enabled = true }
   assert {
-    condition     = output.transactions_enabled && !output.exact_submit_enabled && aws_lambda_function.api.environment[0].variables.QSB_MAINNET_ENABLED == "true" && aws_lambda_function.coordinator.environment[0].variables.QSB_MAINNET_ENABLED == "true"
+    condition     = output.transactions_enabled && !output.exact_submit_enabled && { for e in google_cloud_run_v2_service.app["api"].template[0].containers[0].env : e.name => e.value }.QSB_MAINNET_ENABLED == "true" && { for e in google_cloud_run_v2_service.app["coordinator"].template[0].containers[0].env : e.name => e.value }.QSB_MAINNET_ENABLED == "true"
     error_message = "Funding and search must share the mainnet switch without enabling submission."
   }
 }
 run "mainnet_and_submit_on" {
   command = plan
   variables {
-    network              = "mainnet"
     mainnet_enabled      = true
     exact_submit_enabled = true
   }
@@ -550,60 +609,49 @@ run "mainnet_and_submit_on" {
 }
 run "owner_limits_default_off" {
   command = plan
-  variables { network = "mainnet" }
   assert {
-    condition     = length([for key in concat(keys(aws_lambda_function.api.environment[0].variables), keys(aws_lambda_function.coordinator.environment[0].variables)) : key if startswith(key, "QSB_OWNER_")]) == 0
-    error_message = "Unset owner limits must add nothing to either Lambda environment."
+    condition     = length([for s in google_cloud_run_v2_service.app : s if anytrue([for e in s.template[0].containers[0].env : startswith(e.name, "QSB_OWNER_")])]) == 0
+    error_message = "Unset owner limits must add nothing to any service environment."
   }
 }
 run "owner_limits_api_and_coordinator_only" {
   command = plan
   variables {
-    network               = "mainnet"
-    owner_allowlist       = ["bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", "bc1qexamplepartner0000000000"]
-    owner_max_active_jobs = 2
-    owner_max_gpu_seconds = 26880
+    owner_allowlist            = ["bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", "bc1qexamplepartner0000000000"]
+    owner_max_active_jobs      = 2
+    owner_max_gpu_seconds      = 26880
+    webhook_dispatcher_enabled = true
   }
   assert {
     condition = alltrue([
-      for env in [aws_lambda_function.api.environment[0].variables, aws_lambda_function.coordinator.environment[0].variables] :
-      env.QSB_OWNER_ALLOWLIST == "bc1qexamplepartner0000000000,bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4" && env.QSB_OWNER_MAX_ACTIVE_JOBS == "2" && env.QSB_OWNER_MAX_GPU_SECONDS == "26880"
-    ]) && !output.transactions_enabled && !output.exact_submit_enabled
+      for name in ["api", "coordinator"] :
+      { for e in google_cloud_run_v2_service.app[name].template[0].containers[0].env : e.name => e.value }.QSB_OWNER_ALLOWLIST == "bc1qexamplepartner0000000000,bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4" && { for e in google_cloud_run_v2_service.app[name].template[0].containers[0].env : e.name => e.value }.QSB_OWNER_MAX_ACTIVE_JOBS == "2" && { for e in google_cloud_run_v2_service.app[name].template[0].containers[0].env : e.name => e.value }.QSB_OWNER_MAX_GPU_SECONDS == "26880"
+    ]) && !anytrue([for e in google_cloud_run_v2_service.app["webhooks"].template[0].containers[0].env : startswith(e.name, "QSB_OWNER_")]) && !output.transactions_enabled && !output.exact_submit_enabled
     error_message = "Owner limits reach the API and coordinator only, and setting them activates nothing."
   }
   assert {
-    condition     = jsondecode(aws_iam_role_policy.coordinator_records.policy).Statement[0].Action == ["dynamodb:GetItem"] && jsondecode(aws_iam_role_policy.coordinator_records.policy).Statement[1].Action == ["dynamodb:PutItem"] && length(jsondecode(aws_iam_role_policy.coordinator_records.policy).Statement) == 2
-    error_message = "Owner limits need no new coordinator grant: its budget row is an OWNER# PutItem."
+    condition     = google_project_iam_member.records["coordinator"].role == "projects/qsb-app/roles/qsbCoordinatorRecords"
+    error_message = "Owner limits need no new coordinator grant: its budget row is a records write."
   }
 }
 run "reject_owner_allowlist_separator" {
   command = plan
-  variables {
-    network         = "mainnet"
-    owner_allowlist = ["bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4,bc1qexamplepartner0000000000"]
-  }
+  variables { owner_allowlist = ["bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4,bc1qexamplepartner0000000000"] }
   expect_failures = [var.owner_allowlist]
 }
 run "reject_owner_active_jobs_fraction" {
   command = plan
-  variables {
-    network               = "mainnet"
-    owner_max_active_jobs = 1.5
-  }
+  variables { owner_max_active_jobs = 1.5 }
   expect_failures = [var.owner_max_active_jobs]
 }
 run "reject_owner_active_jobs_unsafe_integer" {
   command = plan
-  variables {
-    network               = "mainnet"
-    owner_max_active_jobs = 9007199254740992
-  }
+  variables { owner_max_active_jobs = 9007199254740992 }
   expect_failures = [var.owner_max_active_jobs]
 }
 run "reject_owner_gpu_seconds_below_one_submission" {
   command = plan
   variables {
-    network               = "mainnet"
     owner_max_gpu_seconds = jsondecode(file("../server/gpu-spend.json")).maxInitSeconds + ceil(jsondecode(file("../server/gpu-spend.json")).executionTimeoutMs / 1000) + jsondecode(file("../server/gpu-spend.json")).maxIdleSeconds - 1
   }
   expect_failures = [var.owner_max_gpu_seconds]
@@ -611,98 +659,65 @@ run "reject_owner_gpu_seconds_below_one_submission" {
 run "owner_gpu_seconds_one_submission" {
   command = plan
   variables {
-    network               = "mainnet"
     owner_max_gpu_seconds = jsondecode(file("../server/gpu-spend.json")).maxInitSeconds + ceil(jsondecode(file("../server/gpu-spend.json")).executionTimeoutMs / 1000) + jsondecode(file("../server/gpu-spend.json")).maxIdleSeconds
   }
   assert {
-    condition     = aws_lambda_function.coordinator.environment[0].variables.QSB_OWNER_MAX_GPU_SECONDS == tostring(local.submission_reservation_seconds)
+    condition     = { for e in google_cloud_run_v2_service.app["coordinator"].template[0].containers[0].env : e.name => e.value }.QSB_OWNER_MAX_GPU_SECONDS == tostring(local.submission_reservation_seconds)
     error_message = "One submission's reservation is the smallest owner budget."
   }
 }
 run "reject_owner_allowlist_over_environment_room" {
   command = plan
-  variables {
-    network         = "mainnet"
-    owner_allowlist = [for i in range(60) : format("bc1q%038d", i)]
-  }
+  variables { owner_allowlist = [for i in range(60) : format("bc1q%038d", i)] }
   expect_failures = [var.owner_allowlist]
 }
-run "owner_allowlist_within_environment_room" {
+run "owner_allowlist_within_bound" {
   command = plan
-  variables {
-    network         = "mainnet"
-    owner_allowlist = [for i in range(58) : format("bc1q%038d", i)]
-  }
+  variables { owner_allowlist = [for i in range(58) : format("bc1q%038d", i)] }
   assert {
-    condition     = length(aws_lambda_function.coordinator.environment[0].variables.QSB_OWNER_ALLOWLIST) <= 2500 && length(split(",", aws_lambda_function.api.environment[0].variables.QSB_OWNER_ALLOWLIST)) == 58
-    error_message = "A list within the bound reaches both Lambdas whole."
+    condition     = length(split(",", { for e in google_cloud_run_v2_service.app["api"].template[0].containers[0].env : e.name => e.value }.QSB_OWNER_ALLOWLIST)) == 58 && length({ for e in google_cloud_run_v2_service.app["coordinator"].template[0].containers[0].env : e.name => e.value }.QSB_OWNER_ALLOWLIST) <= 2500
+    error_message = "A list within the bound reaches both services whole."
   }
 }
 
 run "reject_manifest_solver_override" {
   command = plan
-  variables {
-    network             = "mainnet"
-    build_manifest_path = ".build/test-bad-solver.json"
-  }
+  variables { build_manifest_path = ".build/test-bad-solver.json" }
   expect_failures = [terraform_data.release]
 }
 
 run "webhook_dispatcher_default_off" {
   command = plan
-  variables { network = "mainnet" }
   assert {
-    condition     = length(aws_lambda_function.webhooks) == 0 && length(aws_lambda_function_event_invoke_config.webhooks) == 0 && length(aws_scheduler_schedule.webhooks) == 0 && length(aws_iam_role.webhook_schedule) == 0 && length(aws_iam_role_policy.webhook_schedule) == 0 && length(aws_iam_role_policy.webhook_records) == 0 && toset(keys(aws_iam_role.lambda)) == toset(["api", "coordinator"])
-    error_message = "With the switch off, no dispatcher, invoke setting, schedule or role is planned."
+    condition     = !contains(keys(google_cloud_run_v2_service.app), "webhooks") && !contains(keys(google_service_account.runtime), "webhooks") && length(google_service_account.scheduler) == 0 && length(google_cloud_scheduler_job.webhooks) == 0 && length(google_cloud_run_v2_service_iam_member.webhooks_invoker) == 0 && !contains(keys(google_project_iam_member.records), "webhooks")
+    error_message = "With the switch off, no dispatcher, schedule or service account is planned."
   }
   assert {
-    condition = length(aws_dynamodb_table.records.global_secondary_index) == 1 && alltrue([
-      for index in aws_dynamodb_table.records.global_secondary_index : index.name == "webhook-due" && index.projection_type == "KEYS_ONLY" && length(coalesce(index.non_key_attributes, [])) == 0 && jsonencode([for key in index.key_schema : [key.attribute_name, key.key_type]]) == jsonencode([["webhookQueue", "HASH"], ["webhookDueAt", "RANGE"]])
-    ]) && toset([for a in aws_dynamodb_table.records.attribute : "${a.name}:${a.type}"]) == toset(["pk:S", "sk:S", "webhookQueue:S", "webhookDueAt:N"]) && aws_dynamodb_table.records.deletion_protection_enabled && aws_dynamodb_table.records.point_in_time_recovery[0].enabled
-    error_message = "The keys-only due-delivery index is the table's only index whatever the switch, so a query of it returns no hook, secret or event; the table stays protected."
+    condition     = contains(keys(google_firestore_index.records), "webhook_due")
+    error_message = "The due-delivery index exists whatever the switch."
   }
 }
 run "webhook_dispatcher_enabled" {
   command = plan
-  variables {
-    network                      = "mainnet"
-    webhook_dispatcher_enabled   = true
-    iam_role_path                = "/qsb/runtime/"
-    iam_permissions_boundary_arn = "arn:aws:iam::123456789012:policy/qsb/bootstrap/qsb-runtime-boundary"
+  variables { webhook_dispatcher_enabled = true }
+  assert {
+    condition     = google_cloud_scheduler_job.webhooks[0].schedule == "*/5 * * * *" && google_cloud_scheduler_job.webhooks[0].retry_config[0].retry_count == 0 && google_cloud_scheduler_job.webhooks[0].http_target[0].uri == google_cloud_run_v2_service.app["webhooks"].uri && google_cloud_scheduler_job.webhooks[0].http_target[0].oidc_token[0].service_account_email == google_service_account.scheduler[0].email && google_cloud_scheduler_job.webhooks[0].http_target[0].body == base64encode("{}") && google_cloud_scheduler_job.webhooks[0].http_target[0].headers["Content-Type"] == "application/json" && length(google_cloud_scheduler_job.webhooks[0].http_target[0].oauth_token) == 0
+    error_message = "Every 5 minutes the schedule calls the dispatcher as its own service account, with an empty JSON object and no retry."
   }
   assert {
-    condition     = aws_scheduler_schedule.webhooks[0].name == "qsb-test-webhooks" && aws_scheduler_schedule.webhooks[0].schedule_expression == "rate(5 minutes)" && aws_scheduler_schedule.webhooks[0].flexible_time_window[0].mode == "OFF" && aws_scheduler_schedule.webhooks[0].target[0].arn == "arn:aws:lambda:eu-west-2:123456789012:function:${aws_lambda_function.webhooks[0].function_name}" && aws_scheduler_schedule.webhooks[0].target[0].retry_policy[0].maximum_retry_attempts == 0 && try(aws_scheduler_schedule.webhooks[0].target[0].input, null) == null && length(aws_scheduler_schedule.webhooks[0].target[0].dead_letter_config) == 0 && length(aws_scheduler_schedule.webhooks[0].target[0].sqs_parameters) == 0 && length(aws_scheduler_schedule.webhooks[0].target[0].ecs_parameters) == 0
-    error_message = "Every 5 minutes the schedule invokes the dispatcher, with no input, no retry, no dead-letter queue and no target parameters."
+    condition     = google_cloud_run_v2_service_iam_member.webhooks_invoker[0].member == google_service_account.scheduler[0].member && google_cloud_run_v2_service_iam_member.webhooks_invoker[0].role == "roles/run.invoker" && google_cloud_run_v2_service.app["webhooks"].ingress == "INGRESS_TRAFFIC_INTERNAL_ONLY" && !google_cloud_run_v2_service.app["webhooks"].invoker_iam_disabled
+    error_message = "Only the schedule's service account may invoke the private dispatcher."
   }
   assert {
-    condition     = aws_lambda_function_event_invoke_config.webhooks[0].function_name == aws_lambda_function.webhooks[0].function_name && aws_lambda_function_event_invoke_config.webhooks[0].maximum_retry_attempts == 0 && aws_lambda_function_event_invoke_config.webhooks[0].maximum_event_age_in_seconds == 300 && try(aws_lambda_function_event_invoke_config.webhooks[0].qualifier, null) == null && length(aws_lambda_function_event_invoke_config.webhooks[0].destination_config) == 0
-    error_message = "Lambda doesn't retry a failed dispatcher run (the next scheduled run does), and sends its results nowhere."
+    condition     = google_project_iam_member.records["webhooks"].role == "projects/qsb-app/roles/qsbWebhookRecords" && google_project_iam_member.records["webhooks"].member == google_service_account.runtime["webhooks"].member && google_cloud_run_v2_service.app["webhooks"].template[0].timeout == "120s" && { for e in google_cloud_run_v2_service.app["webhooks"].template[0].containers[0].env : e.name => e.value }.QSB_REQUEST_TIMEOUT_SECONDS == "120" && { for e in google_cloud_run_v2_service.app["webhooks"].template[0].containers[0].env : e.name => e.value }.QSB_HANDLER_BUDGET_SECONDS == tostring(jsondecode(file("../server/handler-budgets.json")).webhooks) && 120 - jsondecode(file("../server/handler-budgets.json")).webhooks >= jsondecode(file("../server/handler-budgets.json")).minQueueWaitSeconds && !google_cloud_run_v2_service.app["webhooks"].template[0].containers[0].resources[0].cpu_idle && google_cloud_scheduler_job.webhooks[0].attempt_deadline == "125s" && google_cloud_run_v2_service.app["webhooks"].template[0].scaling[0].max_instance_count == 1 && google_cloud_run_v2_service.app["webhooks"].template[0].max_instance_request_concurrency == 1
+    error_message = "The dispatcher reaches records through its own role, runs one request at a time with its CPU kept, and its request timeout and the schedule's deadline exceed its handler budget by at least minQueueWaitSeconds."
   }
   assert {
-    condition = jsonencode(jsondecode(aws_iam_role.webhook_schedule[0].assume_role_policy).Statement) == jsonencode([
-      { Effect = "Allow", Principal = { Service = "scheduler.amazonaws.com" }, Action = "sts:AssumeRole", Condition = { StringEquals = { "aws:SourceAccount" = var.aws_account_id } } }
-      ]) && jsonencode(jsondecode(aws_iam_role_policy.webhook_schedule[0].policy).Statement) == jsonencode([
-      { Effect = "Allow", Action = "lambda:InvokeFunction", Resource = "arn:aws:lambda:eu-west-2:123456789012:function:qsb-test-webhooks" }
-    ])
-    error_message = "Only EventBridge Scheduler in this account can use the schedule role, and it can only invoke the dispatcher."
+    condition     = toset([for e in google_cloud_run_v2_service.app["webhooks"].template[0].containers[0].env : e.name]) == toset(["GOOGLE_CLOUD_PROJECT", "FIRESTORE_DATABASE", "RECORDS_COLLECTION", "QSB_SERVICE", "QSB_REQUEST_TIMEOUT_SECONDS", "QSB_HANDLER_BUDGET_SECONDS"]) && { for e in google_cloud_run_v2_service.app["webhooks"].template[0].containers[0].env : e.name => e.value }.QSB_SERVICE == "webhooks"
+    error_message = "The dispatcher gets only the records: no mainnet, workflow, compute or credential setting."
   }
   assert {
-    condition = jsonencode(jsondecode(aws_iam_role_policy.webhook_records[0].policy).Statement) == jsonencode([
-      { Sid = "FindDueOwners", Effect = "Allow", Action = ["dynamodb:Query"], Resource = "arn:aws:dynamodb:eu-west-2:123456789012:table/qsb-test-records/index/webhook-due" },
-      { Sid = "ReadWriteWebhookRows", Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:PutItem"], Condition = { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["WEBHOOK#*"] }, Null = { "dynamodb:LeadingKeys" = "false" } }, Resource = "arn:aws:dynamodb:eu-west-2:123456789012:table/qsb-test-records" }
-    ])
-    error_message = "The dispatcher may only query the due-delivery index and read and write WEBHOOK# rows: no job, vault, intent, event or reservation row."
-  }
-  assert {
-    condition     = toset(keys(aws_iam_role.lambda)) == toset(["api", "coordinator", "webhooks"]) && alltrue([for role in concat(values(aws_iam_role.lambda), aws_iam_role.webhook_schedule) : role.path == "/qsb/runtime/" && role.permissions_boundary == var.iam_permissions_boundary_arn]) && contains(keys(aws_iam_role_policy.logs), "webhooks") && contains(keys(aws_cloudwatch_metric_alarm.lambda_errors), "webhooks") && contains(keys(aws_cloudwatch_log_group.lambda), "webhooks") && !contains(keys(aws_iam_role_policy.records), "webhooks")
-    error_message = "Both new roles keep the runtime path and boundary; the dispatcher gets logs and an error alarm, and not the API's record grant."
-  }
-  assert {
-    condition     = aws_lambda_function.webhooks[0].function_name == "qsb-test-webhooks" && aws_lambda_function.webhooks[0].handler == "index.handler" && aws_lambda_function.webhooks[0].timeout == 60 && aws_lambda_function.webhooks[0].reserved_concurrent_executions == 1 && aws_lambda_function.webhooks[0].environment[0].variables == tomap({ TABLE_NAME = aws_dynamodb_table.records.name })
-    error_message = "The dispatcher runs one at a time and gets only the table name: no mainnet, workflow, compute or credential setting."
-  }
-  assert {
-    condition     = length(aws_dynamodb_table.records.global_secondary_index) == 1 && jsonencode(jsondecode(aws_iam_role_policy.coordinator_records.policy).Statement) == jsonencode([for s in jsondecode(file("policies/coordinator-records.json")) : merge(s, { Resource = "arn:aws:dynamodb:eu-west-2:123456789012:table/qsb-test-records" })]) && jsonencode(jsondecode(aws_iam_role_policy.records["api"].policy).Statement) == jsonencode([for s in jsondecode(file("policies/app-records.json")) : merge(s, { Resource = "arn:aws:dynamodb:eu-west-2:123456789012:table/qsb-test-records" })]) && !output.transactions_enabled && !output.exact_submit_enabled && aws_lambda_function.api.environment[0].variables.QSB_MAINNET_ENABLED == "false" && aws_lambda_function.coordinator.environment[0].variables.QSB_MAINNET_ENABLED == "false"
-    error_message = "Enabling the dispatcher adds no index and changes no API or coordinator grant and no mainnet switch."
+    condition     = google_project_iam_member.records["api"].role == "projects/qsb-app/roles/qsbApiRecords" && google_project_iam_member.records["coordinator"].role == "projects/qsb-app/roles/qsbCoordinatorRecords" && !output.transactions_enabled && !output.exact_submit_enabled && contains(keys(google_monitoring_alert_policy.service_errors), "webhooks")
+    error_message = "Enabling the dispatcher changes no API or coordinator grant and no mainnet switch, and adds its error alert."
   }
 }

@@ -12,20 +12,14 @@ vi.mock("../src/lib/releases/registry.generated", async () => {
   const { servedFixture, otherFixture } = await import("./solver-fixture");
   return { default: [servedFixture, otherFixture] };
 });
-vi.mock("@aws-sdk/client-secrets-manager", () => ({
-  GetSecretValueCommand: class {},
-  SecretsManagerClient: class {
-    send = mocks.secret;
+vi.mock("@google-cloud/secret-manager", () => ({
+  SecretManagerServiceClient: class {
+    accessSecretVersion = mocks.secret;
   },
 }));
-vi.mock("@aws-sdk/client-sfn", () => ({
-  StartExecutionCommand: class {
-    constructor(
-      public input: { name: string; input: string; stateMachineArn: string },
-    ) {}
-  },
-  SFNClient: class {
-    send = mocks.workflow;
+vi.mock("@google-cloud/workflows", () => ({
+  ExecutionsClient: class {
+    createExecution = mocks.workflow;
   },
 }));
 vi.mock("../server/network", async (original) => ({
@@ -49,13 +43,12 @@ import {
 } from "../server/reconcile-submission";
 
 const required = {
-  TABLE_NAME: "dummy-table",
-  AWS_REGION: "us-east-1",
+  RECORDS_COLLECTION: "records",
+  GOOGLE_CLOUD_PROJECT: "qsb-test",
   RUNPOD_ENDPOINT_ID: "ep0synthetic01",
-  RUNPOD_API_KEY_SECRET_ARN:
-    "arn:aws:secretsmanager:eu-west-2:000000000000:secret:synthetic-runpod-key",
+  RUNPOD_API_KEY_SECRET: "projects/qsb-test/secrets/synthetic-runpod-key/versions/latest",
   QSB_GRINDER_IMAGE: `ghcr.io/starknet-innovation/qsb-app-grinder@sha256:${"a".repeat(64)}`,
-  WORKFLOW_ARN: "dummy-workflow",
+  WORKFLOW_NAME: "projects/qsb-test/locations/europe-west2/workflows/qsb-withdrawal",
   QSB_NETWORK: "mainnet",
   QSB_MAINNET_ENABLED: "true",
   QSB_OWNER_MAX_ACTIVE_JOBS: "off",
@@ -72,6 +65,7 @@ const args = [
 ];
 // A synthetic key in the shape the provider accepts; it must never reach the CLI's output.
 const KEY = "synthetic_test_key_0123456789abcdef";
+const KEY_VERSION = [{ payload: { data: new TextEncoder().encode(KEY) } }];
 const identity = {
   endpointId: required.RUNPOD_ENDPOINT_ID,
   requestToken: "00000000-0000-4000-8000-000000000001",
@@ -117,12 +111,12 @@ afterEach(() => {
 
 it.each(
   Object.entries({
-    TABLE_NAME: "TableNameRequired",
-    AWS_REGION: "AwsRegionRequired",
+    RECORDS_COLLECTION: "RecordsCollectionRequired",
+    GOOGLE_CLOUD_PROJECT: "GoogleCloudProjectRequired",
     RUNPOD_ENDPOINT_ID: "RunpodEndpointRequired",
-    RUNPOD_API_KEY_SECRET_ARN: "RunpodApiKeySecretRequired",
+    RUNPOD_API_KEY_SECRET: "RunpodApiKeySecretRequired",
     QSB_GRINDER_IMAGE: "GrinderImageRequired",
-    WORKFLOW_ARN: "WorkflowArnRequired",
+    WORKFLOW_NAME: "WorkflowNameRequired",
     QSB_NETWORK: "QsbNetworkRequired",
     QSB_OWNER_MAX_ACTIVE_JOBS: "OwnerMaxActiveJobsRequired",
   }),
@@ -132,7 +126,7 @@ it.each(
     const env: NodeJS.ProcessEnv = {
       PATH: process.env.PATH,
       ...required,
-      AWS_EC2_METADATA_DISABLED: "true",
+      METADATA_SERVER_DETECTION: "none",
     };
     delete env[name];
     const result = spawnSync(
@@ -198,10 +192,10 @@ it("prints the polling refusal reason, exits nonzero and preserves the attached 
   for (const [key, value] of Object.entries(required)) vi.stubEnv(key, value);
   await store.put({ pk: "OWNER#owner", sk: "JOB#job", version: 0, job: unknownJob("owner", "job", "2026-09-25T00:00:00.000Z") });
   await seedVault("OWNER#owner");
-  mocks.secret.mockResolvedValue({ SecretString: KEY });
-  mocks.workflow.mockRejectedValue(
-    Object.assign(new Error(), { name: "ExecutionAlreadyExists" }),
-  );
+  mocks.secret.mockResolvedValue(KEY_VERSION);
+  // This job's revision after the reconciliation already has its execution.
+  await store.put({ pk: "OWNER#owner", sk: "WORKFLOW#job#r4", version: 1, execution: "projects/p/locations/l/workflows/w/executions/e1" });
+  mocks.workflow.mockRejectedValue(new Error("must not start a second execution"));
   const status = vi.spyOn(RunpodServerless.prototype, "status").mockResolvedValue({
     id: "provider-1",
     status: "IN_PROGRESS",
@@ -230,7 +224,7 @@ it.each(["400", "499"])(
       pk = `OWNER#${owner}`;
     await store.put({ pk, sk: "JOB#job", version: 0, job: unknownJob(owner, "job", new Date().toISOString()) });
     await seedVault(pk);
-    mocks.secret.mockResolvedValue({ SecretString: KEY });
+    mocks.secret.mockResolvedValue(KEY_VERSION);
     vi.spyOn(RunpodServerless.prototype, "health").mockResolvedValue({
       provider: "runpod-serverless",
       endpointId: required.RUNPOD_ENDPOINT_ID,
@@ -295,7 +289,7 @@ it.each([undefined, "", " ", "TRUE", "1", "false ", " true", "enabled"])(
     const env: NodeJS.ProcessEnv = {
       PATH: process.env.PATH,
       ...required,
-      AWS_EC2_METADATA_DISABLED: "true",
+      METADATA_SERVER_DETECTION: "none",
     };
     if (value === undefined) delete env.QSB_MAINNET_ENABLED;
     else env.QSB_MAINNET_ENABLED = value;
@@ -333,7 +327,7 @@ it.each(["testnet4", "regtest"])("refuses QSB_NETWORK=%s", (network) => {
   expect(reconciliationEnvironmentError({ ...required, QSB_NETWORK: network })).toBe("QsbNetworkInvalid");
 });
 
-it("restarts a recorded paid job after its STANDARD execution closes under a new audited name", async () => {
+it("restarts a recorded paid job after its execution closes, at a new audited revision", async () => {
   for (const [key, value] of Object.entries(required)) vi.stubEnv(key, value);
   const owner = "recorded-owner",
     pk = `OWNER#${owner}`;
@@ -367,17 +361,13 @@ it("restarts a recorded paid job after its STANDARD execution closes under a new
     jobId: job.id,
   };
   await store.put(reservation);
-  mocks.secret.mockResolvedValue({ SecretString: KEY });
-  // AWS Standard semantics: a closed name rejects even identical input.
-  const closedNames = new Set(["recorded-job-r3"]);
-  const starts: { name: string; input: string; stateMachineArn: string }[] = [];
-  mocks.workflow.mockImplementation(async (command) => {
-    if (closedNames.has(command.input.name))
-      throw Object.assign(new Error("closed execution"), {
-        name: "ExecutionAlreadyExists",
-      });
-    starts.push(command.input);
-    return { executionArn: "test-new-execution" };
+  mocks.secret.mockResolvedValue(KEY_VERSION);
+  // The recorded revision's execution started once and has closed: its claim stays.
+  await store.put({ pk, sk: "WORKFLOW#recorded-job#r3", version: 0 });
+  const starts: unknown[] = [];
+  mocks.workflow.mockImplementation(async (request) => {
+    starts.push(request);
+    return [{ name: `${required.WORKFLOW_NAME}/executions/test-new-execution` }];
   });
   vi.spyOn(RunpodServerless.prototype, "status").mockResolvedValue({
     id: "provider-1",
@@ -399,11 +389,15 @@ it("restarts a recorded paid job after its STANDARD execution closes under a new
   });
   expect(starts).toEqual([
     {
-      name: "recorded-job-r4",
-      stateMachineArn: required.WORKFLOW_ARN,
-      input: JSON.stringify({ owner, jobId: job.id, revision: 4 }),
+      parent: required.WORKFLOW_NAME,
+      execution: { argument: JSON.stringify({ owner, jobId: job.id, revision: 4 }) },
     },
   ]);
+  // The new revision's claim names the execution it started.
+  expect(await store.get(pk, "WORKFLOW#recorded-job#r4")).toMatchObject({
+    version: 1,
+    execution: `${required.WORKFLOW_NAME}/executions/test-new-execution`,
+  });
   const stored = (await store.get(pk, "JOB#recorded-job"))!.job as Job;
   expect(stored).toEqual({
     ...job,
@@ -476,7 +470,7 @@ describe("through the provider's HTTP API", () => {
     (store as import("../server/store").MemoryStore).rows.clear();
     await store.put({ pk, sk: "JOB#job", version: 0, job: unknownJob(owner, "job", startedAt) });
     await seedVault(pk);
-    mocks.secret.mockResolvedValue({ SecretString: KEY });
+    mocks.secret.mockResolvedValue(KEY_VERSION);
     mocks.workflow.mockReset();
     const before = structuredClone([...(store as import("../server/store").MemoryStore).rows]);
     const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
@@ -558,7 +552,7 @@ describe("owner active-withdrawal limit", () => {
     await seedVault(pk);
     await store.put({ pk, sk: "JOB#other", version: 0, job: { id: "other", status: "searching" } });
     vi.spyOn(RunpodServerless.prototype, "status").mockResolvedValue({ id: "provider-1", status: "IN_PROGRESS" });
-    mocks.workflow.mockReset().mockResolvedValue({ executionArn: "test-execution" });
+    mocks.workflow.mockReset().mockResolvedValue([{ name: "test-execution" }]);
   }
   const reconcile = async (limit: string) => {
     for (const [key, value] of Object.entries({ ...required, QSB_OWNER_MAX_ACTIVE_JOBS: limit }))

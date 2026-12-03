@@ -32,7 +32,7 @@ import {
 } from "../src/lib/model";
 import { JOB_STATUSES, withdrawalPhaseSchema } from "../src/lib/withdrawal-machine";
 import { NETWORK_ID } from "../src/lib/network";
-import { BODY_HASH_HEADER, CREDENTIAL_HEADER } from "../src/lib/session";
+import { CREDENTIAL_HEADER } from "../src/lib/session";
 import { coordinatorSolvedResultSchema } from "../src/mainnet/coordinatorResult";
 import { slipstreamRatesSchema } from "./providers";
 import { serviceFeeQuoteSchema } from "../src/lib/service-fee";
@@ -391,7 +391,6 @@ const configResponse = z.object({
     "Whether API keys are switched on for this deployment.",
   ),
   billing: z.literal("not_configured"),
-  awsRegion: z.string(),
   maxBtc: z.null(),
   withdrawalDeadline: z.null(),
   computeBudget: z.null(),
@@ -596,7 +595,9 @@ export const unreachedErrorSites: Record<string, string> = {
 const writes = source(
   [
     "store.ts | put",
-    "store.ts | atomicPut",
+    "store.ts | checkAtomicWrites",
+    "store.ts | transaction",
+    "store.ts | untilAborted",
     "store.ts | delete",
   ],
   { 409: ["state_conflict"] },
@@ -1493,11 +1494,6 @@ const parameter = (
   return { name, in: where, required, description, schema: json };
 };
 
-/** CloudFront origin access control in front of the API's function URL refuses a POST without it. */
-const bodyHash = describe(
-  z.string().regex(/^[a-f0-9]{64}$/),
-  "The hex SHA-256 of the exact request body bytes; an empty body hashes the empty string. CloudFront origin access control to the API's Lambda function URL requires it; the API itself doesn't check it.",
-);
 const securityOf = (auth: ReturnType<typeof routeAuth>) =>
   auth.kind === "none"
     ? {}
@@ -1537,7 +1533,6 @@ function operation(route: ApiRoute) {
       parameter(name, "query", false, schema),
     ),
     ...(keyed ? [parameter("Idempotency-Key", "header", false, idempotencyKey)] : []),
-    ...(route.method === "post" ? [parameter(BODY_HASH_HEADER, "header", true, bodyHash)] : []),
   ];
   const errors = routeErrors(route);
   const statuses = Object.keys(errors).map(Number) as ErrorStatus[];
@@ -1595,13 +1590,13 @@ export function openApiDocument() {
       title: "QSB Vault API",
       version: packageJson.version,
       description: [
-        "The QSB Vault server's JSON API: `createApp` in `server/app.ts`, as `server/lambda.ts` serves it on Bitcoin mainnet.",
+        "The QSB Vault server's JSON API: `createApp` in `server/app.ts`, as `server/cloud-run.ts` serves it on Bitcoin mainnet.",
         "",
         "Paths are relative to a server: `/v1` is the stable prefix, which the mainnet webapp uses; `/api` is the same API, kept as a compatibility alias.",
         "",
         "The server coordinates; it holds no secret. QSB state generation, the recovery backup, deposit signing and withdrawal assembly run on the client.",
         "",
-        `Send the credential in \`${CREDENTIAL_HEADER}\` (see the security schemes), and on every POST, \`${BODY_HASH_HEADER}\`: the hex SHA-256 of the exact body bytes (of the empty string for a POST without a body), which CloudFront origin access control to a Lambda function URL requires. The API itself doesn't check it.`,
+        `Send the credential in \`${CREDENTIAL_HEADER}\` (see the security schemes).`,
         "",
         "Every error is JSON with an `error` message and a stable `code` (`ApiErrorCode`). A route that doesn't exist returns a plain-text 404.",
         "",
@@ -1665,7 +1660,7 @@ export function openApiDocument() {
             "2. Sign `message` with the address's key, as a BIP-322 signature.",
             `3. \`POST ${pathOf("verifyChallenge")}\` with the \`id\` and the \`signature\`. The response has the \`token\`.`,
             "",
-            `Send \`${CREDENTIAL_HEADER}: Bearer <token>\`. CloudFront origin access control replaces \`Authorization\` with its own signature, so \`Authorization: Bearer <token>\` works only against a server that isn't behind CloudFront, such as the local one. A session lasts ${duration(SESSION_SECONDS)} and is bound to the signing address and this deployment's network. After that, requests return \`session_expired\`; sign in again.`,
+            `Send \`${CREDENTIAL_HEADER}: Bearer <token>\`. Without that header, the API reads \`Authorization: Bearer <token>\`. A session lasts ${duration(SESSION_SECONDS)} and is bound to the signing address and this deployment's network. After that, requests return \`session_expired\`; sign in again.`,
           ].join("\n"),
         },
         apiKey: {

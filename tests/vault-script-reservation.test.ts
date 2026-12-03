@@ -3,9 +3,9 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as btc from "@scure/btc-signer";
 import { hex } from "@scure/base";
-import { DynamoDBDocumentClient, ScanCommand } from "@aws-sdk/lib-dynamodb";
 import { createApp } from "../server/app";
-import { Conflict, DynamoStore, MemoryStore, scriptReservation, type AtomicWrite, type Row } from "../server/store";
+import { Conflict, FirestoreStore, MemoryStore, scriptReservation, type AtomicWrite, type Row } from "../server/store";
+import { FakeFirestore, grpcError } from "./firestore-fake";
 import { Esplora } from "../server/chain";
 import type { Slipstream } from "../server/providers";
 import { backfillScriptReservations } from "../server/script-reservations";
@@ -186,7 +186,7 @@ describe("POST /api/vaults registers each script once on the deployment", () => 
   });
 
   it("answers a lost race it can't attribute yet with state_conflict, and the retry with vault_script_registered", async () => {
-    // DynamoDB's TransactionConflict: the winner's transaction is still in flight, so its
+    // Firestore's ABORTED: the winner's transaction is still in flight, so its
     // reservation isn't readable when the loser looks.
     const store = new MemoryStore();
     const f = await fixture(store);
@@ -377,42 +377,38 @@ describe("the operator's script-reservation backfill", () => {
       duplicates: [{ vault: legacy.id, heldBy: newer.id }],
       unsettled: [],
     });
-    // DynamoDB's answer to a PutItem on an item a transaction still holds: nothing to read yet.
+    // Firestore's answer to a create on a document a transaction still holds: nothing to read yet.
     const other = new MemoryStore();
     const pending = vaultFor(owners[0], script());
     await unreserved(other, pending);
     // A later row on the same script is unsettled too, not a duplicate of a vault that holds nothing.
     const twin = older(vaultFor(owners[1], pending), "2099-01-01T00:00:00.000Z");
     await unreserved(other, twin);
-    vi.spyOn(other, "put").mockRejectedValueOnce(Object.assign(new Error("in flight"), { name: "TransactionConflictException" }));
+    vi.spyOn(other, "put").mockRejectedValueOnce(grpcError(10, "ABORTED: in flight"));
     expect(await backfillScriptReservations(other, await other.vaultRows(), true)).toMatchObject({
       reserved: 0,
       duplicates: [],
       unsettled: [pending.id, twin.id],
     });
     // Any other failure stops the run.
-    vi.spyOn(other, "put").mockRejectedValueOnce(Object.assign(new Error("denied"), { name: "AccessDeniedException" }));
+    vi.spyOn(other, "put").mockRejectedValueOnce(grpcError(7, "denied"));
     await expect(backfillScriptReservations(other, await other.vaultRows(), true)).rejects.toThrow("denied");
   });
 
-  it("scans every page of the table for vault rows, with consistent reads", async () => {
+  it("reads every owner's vault rows from Firestore, and nothing else", async () => {
     const vault: Row = { pk: "OWNER#a", sk: "VAULT#1", version: 0 };
-    const send = vi
-      .spyOn(DynamoDBDocumentClient.prototype, "send")
-      .mockResolvedValueOnce({ Items: [vault], LastEvaluatedKey: { pk: "OWNER#a", sk: "VAULT#1" } } as never)
-      .mockResolvedValueOnce({ Items: [{ pk: "OWNER#a", sk: "JOB#1", version: 0 }] } as never);
-    expect(await new DynamoStore("qsb-test-records").vaultRows()).toEqual([vault]);
-    const scans = send.mock.calls.map(([command]) => (command as ScanCommand).input);
-    expect(scans.map((input) => input.ExclusiveStartKey)).toEqual([undefined, { pk: "OWNER#a", sk: "VAULT#1" }]);
-    expect(scans.every((input) => input.ConsistentRead && input.TableName === "qsb-test-records")).toBe(true);
+    const store = new FirestoreStore(new FakeFirestore().asDatabase(), "records");
+    await store.put(vault);
+    await store.put({ pk: "OWNER#a", sk: "JOB#1", version: 0 });
+    expect(await store.vaultRows()).toEqual([vault]);
   });
 
   it.each([
-    [{ AWS_REGION: "eu-west-2", QSB_NETWORK: "mainnet" }, [], "TableNameRequired"],
-    [{ TABLE_NAME: "qsb-test-records", QSB_NETWORK: "mainnet" }, [], "AwsRegionRequired"],
-    [{ TABLE_NAME: "qsb-test-records", AWS_REGION: "eu-west-2" }, [], "MainnetEnvironmentRequired"],
-    [{ TABLE_NAME: "qsb-test-records", AWS_REGION: "eu-west-2", QSB_NETWORK: "mainnet" }, ["--force"], "InvalidOptions"],
-  ])("the CLI refuses before touching the table: %o %o", (env, args, reason) => {
+    [{ GOOGLE_CLOUD_PROJECT: "qsb-test", QSB_NETWORK: "mainnet" }, [], "RecordsCollectionRequired"],
+    [{ RECORDS_COLLECTION: "records", QSB_NETWORK: "mainnet" }, [], "GoogleCloudProjectRequired"],
+    [{ RECORDS_COLLECTION: "records", GOOGLE_CLOUD_PROJECT: "qsb-test" }, [], "MainnetEnvironmentRequired"],
+    [{ RECORDS_COLLECTION: "records", GOOGLE_CLOUD_PROJECT: "qsb-test", QSB_NETWORK: "mainnet" }, ["--force"], "InvalidOptions"],
+  ])("the CLI refuses before touching the records: %o %o", (env, args, reason) => {
     const result = spawnSync(process.execPath, ["--import", "tsx", "scripts/reserve-vault-scripts.ts", ...args], {
       env: { PATH: process.env.PATH, ...env },
       encoding: "utf8",

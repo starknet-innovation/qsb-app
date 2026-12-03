@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DynamoDBDocumentClient, type TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
-import { canonicalReservationWrites, Conflict, DynamoStore, MemoryStore } from "../server/store";
+import { canonicalReservationWrites, Conflict, FirestoreStore, MemoryStore, recordDocumentId } from "../server/store";
+import { FakeFirestore } from "./firestore-fake";
 
 const txid = (byte: string) => byte.repeat(32);
 afterEach(() => vi.restoreAllMocks());
@@ -42,34 +42,25 @@ describe("outpoint reservations", () => {
     ).rejects.toThrow("ReservationAliasUnresolved");
   });
 
-  it("sends DynamoDB each write with its condition and nothing else", async () => {
-    const send = vi.spyOn(DynamoDBDocumentClient.prototype, "send").mockResolvedValue({} as never);
-    const store = new DynamoStore("records");
+  it("commits the job and its reservations in one Firestore transaction, each reservation create-only", async () => {
+    const db = new FakeFirestore();
+    const store = new FirestoreStore(db.asDatabase(), "records");
     const reservations = await canonicalReservationWrites(store, [
       { owner: "a", jobId: "j1", txid: txid("ab"), vout: 0 },
     ]);
-    const updated = { pk: "OWNER#a", sk: "JOB#j0", version: 2 };
-    const removed = { pk: "OWNER#a", sk: "INTENT#x", version: 5 };
-    await store.atomicPut([
-      { row: { pk: "OWNER#a", sk: "JOB#j1", version: 0 } },
-      { row: { pk: "OWNER#a", sk: "VAULT#v", version: 3 }, expected: 3, conditionOnly: true },
-      { row: updated, expected: 1 },
-      { row: removed, remove: true },
-      ...reservations,
-    ]);
+    const transaction = vi.spyOn(db, "runTransaction");
+    await store.atomicPut([{ row: { pk: "OWNER#a", sk: "JOB#j1", version: 0 } }, ...reservations]);
     // A lowercase txid needs no alias lookup: the only request is the transaction.
-    expect(send).toHaveBeenCalledTimes(1);
-    const version = (v: number) => ({
-      ConditionExpression: "#v = :v",
-      ExpressionAttributeNames: { "#v": "version" },
-      ExpressionAttributeValues: { ":v": v },
+    expect(db.calls.map((call) => call.op)).toEqual(["commit"]);
+    expect(transaction).toHaveBeenCalledOnce();
+    expect(db.documents("records").get(recordDocumentId(`OUTPOINT#${txid("ab")}:0`, "RESERVATION"))?.data).toMatchObject({
+      version: 0,
+      body: JSON.stringify(reservations[0]!.row),
     });
-    expect((send.mock.calls[0][0] as TransactWriteCommand).input.TransactItems).toEqual([
-      { Put: { TableName: "records", Item: { pk: "OWNER#a", sk: "JOB#j1", version: 0 }, ConditionExpression: "attribute_not_exists(pk)" } },
-      { ConditionCheck: { TableName: "records", Key: { pk: "OWNER#a", sk: "VAULT#v" }, ...version(3) } },
-      { Put: { TableName: "records", Item: updated, ...version(1) } },
-      { Delete: { TableName: "records", Key: { pk: "OWNER#a", sk: "INTENT#x" }, ...version(5) } },
-      { Put: { TableName: "records", Item: reservations[0]!.row, ConditionExpression: "attribute_not_exists(pk)" } },
-    ]);
+    // A second job for the same outpoint conflicts and writes nothing.
+    await expect(
+      store.atomicPut([{ row: { pk: "OWNER#b", sk: "JOB#j2", version: 0 } }, ...reservations]),
+    ).rejects.toBeInstanceOf(Conflict);
+    expect(await store.get("OWNER#b", "JOB#j2")).toBeUndefined();
   });
 });
