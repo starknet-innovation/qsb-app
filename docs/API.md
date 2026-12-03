@@ -122,7 +122,7 @@ In each browser, one tab per wallet does the checking, and none does while a tra
 
 ## Miner rates
 
-`GET /api/rates` returns MARA Slipstream's current quote unchanged: `market_rate` (the mempool priority rate), `multiplier`, `multiplier_discount_percent`, `discounted_multiplier`, `submit_fee_rate` (MARA's absolute floor), `slipstream_rate` and `effective_rate`, in sat/vB. When MARA can't be read it's 503 `miner_rate_unavailable`. The webapp and the SDK accept a deposit or withdrawal rate only at or above the higher of `slipstream_rate` and `submit_fee_rate`. They submit nothing while the quote lacks a positive `slipstream_rate` or a valid `submit_fee_rate`. `market_rate` isn't a minimum for a Slipstream submission.
+`GET /api/rates` returns MARA Slipstream's current quote: the rates `market_rate` (the mempool priority rate), `submit_fee_rate` (MARA's absolute floor), `slipstream_rate` and `effective_rate`, in sat/vB, and `multiplier`, `discounted_multiplier` and `multiplier_discount_percent`. When MARA can't be read it's 503 `miner_rate_unavailable`. The webapp and the SDK accept a deposit or withdrawal rate only at or above the higher of `slipstream_rate` and `submit_fee_rate`. They submit nothing while the quote lacks a positive `slipstream_rate` or a valid `submit_fee_rate`. `market_rate` isn't a minimum for a Slipstream submission.
 
 ## Service fee
 
