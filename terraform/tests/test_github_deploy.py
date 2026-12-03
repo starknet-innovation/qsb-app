@@ -187,6 +187,13 @@ class Summary(unittest.TestCase):
         recorded = {name for name, value in re.findall(r'^ {6,8}([a-z_]+) += (.+)$', record, re.M)
                     if re.search(r'\bvar\.%s\b' % name, value)}
         self.assertEqual(recorded, set(re.findall(r'\bvar\.([a-z_]+)', record)))
+        # The summary prints a shown value as it is, so only these are: switches, limits, the network's name, the
+        # public pqb commit and the two secrets' fixed names. Anything else is recorded as a count.
+        shown = record.split('shown = {')[1].split('}')[0]
+        self.assertEqual(set(re.findall(r'^\s+([a-z_]+) += ', shown, re.M)), {
+            'network', 'mainnet_enabled', 'exact_submit_enabled', 'api_keys_enabled', 'webhook_dispatcher_enabled',
+            'service_fee_enabled', 'max_instances', 'owner_max_active_jobs', 'owner_max_gpu_seconds', 'grinder_commit',
+            'runpod_api_key_secret', 'slipstream_secret'})
         # Set by the deploy itself (shown as the commit and the pushed image), only by tests, or pinned by
         # terraform_data.region_pin.
         self.assertEqual(variables - recorded, {'source_commit', 'app_image', 'build_manifest_path', 'project', 'region'})

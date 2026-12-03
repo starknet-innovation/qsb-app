@@ -170,9 +170,10 @@ def static_rules(root):
                 where = inside(match.start())
                 line = text[text.rfind('\n', 0, match.start()) + 1:text.find('\n', match.start())]
                 require(where in (('variable', 'variable', credential['variable']),
-                                  ('data', 'google_secret_manager_secret', credential['secret'].removeprefix('qsb-')),
-                                  # The record of applied settings, which holds the secret's name, never its value.
-                                  ('resource', 'terraform_data', 'deploy_settings'))
+                                  ('data', 'google_secret_manager_secret', credential['secret'].removeprefix('qsb-')))
+                        # The record of applied settings holds the secret's name, as a setting of that name.
+                        or (where == ('resource', 'terraform_data', 'deploy_settings')
+                            and re.fullmatch(r'\s*%s\s*=\s*var\.%s' % ((credential['variable'],) * 2), line))
                         or re.search(r'%s = "projects/\$\{var\.project\}/secrets/\$\{var\.%s\}/versions/latest"'
                                      % (credential['env'], credential['variable']), re.sub(r' +', ' ', line))
                         or re.search(r'var\.%s == ""' % credential['variable'], line)

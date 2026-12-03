@@ -231,7 +231,7 @@ locals {
 # compares the plan with (terraform/scripts/github_deploy.py): a `shown` value is printed before and after; an
 # `identifying` one only as how many values it has and whether they changed. source_commit, app_image and
 # build_manifest_path aren't tfvars settings: the deploy sets the first two and the third is for tests. project and
-# region aren't recorded either: terraform_data.region_pin refuses a change to them. It depends on
+# region aren't recorded either: terraform_data.region_pin refuses a change to them. This record depends on
 # every other resource, so an apply that fails part-way leaves the earlier record and the next plan still shows the
 # settings as changing.
 resource "terraform_data" "deploy_settings" {
