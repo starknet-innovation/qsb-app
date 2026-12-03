@@ -3,12 +3,12 @@ export function reconciliationEnvironmentError(
   env: NodeJS.ProcessEnv,
 ): string | undefined {
   const required = {
-    TABLE_NAME: "TableNameRequired",
-    AWS_REGION: "AwsRegionRequired",
+    RECORDS_COLLECTION: "RecordsCollectionRequired",
+    GOOGLE_CLOUD_PROJECT: "GoogleCloudProjectRequired",
     RUNPOD_ENDPOINT_ID: "RunpodEndpointRequired",
-    RUNPOD_API_KEY_SECRET_ARN: "RunpodApiKeySecretRequired",
+    RUNPOD_API_KEY_SECRET: "RunpodApiKeySecretRequired",
     QSB_GRINDER_IMAGE: "GrinderImageRequired",
-    WORKFLOW_ARN: "WorkflowArnRequired",
+    WORKFLOW_NAME: "WorkflowNameRequired",
     QSB_NETWORK: "QsbNetworkRequired",
   };
   for (const [name, reason] of Object.entries(required))

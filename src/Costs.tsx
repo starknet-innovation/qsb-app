@@ -12,7 +12,7 @@ export function CostDisclosure({ feeBtc, job, serviceFee }: { feeBtc?: string; j
     <dl className="cost-lines">
       <div><dt>Bitcoin miner fee</dt><dd>{feeBtc ? `${feeBtc} BTC · transaction amount, not a paid receipt` : "Not specified"}</dd></div>
       <div><dt>GPU search</dt><dd>Final cost unknown · no fixed-price quote</dd></div>
-      <div><dt>Service fee (AWS, support and margin)</dt><dd>{serviceFee
+      <div><dt>Service fee (cloud, support and margin)</dt><dd>{serviceFee
         ? `USD ${serviceFee.usd}, ${BigInt(serviceFee.sats).toLocaleString()} sats at ${serviceFee.btcUsd} USD/BTC · optional, paid in this deposit, not refundable`
         : "Not configured · not included in an estimate"}</dd></div>
       <div><dt>Separate MARA charge</dt><dd>Not confirmed · miner fees must not be counted twice</dd></div>

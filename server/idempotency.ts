@@ -21,7 +21,7 @@ export const idempotentPosts = [
 /** The Idempotency-Key header's value. */
 export const idempotencyKey = z.string().regex(/^[A-Za-z0-9_-]{8,128}$/);
 const retentionSeconds = 24 * 3600;
-/** Longer than the API Lambda's timeout (terraform/compute.tf), so a live request is never taken over. */
+/** Longer than the API service's request timeout (terraform/compute.tf), so a live request is never taken over. */
 export const leaseSeconds = 150;
 const sha256 = (value: string) =>
   createHash("sha256").update(value).digest("hex");
@@ -38,7 +38,7 @@ function settled(status: number, body: string) {
   }
 }
 
-/** store.get hides a row past expiresAt until DynamoDB's TTL deletes it; list returns it, so it can be replaced. */
+/** store.get hides a row past expiresAt until the store's TTL deletes it; list returns it, so it can be replaced. */
 async function stored(store: Store, pk: string, sk: string) {
   return (await store.list(pk, sk)).find((row) => row.sk === sk);
 }

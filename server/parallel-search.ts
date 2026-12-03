@@ -106,17 +106,23 @@ function remove(slots: SearchSlot[], slot: SearchSlot) {
   if (i >= 0) slots.splice(i, 1);
 }
 
-/** The time a tick has left before the coordinator Lambda times out. */
+/** The time a tick has left before its deadline, when the coordinator ends its process (server/cloud-run.ts). */
 export type TickClock = { remainingMs(): number };
 /** What one conditional database write may take, with the store client's retries. */
 export const WRITE_ALLOWANCE_MS = 5_000;
 /** What a tick keeps for its end: its final save, then the coordinator's event settle and margin. */
 export const TICK_END_RESERVE_MS = 13_000;
 /**
- * A paid POST starts only with this much time left: its reservation write, the POST itself, the
- * save of the provider's ID and the tick's end. A tick never times out between them on its own.
+ * The paid POST itself is sent only with this much time left, checked again just before it: the
+ * POST, the save of the provider's ID and the tick's end. The coordinator's process ends at its
+ * handler deadline (server/cloud-run.ts), so a tick that would overrun this never sends.
  */
-export const POST_NEEDS_MS = WRITE_ALLOWANCE_MS + RUNPOD_REQUEST_TIMEOUT_MS + WRITE_ALLOWANCE_MS + TICK_END_RESERVE_MS;
+export const SEND_NEEDS_MS = RUNPOD_REQUEST_TIMEOUT_MS + WRITE_ALLOWANCE_MS + TICK_END_RESERVE_MS;
+/**
+ * A paid submission starts only with this much time left: its reservation write, then what the
+ * POST needs (SEND_NEEDS_MS). A tick never times out between them on its own.
+ */
+export const POST_NEEDS_MS = WRITE_ALLOWANCE_MS + SEND_NEEDS_MS;
 /**
  * A status read starts only with time left for it and then a POST. It takes up to two provider
  * requests, one after the other: a status read the provider answers with 404 also reads the
@@ -313,7 +319,7 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
     if (!copy || !meterChunk(saved, copy, r)) return;
     await persistSaved();
   };
-  // A Runpod-side image change may precede the Lambda change. Check at most once per
+  // A Runpod-side image change may precede the coordinator's own image change. Check at most once per
   // tick, before settling its first eligible completion. Read failures leave it uncredited.
   let endpointImage: "checked" | "defer" | undefined;
   // Every chunk's status, read side by side and bounded by the tick's time. Each read status is
@@ -854,6 +860,13 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
       saved = structuredClone(job);
       assigned.add(attempt);
       endpointRoom -= 1;
+      // The reservation's writes may have taken the client's retries. Without time left for the
+      // POST, its save and the tick's end, nothing is sent: the slot stays without a provider ID,
+      // which the next tick pauses as an unknown submission for an operator. Identifiers only.
+      if (clock.remainingMs() < SEND_NEEDS_MS) {
+        console.error(JSON.stringify({ runpod: "submission_not_sent", requestToken: submit.identity.requestToken }));
+        break;
+      }
       const result = await submit();
       slot.runpodId = result.id;
       await persist();

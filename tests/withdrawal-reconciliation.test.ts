@@ -215,8 +215,14 @@ it("CLI requires explicit persistent mainnet environment without provider secret
   expect(
     withdrawalReconciliationEnvironmentError({
       QSB_NETWORK: "mainnet",
-      TABLE_NAME: "records",
-      AWS_REGION: "eu-west-1",
+      RECORDS_COLLECTION: "records",
+    }),
+  ).toBe("GoogleCloudProjectRequired");
+  expect(
+    withdrawalReconciliationEnvironmentError({
+      QSB_NETWORK: "mainnet",
+      RECORDS_COLLECTION: "records",
+      GOOGLE_CLOUD_PROJECT: "qsb-test",
     }),
   ).toBeUndefined();
 });
@@ -236,7 +242,7 @@ it("a changed job version prevents publishing an observation to the intent", asy
   await expect(reconcileWithdrawal(f.input)).rejects.toBeInstanceOf(Conflict);
   expect((await f.store.get(f.pk, "TX#" + f.job.txid))?.version).toBe(0);
 });
-it("accepts equivalent DynamoDB map key ordering but rejects changed manifest", async () => {
+it("accepts equivalent map key ordering but rejects changed manifest", async () => {
   const f = await fixture(),
     row = (await f.store.get(f.pk, "TX#" + f.job.txid))!;
   const reversed = Object.fromEntries(

@@ -1,15 +1,17 @@
 import * as btc from "@scure/btc-signer";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
-import { hex } from "@scure/base";
-import { GetPublicKeyCommand, KMSClient, SignCommand } from "@aws-sdk/client-kms";
+import { base64, hex } from "@scure/base";
+import { KeyManagementServiceClient } from "@google-cloud/kms";
 import { BITCOIN_NETWORK } from "../src/lib/network";
-import { kmsPublicKey } from "../src/lib/service-fee";
+import { kmsPublicKey, spkiBytes } from "../src/lib/service-fee";
 import { outputScript } from "../src/lib/transactions";
 
 /** Bitcoin Core's dust limit for its largest standard output type (P2PKH), so any destination is standard. */
 const DUST = 546n;
-/** The administrator-created fee key (ops/service-fee-key; the same alias in render.py and compute.tf). */
-export const SERVICE_FEE_KEY_ALIAS = "alias/qsb/service-fee";
+/** The fee key's Cloud KMS key version algorithm. */
+const FEE_KEY_ALGORITHM = "EC_SIGN_SECP256K1_SHA256";
+/** The same algorithm as the API's enum number, should a client return numbers. */
+const FEE_KEY_ALGORITHM_NUMBER = 31;
 const opts = { allowUnknownOutputs: true, allowUnknownInputs: true };
 
 /** The fee key: its compressed public key, and an ECDSA signature (DER) over a 32-byte digest. */
@@ -18,21 +20,32 @@ export type FeeKeySigner = {
   sign(digest: Uint8Array): Promise<Uint8Array>;
 };
 
-/** The KMS fee key. Signing needs kms:Sign, which its key policy gives only the named signer roles (signed in through IAM Identity Center). */
-export function kmsFeeKey(client = new KMSClient({}), keyId = SERVICE_FEE_KEY_ALIAS): FeeKeySigner {
+/** What the fee key needs from Cloud KMS. */
+export type FeeKeyClient = Pick<KeyManagementServiceClient, "getPublicKey" | "asymmetricSign">;
+
+/**
+ * The Cloud KMS fee key, by its key version's resource name
+ * (`projects/<p>/locations/<l>/keyRings/<r>/cryptoKeys/<k>/cryptoKeyVersions/<n>`). Signing needs
+ * cloudkms.cryptoKeyVersions.useToSign, which only the named signers hold on this key. Cloud KMS
+ * signs the 32-byte digest it's given (DER ECDSA); signSweep makes it low-S and verifies it.
+ */
+export function kmsFeeKey(keyVersion: string, client: FeeKeyClient = new KeyManagementServiceClient()): FeeKeySigner {
   return {
     async publicKey() {
-      const answer = await client.send(new GetPublicKeyCommand({ KeyId: keyId }));
-      if (answer.KeySpec !== "ECC_SECG_P256K1" || answer.KeyUsage !== "SIGN_VERIFY" || !answer.PublicKey)
-        throw new Error(`${keyId} isn't an ECC_SECG_P256K1 signing key.`);
-      return kmsPublicKey(answer.PublicKey);
+      const [answer] = await client.getPublicKey({ name: keyVersion });
+      if (
+        (answer.algorithm !== FEE_KEY_ALGORITHM && answer.algorithm !== FEE_KEY_ALGORITHM_NUMBER) ||
+        answer.name !== keyVersion ||
+        !answer.pem
+      )
+        throw new Error(`${keyVersion} isn't an ${FEE_KEY_ALGORITHM} key version.`);
+      return kmsPublicKey(spkiBytes(answer.pem));
     },
     async sign(digest) {
-      const answer = await client.send(
-        new SignCommand({ KeyId: keyId, Message: digest, MessageType: "DIGEST", SigningAlgorithm: "ECDSA_SHA_256" }),
-      );
-      if (!answer.Signature) throw new Error("KMS returned no signature.");
-      return answer.Signature;
+      if (digest.length !== 32) throw new Error("The fee key signs 32-byte digests only.");
+      const [answer] = await client.asymmetricSign({ name: keyVersion, digest: { sha256: digest } });
+      if (answer.name !== keyVersion || !answer.signature?.length) throw new Error("Cloud KMS returned no signature.");
+      return typeof answer.signature === "string" ? base64.decode(answer.signature) : new Uint8Array(answer.signature);
     },
   };
 }
@@ -76,7 +89,7 @@ export function buildSweep(utxos: FeeUtxo[], publicKey: Uint8Array, destination:
   return { tx, total, fee, amount, vsize };
 }
 
-/** A DER signature from KMS as Bitcoin needs it: low-S, checked against the key and digest. */
+/** A DER signature from Cloud KMS as Bitcoin needs it: low-S, checked against the key and digest. */
 function bitcoinSignature(der: Uint8Array, digest: Uint8Array, publicKey: Uint8Array): Uint8Array {
   let signature = secp256k1.Signature.fromBytes(der, "der");
   if (signature.hasHighS()) signature = new secp256k1.Signature(signature.r, secp256k1.Point.Fn.ORDER - signature.s);

@@ -42,7 +42,7 @@ it("keeps the deployment switch defaults off in Terraform and never hard-codes t
     expect(block, `variable "${name}" defaults to false`).toMatch(/^\s*default\s*=\s*false\s*$/m);
     expect(block).not.toMatch(/^\s*default\s*=\s*true\s*$/m);
   }
-  // Each Lambda environment name carries its own variable, never a literal and
+  // Each service environment name carries its own variable, never a literal and
   // never the other switch: enabling mainnet must not imply exact submission.
   const compute = readFileSync(new URL("../terraform/compute.tf", import.meta.url), "utf8");
   const wiring = { QSB_MAINNET_ENABLED: "mainnet_enabled", QSB_EXACT_SUBMIT_ENABLED: "exact_submit_enabled" } as const;

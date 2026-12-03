@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as btc from "@scure/btc-signer";
 import { createApp } from "../server/app";
-import { deployedApiApp } from "../server/lambda";
+import { deployedApiApp } from "../server/app";
 import { MemoryStore } from "../server/store";
 import { chain as defaultChain, Esplora } from "../server/chain";
 import { Slipstream, slipstream as defaultMiner } from "../server/providers";
@@ -39,7 +39,7 @@ async function seeded() {
   return store;
 }
 
-/** The deployed mainnet API, as server/lambda.ts builds it. Its switches keep their off defaults. */
+/** The deployed mainnet API, as server/cloud-run.ts serves it. Its switches keep their off defaults. */
 async function deployed() {
   const app = deployedApiApp(await seeded());
   return { app, submit: vi.spyOn(defaultMiner, "submit"), submitFunding: vi.spyOn(defaultMiner, "submitFunding") };
@@ -165,7 +165,7 @@ describe.each([
     expect(b).toEqual(a);
     expect(a.status).toBe(204);
     expect(new Map(a.headers).get("access-control-allow-headers")).toBe(
-      "Content-Type,X-Qsb-Authorization,x-amz-content-sha256,Authorization,Idempotency-Key",
+      "Content-Type,X-Qsb-Authorization,Authorization,Idempotency-Key",
     );
   });
 

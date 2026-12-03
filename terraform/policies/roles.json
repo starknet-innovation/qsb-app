@@ -1,0 +1,59 @@
+{
+  "customRoles": {
+    "qsbApiRecords": {
+      "title": "QSB API records",
+      "description": "The API service: read, query, create, update and delete records in the Firestore database.",
+      "permissions": [
+        "datastore.databases.get",
+        "datastore.databases.getMetadata",
+        "datastore.entities.create",
+        "datastore.entities.delete",
+        "datastore.entities.get",
+        "datastore.entities.list",
+        "datastore.entities.update"
+      ]
+    },
+    "qsbCoordinatorRecords": {
+      "title": "QSB coordinator records",
+      "description": "The coordinator service: read records by key and create or update them. No query, no delete.",
+      "permissions": [
+        "datastore.databases.get",
+        "datastore.databases.getMetadata",
+        "datastore.entities.create",
+        "datastore.entities.get",
+        "datastore.entities.update"
+      ]
+    },
+    "qsbWebhookRecords": {
+      "title": "QSB webhook dispatcher records",
+      "description": "The webhook dispatcher: query due deliveries, read records by key and create or update them. No delete.",
+      "permissions": [
+        "datastore.databases.get",
+        "datastore.databases.getMetadata",
+        "datastore.entities.create",
+        "datastore.entities.get",
+        "datastore.entities.list",
+        "datastore.entities.update"
+      ]
+    },
+    "qsbOperatorRecords": {
+      "title": "QSB operator records",
+      "description": "Human reconciliation: read, query, create and update records, and delete them to release a refused workflow claim. The reconcile CLI's slot claim queries an owner's jobs.",
+      "permissions": [
+        "datastore.databases.get",
+        "datastore.databases.getMetadata",
+        "datastore.entities.create",
+        "datastore.entities.delete",
+        "datastore.entities.get",
+        "datastore.entities.list",
+        "datastore.entities.update"
+      ]
+    }
+  },
+  "grantableProjectRoles": [
+    "roles/logging.logWriter",
+    "roles/logging.viewer",
+    "roles/serviceusage.serviceUsageConsumer",
+    "roles/workflows.invoker"
+  ]
+}

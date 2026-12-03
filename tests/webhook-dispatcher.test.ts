@@ -6,14 +6,13 @@ vi.mock("../server/webhooks", async (importOriginal) => {
   return { ...actual, deliverDue: vi.fn(actual.deliverDue) };
 });
 import { build } from "esbuild";
-import { DynamoDBDocumentClient, QueryCommand } from "@aws-sdk/lib-dynamodb";
-import { MemoryStore, type Row, type Store } from "../server/store";
+import { FirestoreStore, MemoryStore, type Row, type Store } from "../server/store";
+import { FakeFirestore } from "./firestore-fake";
 import type { OwnerEvent } from "../server/owner-events";
 import {
   LEASE_MS,
   RETRY_DELAYS_MS,
   ROUND_LIMIT,
-  WEBHOOK_DUE_INDEX,
   WEBHOOK_DUE_QUEUE,
   WEBHOOK_PARTITION,
   FAILING_AFTER,
@@ -59,7 +58,7 @@ const events = (count: number, from = 0): OwnerEvent[] =>
     status: "searching",
     at: new Date().toISOString(),
   }));
-/** The index as DynamoDB serves it: rows carrying both keys, due by `now`, earliest first. */
+/** The due-delivery query as Firestore answers it: rows carrying both fields, due by `now`, earliest first. */
 const memoryDue =
   (store: MemoryStore): DueOwners =>
   async (now, limit) =>
@@ -184,7 +183,7 @@ describe("due-delivery index", () => {
     expect(new Set(written.map((r) => `${r.pk}|${r.sk}`))).toEqual(new Set(["WEBHOOK#owner-a|WEBHOOKS"]));
     expect([...store.rows.keys()].filter((key) => key.startsWith("OWNER#"))).toEqual([]);
     for (const r of written) {
-      // Both index keys or neither; a wrong type would make DynamoDB refuse the write.
+      // Both query fields or neither, the due time a number, so the query compares like with like.
       expect("webhookQueue" in r).toBe("webhookDueAt" in r);
       if ("webhookQueue" in r) {
         expect(r.webhookQueue).toBe(WEBHOOK_DUE_QUEUE);
@@ -234,15 +233,8 @@ describe("due-delivery index", () => {
     expect(await memoryDue(store)(Date.now(), 10)).toEqual(["owner-a"]);
   });
 
-  it("matches the index Terraform creates", () => {
-    const data = readFileSync("terraform/data.tf", "utf8");
-    const webhooks = readFileSync("terraform/webhooks.tf", "utf8");
-    expect(webhooks).toContain(`webhook_due_index    = "${WEBHOOK_DUE_INDEX}"`);
-    expect(data).toMatch(/name = "webhookQueue"\s+type = "S"/);
-    expect(data).toMatch(/name = "webhookDueAt"\s+type = "N"/);
-    expect(data).toMatch(/attribute_name = "webhookQueue"\s+key_type\s+= "HASH"/);
-    expect(data).toMatch(/attribute_name = "webhookDueAt"\s+key_type\s+= "RANGE"/);
-    expect(data).toContain('projection_type = "KEYS_ONLY"');
+  it("matches the composite index Terraform creates for the due-delivery query", () => {
+    expect(readFileSync("terraform/data.tf", "utf8")).toMatch(/\["webhookQueue",\s*"webhookDueAt"\]/);
   });
 });
 
@@ -355,39 +347,24 @@ describe("webhook dispatcher", () => {
     for (const line of lines) expect(line).not.toMatch(/owner-|example\.com|whsec_/);
   });
 
-  it("makes only calls its role allows, and that role refuses every job, vault, intent, event and reservation row", async () => {
-    type Statement = { Sid: string; Action: string[]; Condition?: Record<string, Record<string, string | string[]>> };
-    const policy: Statement[] = JSON.parse(readFileSync("terraform/policies/webhook-dispatcher-records.json", "utf8"));
-    const like = (value: string, pattern: string) => new RegExp(`^${pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*")}$`).test(value);
-    // A local reading of that policy's item grant, not an IAM call. FindDueOwners is the index Query only.
-    const allowed = (action: string, leadingKey: string) =>
-      policy.some((s) => {
-        if (s.Sid === "FindDueOwners" || !s.Action.includes(action)) return false;
-        const keys = s.Condition?.["ForAllValues:StringLike"]?.["dynamodb:LeadingKeys"] as string[] | undefined;
-        return Boolean(keys?.some((p) => like(leadingKey, p)));
-      });
+  it("reads and writes only the owner's WEBHOOKS row, one key at a time, and never deletes", async () => {
     const { store, hooks } = await queued("owner-a", 12, 500);
     const calls: { action: string; pk: string; sk: string }[] = [];
     const get = store.get.bind(store),
       put = store.put.bind(store);
-    vi.spyOn(store, "get").mockImplementation(async (pk, sk) => (calls.push({ action: "dynamodb:GetItem", pk, sk }), get(pk, sk)));
+    vi.spyOn(store, "get").mockImplementation(async (pk, sk) => (calls.push({ action: "get", pk, sk }), get(pk, sk)));
     vi.spyOn(store, "put").mockImplementation(async (r, expected, options) => {
-      calls.push({ action: "dynamodb:PutItem", pk: r.pk, sk: r.sk });
+      calls.push({ action: "put", pk: r.pk, sk: r.sk });
       return put(r, expected, options);
     });
+    // The dispatcher's records role (terraform/policies/roles.json) has no delete.
+    const role = JSON.parse(readFileSync("terraform/policies/roles.json", "utf8")).customRoles.qsbWebhookRecords;
+    expect(role.permissions).not.toContain("datastore.entities.delete");
     for (const spy of [vi.spyOn(store, "list"), vi.spyOn(store, "atomicPut"), vi.spyOn(store, "delete"), vi.spyOn(store, "reservationRows")])
-      spy.mockRejectedValue(Error("the dispatcher has no grant for this"));
+      spy.mockRejectedValue(Error("the dispatcher makes no such call"));
     await dispatchWebhooks(store, memoryDue(store), hooks);
     expect(calls.length).toBeGreaterThan(0);
-    for (const call of calls) {
-      expect([call.pk, call.sk]).toEqual(["WEBHOOK#owner-a", "WEBHOOKS"]);
-      expect(allowed(call.action, call.pk)).toBe(true);
-    }
-    // Whatever the item holds: PutItem replaces a whole row, so only the partition key can keep it off one.
-    for (const pk of ["OWNER#owner-a", "OUTPOINT#x:0", "SYSTEM#RESERVATION_AUTHORITY", "SESSION#x", "APIKEY#x", "CHALLENGE#x"])
-      for (const action of ["dynamodb:PutItem", "dynamodb:GetItem"]) expect(allowed(action, pk), `${action} ${pk}`).toBe(false);
-    for (const action of ["dynamodb:DeleteItem", "dynamodb:UpdateItem", "dynamodb:BatchWriteItem", "dynamodb:Scan", "dynamodb:ConditionCheckItem"])
-      expect(allowed(action, "WEBHOOK#owner-a")).toBe(false);
+    for (const call of calls) expect([call.pk, call.sk]).toEqual(["WEBHOOK#owner-a", "WEBHOOKS"]);
   });
 
   it("defers an owner whose first round claims nothing while it's still due, so it can't hold the head of the query", async () => {
@@ -455,25 +432,29 @@ describe("webhook dispatcher", () => {
     expect((await index(store, "owner-a")).webhookDueAt).toBe(dueAt);
   });
 
-  it("queries the keys-only index for owners due by now, and reads only WEBHOOKS keys from it", async () => {
-    const send = vi.spyOn(DynamoDBDocumentClient.prototype, "send").mockImplementation(async () => ({
-      Items: [
-        { pk: "WEBHOOK#owner-a", sk: "WEBHOOKS", webhookQueue: "due", webhookDueAt: 5 },
-        { pk: "OWNER#owner-b", sk: "WEBHOOKS" },
-        { pk: "WEBHOOK#owner-c", sk: "JOB#x" },
-        { pk: "SYSTEM#x", sk: "WEBHOOKS" },
+  it("queries Firestore for owners due by now, earliest first, and reads only WEBHOOKS keys from it", async () => {
+    const db = new FakeFirestore();
+    const records = new FirestoreStore(db.asDatabase(), "qsb-test-records");
+    for (const [pk, sk, due] of [
+      ["WEBHOOK#owner-late", "WEBHOOKS", 1000],
+      ["WEBHOOK#owner-a", "WEBHOOKS", 5],
+      ["WEBHOOK#owner-future", "WEBHOOKS", 2000],
+      ["OWNER#owner-b", "WEBHOOKS", 6],
+      ["WEBHOOK#owner-c", "JOB#x", 7],
+      ["SYSTEM#x", "WEBHOOKS", 8],
+    ] as const)
+      await records.put({ pk, sk, version: 0, webhookQueue: WEBHOOK_DUE_QUEUE, webhookDueAt: due, secret: "whsec_x" });
+    await records.put({ pk: "WEBHOOK#owner-idle", sk: "WEBHOOKS", version: 0 });
+    expect(await indexedDueOwners(db.asDatabase(), "qsb-test-records")(1234, 7)).toEqual(["owner-a", "owner-late"]);
+    expect(await indexedDueOwners(db.asDatabase(), "qsb-test-records")(1234, 1)).toEqual(["owner-a"]);
+    const [query] = db.calls.filter((call) => call.op === "query").map((call) => call.detail);
+    expect(query).toEqual({
+      filters: [
+        { field: "webhookQueue", op: "==", value: WEBHOOK_DUE_QUEUE },
+        { field: "webhookDueAt", op: "<=", value: 1234 },
       ],
-    }) as never);
-    expect(await indexedDueOwners("qsb-test-records")(1234, 7)).toEqual(["owner-a"]);
-    const [command] = send.mock.calls[0] as unknown as [QueryCommand];
-    expect(command).toBeInstanceOf(QueryCommand);
-    expect(command.input).toEqual({
-      TableName: "qsb-test-records",
-      IndexName: WEBHOOK_DUE_INDEX,
-      KeyConditionExpression: "#queue = :queue AND #at <= :now",
-      ExpressionAttributeNames: { "#queue": "webhookQueue", "#at": "webhookDueAt" },
-      ExpressionAttributeValues: { ":queue": WEBHOOK_DUE_QUEUE, ":now": 1234 },
-      Limit: 7,
+      order: "webhookDueAt",
+      limit: 7,
     });
   });
 
@@ -491,6 +472,7 @@ describe("webhook dispatcher", () => {
     });
     const local = Object.keys(result.metafile.inputs).filter((input) => !input.includes("node_modules/")).sort();
     expect(local).toEqual([
+      "server/handler-budgets.json",
       "server/store.ts",
       "server/webhook-dispatcher.ts",
       "server/webhook-transport.ts",

@@ -43,11 +43,13 @@ Primary sources:
 
 ## Build and test
 
-`node consensus/build.mjs OUTPUT_DIRECTORY` uses a Linux/arm64 Amazon Linux 2023
-container, checks the official upstream archive SHA256 and compiles the small
-wrapper. It copies only the executable and consensus library. The executable
-uses an origin-relative runtime library path. `terraform/scripts/build.mjs`
-packages them in the API Lambda zip; no external runtime installation is needed.
+`node consensus/build.mjs OUTPUT_DIRECTORY` uses a linux/amd64 container of the
+runtime image's own base (the `FROM` line of `server/Dockerfile`, by digest, so
+the wrapper links against the glibc it runs with), checks the official upstream
+archive SHA256 and compiles the small wrapper. It copies only the executable and
+consensus library. The executable uses an origin-relative runtime library path.
+`terraform/scripts/build.mjs` puts them in the runtime image's build context
+(`native/`); no external runtime installation is needed.
 The build needs Docker and access to the official release and package mirrors.
 Generated native files are build artifacts, not committed source.
 
@@ -62,12 +64,12 @@ runtime and failed chain lookup. These are local component checks, not fresh QSB
 withdrawal or miner inclusion evidence.
 
 For the packaged Linux build, run
-`node consensus/test-linux.mjs terraform/.build/api/native`. This runs the same
-real signed mutation suite through network-disabled, read-only Linux containers
-using the exact packaged executable/library. The 2026-09-25 local Linux/arm64
-Amazon Linux 2023 run passed seven tests: four originals accepted, fifteen transaction mutations
-and eight spent-output mutations rejected; missing executable and chain failure
-also rejected. Additional contextual tests prove rejection before native launch
+`node consensus/test-linux.mjs terraform/.build/image/native` (`build.mjs` runs
+it on every build). This runs the same real signed mutation suite through
+network-disabled, read-only linux/amd64 containers of the runtime base, using the
+exact packaged executable/library. A passing run has seven tests: four originals
+accepted, fifteen transaction mutations and eight spent-output mutations
+rejected; missing executable and chain failure also rejected. Additional contextual tests prove rejection before native launch
 for output/input MoneyRange overflow, overspending and 99-confirmation coinbase
 prevouts; the 100-confirmation boundary reaches an explicitly fake interpreter.
 One Taproot test uses an unsigned OP_TRUE second input, showing

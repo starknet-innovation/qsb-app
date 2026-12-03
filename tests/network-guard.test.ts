@@ -37,7 +37,7 @@ it("refuses raw TCP and TLS sockets to public hosts, in every connect form", () 
   expect(() => tls.connect(443, "example.com")).toThrow(blocked);
 });
 
-it("leaves loopback open and tells the AWS SDK not to probe instance metadata", async () => {
+it("leaves loopback open and tells Google's client libraries not to probe the metadata server", async () => {
   const server = http.createServer((_, res) => res.end("ok"));
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as { port: number };
@@ -55,5 +55,5 @@ it("leaves loopback open and tells the AWS SDK not to probe instance metadata", 
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
-  expect(process.env.AWS_EC2_METADATA_DISABLED).toBe("true");
+  expect(process.env.METADATA_SERVER_DETECTION).toBe("none");
 });

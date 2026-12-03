@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Helpers for .github/workflows/deploy.yml. The repository is public, so its Actions logs and step summaries are too.
 
-Plans, applies and AWS CLI output carry account IDs, ARNs and resource IDs. Nothing from them reaches the log except
-through redact(): the raw output goes to a private log file, which the workflow keeps in the state bucket.
+Plans, applies and gcloud output carry project numbers, service account emails and resource IDs. Nothing from them
+reaches the log except through redact(): the raw output goes to a private log file, which the workflow keeps in the
+state bucket.
 
-  credential-process               an AWS credential_process: the deploy role's credentials, from GitHub's OIDC token
   run LOG [--ok CODES] -- CMD...   run CMD with its output in LOG; on failure print only its redacted errors
   masks TFVARS                     print ::add-mask:: for the tfvars' identifying values, and record them for redact()
   masks --outputs OUTPUTS_JSON     the same for every value `terraform output -json` returns, except source_commit
@@ -13,48 +13,37 @@ through redact(): the raw output goes to a private log file, which the workflow 
   require-approver                 fail unless the qsb-deploy environment requires a reviewer
 """
 import json
-import io
 import os
 import re
 import signal
 import subprocess
 import sys
-import time
 import urllib.error
-import urllib.parse
 import urllib.request
-import xml.etree.ElementTree as ET
 from collections import Counter
 from pathlib import Path
 
 PATTERNS = [
-    # credential_process output, should an SDK ever quote it in an error.
-    (re.compile(r'("(?:AccessKeyId|SecretAccessKey|SessionToken)"\s*:\s*)"[^"]*"'), r'\1"<redacted>"'),
-    (re.compile(r'((?:aws_secret_access_key|aws_session_token|SecretAccessKey|SessionToken)\s*[=:]\s*)\S+', re.I),
-     r'\1<redacted>'),
-    (re.compile(r'arn:aws[^\s"\'`,\]\)}>]*'), '<arn>'),
-    (re.compile(r'\b(?:AKIA|ASIA)[A-Z0-9]{16}\b'), '<access-key>'),
-    (re.compile(r'(?<!\d)\d{12}(?!\d)'), '<account>'),
-    (re.compile(r'\b[a-z0-9]+\.cloudfront\.net\b'), '<cloudfront-domain>'),
-    (re.compile(r'\b[a-z0-9]+\.execute-api\.[a-z0-9-]+\.amazonaws\.com\b'), '<api-endpoint>'),
-    (re.compile(r'\b[a-z0-9]+\.lambda-url\.[a-z0-9-]+\.on\.aws\b'), '<api-endpoint>'),
-    (re.compile(r'\bE[A-Z0-9]{12,14}\b'), '<cloudfront-id>'),
+    # OAuth access tokens and the like, should a tool ever quote one in an error.
+    (re.compile(r'\bya29\.[A-Za-z0-9._-]+'), '<token>'),
+    (re.compile(r'("(?:access_token|id_token|refresh_token|private_key)"\s*:\s*)"[^"]*"'), r'\1"<redacted>"'),
+    (re.compile(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.iam\.gserviceaccount\.com'), '<service-account>'),
+    (re.compile(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[a-z]{2,}'), '<email>'),
     (re.compile(r'\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b'), '<uuid>'),
-    (re.compile(r'/apis/[a-z0-9]+'), '/apis/<id>'),
+    (re.compile(r'(?<!\d)\d{10,13}(?!\d)'), '<project-number>'),
+    (re.compile(r'\bhttps://[a-z0-9-]+\.a\.run\.app\b'), '<service-url>'),
+    (re.compile(r'/workloadIdentityPools/[^\s"\'/]+(?:/providers/[^\s"\'/]+)?'), '/workloadIdentityPools/<pool>'),
     (re.compile(r'\[id=[^\]]*\]'), '[id=<redacted>]'),
-    (re.compile(r'\bARO[A-Z0-9]{17,}\b'), '<role-id>'),
-    # Provider errors name the resource in parentheses: "reading API Gateway v2 API (a1b2c3d4e5)".
-    (re.compile(r'(\b(?:reading|creating|updating|deleting|waiting for|describing|listing|(?:un)?tagging|modifying|'
+    # Provider errors name the resource in parentheses: "reading Service (projects/x/locations/y/services/z)".
+    (re.compile(r'(\b(?:reading|creating|updating|deleting|waiting for|describing|listing|(?:un)?labeling|modifying|'
                 r'putting|setting|flattening|expanding|importing|finding|refreshing)\b[^()\n]{0,80}?)\([^)\s]{6,}\)', re.I),
      r'\1(<id>)'),
-    (re.compile(r's3://[^\s/"\']+'), 's3://<bucket>'),
 ]
 # Values of these variables are shown in the summary; they're public (the app's /api/config serves them).
 SWITCHES = ['network', 'mainnet_enabled', 'exact_submit_enabled', 'api_keys_enabled',
             'webhook_dispatcher_enabled']
 MAX_ERROR_LINES = 60
 ENVIRONMENT = 'qsb-deploy'
-STS = {'sts': 'https://sts.amazonaws.com/doc/2011-06-15/'}
 
 
 def literals():
@@ -73,8 +62,8 @@ def redact(text, extra=None):
 
 
 def identifying(value):
-    """A tfvars string worth masking: an ARN, an account ID, or anything that names or locates a resource."""
-    return isinstance(value, str) and len(value) >= 6 and bool(re.search(r'[:/]|\d{12}', value))
+    """A tfvars string worth masking: an email, a resource name, a project number, or anything that locates a resource."""
+    return isinstance(value, str) and len(value) >= 6 and bool(re.search(r'[:/@]|\d{10}', value))
 
 
 def strings(value):
@@ -117,7 +106,7 @@ def error_excerpt(output):
     """The redacted output of a failed command from its first error on, or its last lines when it named none."""
     lines = output.splitlines()
     first = next((i for i, line in enumerate(lines) if re.match(
-        r'^\s*(?:│\s*)?(?:Error\b|fatal error|An error occurred|Traceback|Single pipeline inventory failed)', line)), None)
+        r'^\s*(?:│\s*)?(?:Error\b|ERROR:|fatal error|Traceback|Single pipeline inventory failed)', line)), None)
     picked = lines[first:] if first is not None else lines[-20:]
     return redact('\n'.join(picked[:MAX_ERROR_LINES]))
 
@@ -144,85 +133,6 @@ def run(log, ok, cmd):
             f.seek(start)
             print(error_excerpt(f.read()))
     return code
-
-
-# STS reports these as HTTP 400, but they're transient.
-TRANSIENT_STS = ('IDPCommunicationError', 'InvalidIdentityToken', 'Throttling')
-
-
-def request(req, deadline):
-    """The response body, retrying transient failures until the monotonic deadline."""
-    attempt = 0
-    while True:
-        remaining = deadline - time.monotonic()
-        try:
-            with urllib.request.urlopen(req, timeout=max(1, min(10, remaining))) as response:
-                return response.read()
-        except urllib.error.HTTPError as e:
-            body = e.read()
-            transient = e.code >= 500 or e.code == 429 or any(c.encode() in body for c in TRANSIENT_STS)
-            if not transient or remaining < 5:
-                raise urllib.error.HTTPError(e.url, e.code, e.reason, e.headers, io.BytesIO(body)) from None
-        except (urllib.error.URLError, TimeoutError):
-            if remaining < 5:
-                raise
-        time.sleep(min(2 ** attempt, 4))
-        attempt += 1
-
-
-def sts_credentials(body):
-    """The credentials and identity in an AssumeRoleWithWebIdentity response."""
-    result = ET.fromstring(body).find('sts:AssumeRoleWithWebIdentityResult', STS)
-    field = lambda parent, name: result.find(f'sts:{parent}/sts:{name}', STS).text
-    return {name: field('Credentials', name) for name in ('AccessKeyId', 'SecretAccessKey', 'SessionToken',
-                                                          'Expiration')} | {
-        name: field('AssumedRoleUser', name) for name in ('Arn', 'AssumedRoleId')}
-
-
-def credential_failure(message):
-    """Report on stderr, and in the private log too: Terraform's provider drops a credential_process's stderr."""
-    sys.stderr.write(message + '\n')
-    path = os.environ.get('QSB_CREDENTIAL_LOG')
-    if path:
-        with open(path, 'a') as f:
-            f.write(f'{time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())} {message}\n')
-    return 1
-
-
-def credential_process():
-    """The deploy role's credentials in credential_process form, for the AWS CLI, Terraform and its S3 backend.
-
-    The workflow names this in an AWS config profile, so each SDK asks for credentials when it needs them. They go
-    to the SDK over a pipe; nothing stores or logs them, and the SDKs refresh them before they expire. A fresh
-    OIDC token each time means no token outlives its use. Reads QSB_ROLE_ARN, QSB_ACCOUNT_ID, QSB_SESSION and
-    AWS_REGION, and refuses a role outside that account, as configure-aws-credentials' allowed-account-ids does.
-    Everything, retries included, finishes within the SDKs' one-minute limit on a credential_process."""
-    role, account = os.environ['QSB_ROLE_ARN'], os.environ['QSB_ACCOUNT_ID']
-    region, session = os.environ['AWS_REGION'], os.environ['QSB_SESSION']
-    deadline = time.monotonic() + 50
-    try:
-        oidc = json.loads(request(urllib.request.Request(
-            os.environ['ACTIONS_ID_TOKEN_REQUEST_URL'] + '&audience=sts.amazonaws.com',
-            headers={'Authorization': f'Bearer {os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]}'}), deadline))['value']
-    except (urllib.error.URLError, TimeoutError, ValueError, KeyError) as e:
-        return credential_failure(f'GitHub OIDC token request failed: {redact(str(e), [role, account])}')
-    body = urllib.parse.urlencode({'Action': 'AssumeRoleWithWebIdentity', 'Version': '2011-06-15', 'RoleArn': role,
-                                   'RoleSessionName': session, 'WebIdentityToken': oidc,
-                                   'DurationSeconds': '3600'}).encode()
-    try:
-        c = sts_credentials(request(urllib.request.Request(
-            f'https://sts.{region}.amazonaws.com/', data=body,
-            headers={'Content-Type': 'application/x-www-form-urlencoded'}), deadline))
-    except urllib.error.HTTPError as e:
-        return credential_failure(f'AssumeRoleWithWebIdentity failed with HTTP {e.code}: '
-                                  f'{redact(e.read().decode(errors="replace"), [role, account])[:2000]}')
-    except (urllib.error.URLError, TimeoutError, ET.ParseError, AttributeError) as e:
-        return credential_failure(f'AssumeRoleWithWebIdentity failed: {redact(str(e), [role, account])}')
-    if c['Arn'].split(':')[4] != account:
-        return credential_failure('The role is not in the account QSB_AWS_ACCOUNT_ID names.')
-    json.dump({'Version': 1, 'AccessKeyId': c['AccessKeyId'], 'SecretAccessKey': c['SecretAccessKey'],
-               'SessionToken': c['SessionToken'], 'Expiration': c['Expiration']}, sys.stdout)
-    return 0
 
 
 def changed_paths(before, after, path=''):
@@ -256,7 +166,7 @@ def action_name(actions):
 
 
 def summary(plan, commit='', plan_digest=''):
-    rows, tag_only, counts = [], Counter(), Counter()
+    rows, label_only, counts = [], Counter(), Counter()
     for rc in plan.get('resource_changes', []):
         if rc.get('mode') != 'managed':
             continue
@@ -269,8 +179,8 @@ def summary(plan, commit='', plan_digest=''):
         if action == 'update':
             paths = sorted(set(changed_paths(change.get('before'), change.get('after'))) |
                            set(unknown_paths(change.get('after_unknown'))))
-            if paths and all(p.split('.')[0].split('[')[0] in ('tags', 'tags_all') for p in paths):
-                tag_only[rc['type']] += 1
+            if paths and all(p.split('.')[0].split('[')[0] in ('labels', 'terraform_labels', 'effective_labels') for p in paths):
+                label_only[rc['type']] += 1
                 continue
         shown = ', '.join(f'`{p}`' for p in paths[:8]) + (f' and {len(paths) - 8} more' if len(paths) > 8 else '')
         rows.append(f'| `{rc["address"]}` | {action} | {shown} |')
@@ -286,8 +196,8 @@ def summary(plan, commit='', plan_digest=''):
     out += [f'| `{k}` | `{json.dumps(variables[k]["value"])}` |' for k in SWITCHES if k in variables]
     if rows:
         out += ['', '| Resource | Action | Changed attributes |', '| --- | --- | --- |', *rows]
-    if tag_only:
-        out += ['', 'Tags only: ' + ', '.join(f'{n} × `{t}`' for t, n in sorted(tag_only.items())) + '.']
+    if label_only:
+        out += ['', 'Labels only: ' + ', '.join(f'{n} × `{t}`' for t, n in sorted(label_only.items())) + '.']
     return redact('\n'.join(out) + '\n')
 
 
@@ -329,8 +239,6 @@ def main(argv):
     if argv[:2] == ['masks', '--outputs'] and len(argv) == 3:
         print('\n'.join(output_masks(argv[2])))
         return 0
-    if argv == ['credential-process']:
-        return credential_process()
     if argv[:1] == ['summary'] and len(argv) == 2:
         sys.stdout.write(summary(json.loads(Path(argv[1]).read_text()), os.environ.get('GITHUB_SHA', ''),
                                  os.environ.get('QSB_PLAN_DIGEST', '')))

@@ -1,6 +1,6 @@
 # App / grinder boundary
 
-The GPU search is upstream's CUDA grinder from [fireblocks-labs/pqb](https://github.com/fireblocks-labs/pqb) (`grinder/`), at the commit [`src/pqb-core/provenance.json`](../src/pqb-core/provenance.json) pins as `commit`. The same pin covers the vendored TypeScript generator and CPU reference ([PQB support](PQB.md)). This repository holds the rest: the worker image that wraps the grinder ([`worker/gpu`](../worker/gpu/README.md)), its build ([`.github/workflows/grinder-image.yml`](../.github/workflows/grinder-image.yml)), the coordinator, the release registry and the independent CPU reference (`server/pqb-reference.ts`). No CUDA source or compiler is needed by `npm run vendor`, the tests, the frontend or the Lambda packaging.
+The GPU search is upstream's CUDA grinder from [fireblocks-labs/pqb](https://github.com/fireblocks-labs/pqb) (`grinder/`), at the commit [`src/pqb-core/provenance.json`](../src/pqb-core/provenance.json) pins as `commit`. The same pin covers the vendored TypeScript generator and CPU reference ([PQB support](PQB.md)). This repository holds the rest: the worker image that wraps the grinder ([`worker/gpu`](../worker/gpu/README.md)), its build ([`.github/workflows/grinder-image.yml`](../.github/workflows/grinder-image.yml)), the coordinator, the release registry and the independent CPU reference (`server/pqb-reference.ts`). No CUDA source or compiler is needed by `npm run vendor`, the tests, the frontend or the runtime image build.
 
 The GPU receives only public parameters, returns untrusted hits, and can waste compute by omitting work. The coordinator re-checks every returned candidate with its own CPU reference before it uses one. A digest or a provenance attestation identifies an image; it doesn't prove its arithmetic or that it searched its whole range.
 
@@ -77,7 +77,7 @@ The descriptor files in `src/lib/releases` ([README](../src/lib/releases/README.
 | `qsb-solver-v0-1-0.json` | `qsb-ranked-v2-d72fb4fca0b6-badfcac297db` | Config A |
 | `qsb-config-a-ranked-v2.json` | `qsb-config-a-ranked-v2-2791ed0` (archived; placeholder image account `000000000000`) | Config A |
 
-`contracts/ranked-v2.json` and `contracts/pqb-ranked-v2.json` stay for the same reason: the registry generator derives these descriptors' contract hashes from them. An unfinished withdrawal pinned to one of these releases pauses with "This withdrawal's vault or pinned solver release isn't served by this deployment" and keeps its outpoint reservations ([status](STATUS.md#open)).
+`contracts/ranked-v2.json` and `contracts/pqb-ranked-v2.json` stay for the same reason: the registry generator derives these descriptors' contract hashes from them. An unfinished withdrawal pinned to one of these releases pauses with "This withdrawal's vault or pinned solver release isn't served by this deployment" and keeps its outpoint reservations.
 
 ## Changing the pin or the image
 

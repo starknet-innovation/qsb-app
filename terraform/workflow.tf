@@ -1,97 +1,156 @@
-resource "aws_cloudwatch_log_group" "workflow" {
-  name              = "/aws/vendedlogs/states/${var.name}"
-  retention_in_days = 30
+resource "google_service_account" "workflow" {
+  account_id   = "qsb-workflow"
+  display_name = "QSB withdrawal workflow"
+  depends_on   = [google_project_service.required]
 }
-resource "aws_iam_role" "workflow" {
-  path                 = var.iam_role_path
-  permissions_boundary = var.iam_permissions_boundary_arn
-  name                 = "${var.name}-workflow"
-  assume_role_policy   = jsonencode({ Version = "2012-10-17", Statement = [{ Effect = "Allow", Principal = { Service = "states.amazonaws.com" }, Action = "sts:AssumeRole" }] })
+# The workflow alone may invoke the coordinator.
+resource "google_cloud_run_v2_service_iam_member" "coordinator_invoker" {
+  name     = google_cloud_run_v2_service.app["coordinator"].name
+  location = var.region
+  role     = "roles/run.invoker"
+  member   = google_service_account.workflow.member
 }
-resource "aws_iam_role_policy" "workflow" {
-  role = aws_iam_role.workflow.id
-  policy = jsonencode({ Version = "2012-10-17", Statement = [
-    { Effect = "Allow", Action = "lambda:InvokeFunction", Resource = aws_lambda_function.coordinator.arn },
-    { Effect = "Allow", Action = "states:StartExecution", Resource = local.workflow_arn },
-    # These log-delivery control-plane actions do not support resource scoping.
-    { Effect = "Allow", Action = ["logs:CreateLogDelivery", "logs:GetLogDelivery", "logs:UpdateLogDelivery", "logs:DeleteLogDelivery", "logs:ListLogDeliveries", "logs:PutResourcePolicy", "logs:DescribeResourcePolicies", "logs:DescribeLogGroups"], Resource = "*" }
-  ] })
+# Its call log (errors only, no execution data) goes to Cloud Logging.
+resource "google_project_iam_member" "workflow_logs" {
+  project = var.project
+  role    = "roles/logging.logWriter"
+  member  = google_service_account.workflow.member
 }
-resource "aws_sfn_state_machine" "withdrawal" {
-  name     = "${var.name}-withdrawal"
-  role_arn = aws_iam_role.workflow.arn
-  type     = "STANDARD"
-  logging_configuration {
-    log_destination        = "${aws_cloudwatch_log_group.workflow.arn}:*"
-    include_execution_data = false
-    level                  = "ERROR"
+locals {
+  operator_message = "Reconcile durable intents and provider IDs before retrying paid work."
+  # The withdrawal workflow. It calls the coordinator with the withdrawal's state and takes the coordinator's reply
+  # as the next state: done ends it; after 1000 polls it starts a new execution with the continuation and ends;
+  # otherwise it sleeps waitSeconds and calls again.
+  #
+  # Retry only a throttled call (HTTP 429): Cloud Run refused it for want of an instance, so the coordinator never
+  # ran. Every other error, including timeouts, 5xx and a lost connection, where the coordinator may have run,
+  # fails the execution with WorkflowInterrupted for reconciliation. Never widen this retry. The continuation is a
+  # plain HTTP call, which Workflows never retries on its own.
+  withdrawal_definition = {
+    main = {
+      params = ["input"]
+      steps = [
+        { init = { assign = [{ state = "$${input}" }] } },
+        { coordinateSearch = {
+          try = {
+            call   = "http.post"
+            args   = { url = "$${sys.get_env(\"COORDINATOR_URL\")}", auth = { type = "OIDC" }, body = "$${state}", timeout = local.services.coordinator.timeout + 5 }
+            result = "response"
+          }
+          retry  = { predicate = "$${throttled}", max_retries = 6, backoff = { initial_delay = 3, max_delay = 120, multiplier = 2 } }
+          except = { as = "failure", steps = [{ needsOperatorAttention = { raise = { code = "WorkflowInterrupted", message = local.operator_message } } }] }
+        } },
+        { nextState = { assign = [{ state = "$${response.body}" }] } },
+        { searchFinished = {
+          switch = [
+            { condition = "$${state.done == true}", next = "finished" },
+            { condition = "$${state.polls >= 1000}", next = "saveContinuation" },
+          ]
+          next = "waitForCompute"
+        } },
+        { waitForCompute = { call = "sys.sleep", args = { seconds = "$${state.waitSeconds}" }, next = "coordinateSearch" } },
+        { saveContinuation = { assign = [{ continuation = { owner = "$${state.owner}", jobId = "$${state.jobId}", revision = "$${state.revision}", chainReadFailures = "$${state.chainReadFailures}", polls = 0 } }] } },
+        { continueSearch = {
+          call = "http.post"
+          args = {
+            url  = "$${\"https://workflowexecutions.googleapis.com/v1/projects/\" + sys.get_env(\"GOOGLE_CLOUD_PROJECT_ID\") + \"/locations/\" + sys.get_env(\"GOOGLE_CLOUD_LOCATION\") + \"/workflows/\" + sys.get_env(\"GOOGLE_CLOUD_WORKFLOW_ID\") + \"/executions\"}"
+            auth = { type = "OAuth2" }
+            body = { argument = "$${json.encode_to_string(continuation)}" }
+          }
+          next = "finished"
+        } },
+        { finished = { return = "$${state.done}" } },
+      ]
+    }
+    throttled = {
+      params = ["e"]
+      steps = [
+        { check = { switch = [{ condition = "$${\"code\" in e and e.code == 429}", return = true }] } },
+        { otherwise = { return = false } },
+      ]
+    }
   }
-  definition = jsonencode({ StartAt = "CoordinateSearch", States = {
-    # Retry only a throttled invoke (Lambda.TooManyRequestsException): Lambda refused it, so the coordinator
-    # never ran. Every other catchable error, including timeouts and Lambda service errors where the coordinator
-    # may have run, goes straight to NeedsOperatorAttention for reconciliation. Never widen this retrier.
-    CoordinateSearch       = { Type = "Task", Resource = "arn:${data.aws_partition.current.partition}:lambda:${var.region}:${var.aws_account_id}:function:${var.name}-coordinator", TimeoutSeconds = aws_lambda_function.coordinator.timeout + 5, Retry = [{ ErrorEquals = ["Lambda.TooManyRequestsException"], IntervalSeconds = 3, BackoffRate = 2, MaxAttempts = 6, JitterStrategy = "FULL" }], Catch = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.failure", Next = "NeedsOperatorAttention" }], Next = "SearchFinished" },
-    SearchFinished         = { Type = "Choice", Choices = [{ Variable = "$.done", BooleanEquals = true, Next = "Finished" }, { Variable = "$.polls", NumericGreaterThanEquals = 1000, Next = "SaveContinuation" }], Default = "WaitForCompute" },
-    WaitForCompute         = { Type = "Wait", SecondsPath = "$.waitSeconds", Next = "CoordinateSearch" },
-    SaveContinuation       = { Type = "Pass", Parameters = { continuation = { "owner.$" = "$.owner", "jobId.$" = "$.jobId", "revision.$" = "$.revision", "chainReadFailures.$" = "$.chainReadFailures", polls = 0 } }, Next = "ContinueSearch" },
-    ContinueSearch         = { Type = "Task", Resource = "arn:aws:states:::aws-sdk:sfn:startExecution", Parameters = { StateMachineArn = local.workflow_arn, "Input.$" = "States.JsonToString($.continuation)" }, Next = "Finished" },
-    Finished               = { Type = "Succeed" },
-    NeedsOperatorAttention = { Type = "Fail", Error = "WorkflowInterrupted", Cause = "Reconcile durable intents and provider IDs before retrying paid work." }
-  } })
+}
+resource "google_workflows_workflow" "withdrawal" {
+  name                = "qsb-withdrawal"
+  region              = var.region
+  description         = "Coordinate one withdrawal's GPU search."
+  service_account     = google_service_account.workflow.id
+  call_log_level      = "LOG_ERRORS_ONLY"
+  deletion_protection = false
+  source_contents     = jsonencode(local.withdrawal_definition)
+  user_env_vars       = { COORDINATOR_URL = google_cloud_run_v2_service.app["coordinator"].uri }
   # Continuations consume the counter emitted by the coordinator: update its code first.
-  depends_on = [terraform_data.release, aws_iam_role_policy.workflow, aws_lambda_function.coordinator]
+  depends_on = [terraform_data.release, google_cloud_run_v2_service_iam_member.coordinator_invoker, google_project_iam_member.start, google_project_iam_member.workflow_logs]
 }
-resource "aws_cloudwatch_metric_alarm" "lambda_errors" {
-  for_each            = local.functions
-  alarm_name          = "${var.name}-${each.key}-errors"
-  namespace           = "AWS/Lambda"
-  metric_name         = "Errors"
-  dimensions          = { FunctionName = "${var.name}-${each.key}" }
-  statistic           = "Sum"
-  period              = 300
-  evaluation_periods  = 1
-  threshold           = 1
-  comparison_operator = "GreaterThanOrEqualToThreshold"
-  treat_missing_data  = "notBreaching"
-  alarm_actions       = var.alarm_actions
+# Alerts: any 5xx from a service, any failed withdrawal execution, and any stray payment the API flags.
+resource "google_monitoring_alert_policy" "service_errors" {
+  for_each     = local.services
+  display_name = "qsb-${each.key} errors"
+  combiner     = "OR"
+  conditions {
+    display_name = "qsb-${each.key} 5xx responses"
+    condition_threshold {
+      filter          = "resource.type = \"cloud_run_revision\" AND resource.labels.service_name = \"qsb-${each.key}\" AND metric.type = \"run.googleapis.com/request_count\" AND metric.labels.response_code_class = \"5xx\""
+      comparison      = "COMPARISON_GT"
+      threshold_value = 0
+      duration        = "0s"
+      aggregations {
+        alignment_period     = "300s"
+        per_series_aligner   = "ALIGN_SUM"
+        cross_series_reducer = "REDUCE_SUM"
+      }
+    }
+  }
+  notification_channels = var.alert_notification_channels
+  depends_on            = [google_cloud_run_v2_service.app]
 }
-# The API logs one { strayPayment } object when it first flags a payment to a vault's script
-# beyond its recorded deposit (server/stray-outputs.ts). It's never spent; see the runbook.
-# A plain term would match any line containing it, such as a caller's request path. This JSON
-# pattern selects a number inside the record's `message` object, and only a console call whose
-# sole argument is an object makes `message` an object (the API logs in JSON, compute.tf).
-resource "aws_cloudwatch_log_metric_filter" "stray_payments" {
-  name           = "${var.name}-stray-payments"
-  log_group_name = aws_cloudwatch_log_group.lambda["api"].name
-  pattern        = "{ $.message.strayPayment.newCount >= 1 }"
-  metric_transformation {
-    name      = "StrayPayments"
-    namespace = "QSB/${var.name}"
-    value     = "1"
+resource "google_monitoring_alert_policy" "workflow_failures" {
+  display_name = "qsb-withdrawal failures"
+  combiner     = "OR"
+  conditions {
+    display_name = "qsb-withdrawal failed executions"
+    condition_threshold {
+      filter          = "resource.type = \"workflows.googleapis.com/Workflow\" AND resource.labels.workflow_id = \"${google_workflows_workflow.withdrawal.name}\" AND metric.type = \"workflows.googleapis.com/finished_execution_count\" AND metric.labels.status = \"FAILED\""
+      comparison      = "COMPARISON_GT"
+      threshold_value = 0
+      duration        = "0s"
+      aggregations {
+        alignment_period     = "300s"
+        per_series_aligner   = "ALIGN_SUM"
+        cross_series_reducer = "REDUCE_SUM"
+      }
+    }
+  }
+  notification_channels = var.alert_notification_channels
+}
+# The API logs one JSON line with a top-level strayPayment object when it first flags a payment to a vault's
+# script beyond its recorded deposit (server/stray-outputs.ts). It's never spent; see the runbook. Only a JSON log
+# line becomes a jsonPayload, so a caller's request path in a text line can't match.
+resource "google_logging_metric" "stray_payments" {
+  name   = "qsb-stray-payments"
+  filter = "resource.type = \"cloud_run_revision\" AND resource.labels.service_name = \"qsb-api\" AND jsonPayload.strayPayment.newCount >= 1"
+  metric_descriptor {
+    metric_kind = "DELTA"
+    value_type  = "INT64"
   }
 }
-resource "aws_cloudwatch_metric_alarm" "stray_payments" {
-  alarm_name          = "${var.name}-stray-payments"
-  namespace           = aws_cloudwatch_log_metric_filter.stray_payments.metric_transformation[0].namespace
-  metric_name         = aws_cloudwatch_log_metric_filter.stray_payments.metric_transformation[0].name
-  statistic           = "Sum"
-  period              = 300
-  evaluation_periods  = 1
-  threshold           = 1
-  comparison_operator = "GreaterThanOrEqualToThreshold"
-  treat_missing_data  = "notBreaching"
-  alarm_actions       = var.alarm_actions
-}
-resource "aws_cloudwatch_metric_alarm" "workflow_failures" {
-  alarm_name          = "${var.name}-workflow-failures"
-  namespace           = "AWS/States"
-  metric_name         = "ExecutionsFailed"
-  dimensions          = { StateMachineArn = local.workflow_arn }
-  statistic           = "Sum"
-  period              = 300
-  evaluation_periods  = 1
-  threshold           = 1
-  comparison_operator = "GreaterThanOrEqualToThreshold"
-  treat_missing_data  = "notBreaching"
-  alarm_actions       = var.alarm_actions
+resource "google_monitoring_alert_policy" "stray_payments" {
+  display_name = "qsb stray payments"
+  combiner     = "OR"
+  conditions {
+    display_name = "Stray payment flagged"
+    condition_threshold {
+      filter          = "resource.type = \"cloud_run_revision\" AND metric.type = \"logging.googleapis.com/user/${google_logging_metric.stray_payments.name}\""
+      comparison      = "COMPARISON_GT"
+      threshold_value = 0
+      duration        = "0s"
+      aggregations {
+        alignment_period     = "300s"
+        per_series_aligner   = "ALIGN_SUM"
+        cross_series_reducer = "REDUCE_SUM"
+      }
+    }
+  }
+  notification_channels = var.alert_notification_channels
 }

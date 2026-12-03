@@ -2,7 +2,7 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as btc from "@scure/btc-signer";
 import { hex } from "@scure/base";
-import { SFNClient } from "@aws-sdk/client-sfn";
+import { ExecutionsClient } from "@google-cloud/workflows";
 vi.mock("../src/lib/releases/registry.generated", async () => {
   const { servedFixture, otherFixture } = await import("./solver-fixture");
   return { default: [servedFixture, otherFixture] };
@@ -98,7 +98,7 @@ const eventRows = (store: MemoryStore) =>
 
 describe("owner event log", () => {
   it.each(["pause", "resume", "status", "solved-result"])("rejects persisted supervised jobs through %s without effects", async (route) => {
-    const send = vi.spyOn(SFNClient.prototype, "send").mockResolvedValue({} as never);
+    const send = vi.spyOn(ExecutionsClient.prototype, "createExecution").mockResolvedValue([{ name: "execution" }] as never);
     const f = await setup();
     const a = await f.as("legacy-owner");
     const job = await seedJob(f.store, "legacy-owner", { status: route === "pause" ? "searching" : "paused", execution: { kind: "qsb-supervised-service-v1" } } as Partial<Job>);
@@ -152,8 +152,8 @@ describe("owner event log", () => {
 
   it("records a created withdrawal with its reservations, and nothing for a refused one", async () => {
     vi.stubEnv("SOLVER_RELEASE_ID", servedFixture.id);
-    vi.stubEnv("WORKFLOW_ARN", "arn:aws:states:eu-west-1:123456789012:stateMachine:test");
-    vi.spyOn(SFNClient.prototype, "send").mockResolvedValue({} as never);
+    vi.stubEnv("WORKFLOW_NAME", "projects/qsb-test/locations/europe-west2/workflows/qsb-withdrawal");
+    vi.spyOn(ExecutionsClient.prototype, "createExecution").mockResolvedValue([{ name: "execution" }] as never);
     const payment = btc.p2wpkh(hex.decode("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"));
     const owner = payment.address!;
     const f = await setup({ chain: { unspent: vi.fn().mockResolvedValue({}) } as never });
@@ -448,13 +448,13 @@ describe("owner event log", () => {
 
   it("returns the same result as an app that records nothing when a job-creation race is refused", async () => {
     vi.stubEnv("SOLVER_RELEASE_ID", servedFixture.id);
-    vi.stubEnv("WORKFLOW_ARN", "arn:aws:states:eu-west-1:123456789012:stateMachine:test");
+    vi.stubEnv("WORKFLOW_NAME", "projects/qsb-test/locations/europe-west2/workflows/qsb-withdrawal");
     const payment = btc.p2wpkh(hex.decode("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"));
     const owner = payment.address!;
     const funding = { txid: "11".repeat(32), vout: 0, value: "1000" };
     const run = async (recordEvents: boolean) => {
       vi.restoreAllMocks();
-      const started = vi.spyOn(SFNClient.prototype, "send").mockResolvedValue({} as never);
+      const started = vi.spyOn(ExecutionsClient.prototype, "createExecution").mockResolvedValue([{ name: "execution" }] as never);
       // Both requests pass their chain checks before either writes, so they race to commit.
       let arrived = 0;
       let release!: () => void;
@@ -481,6 +481,7 @@ describe("owner event log", () => {
         refused: bodies.find((body) => !body.job),
         retry: [retry.status, await retry.json()] as const,
         workflows: started.mock.calls.length,
+        claims: [...f.store.rows.values()].filter((row) => row.sk.startsWith("WORKFLOW#")).map((row) => row.sk),
         reservations: [...f.store.rows.values()].filter((row) => row.pk.startsWith("OUTPOINT#")).map((row) => row.pk).sort(),
         events: eventRows(f.store).length,
         strip,
@@ -490,14 +491,16 @@ describe("owner event log", () => {
       const r = await run(recordEvents);
       expect([...r.statuses].sort()).toEqual([201, 409]);
       expect(r.refused).toEqual({ error: "State changed. Refresh and try again.", code: "state_conflict" });
-      // The same-key retry returns the committed job and starts its workflow again.
+      // The same-key retry returns the committed job; its workflow's claim row keeps it from starting twice.
       expect(r.retry).toEqual([200, { job: r.committed }]);
-      expect(r.workflows).toBe(2);
+      expect(r.workflows).toBe(1);
+      expect(r.claims).toEqual([`WORKFLOW#${r.committed.id}#r0`]);
       expect(r.reservations).toEqual([`OUTPOINT#${"11".repeat(32)}:0`, `OUTPOINT#${"22".repeat(32)}:0`]);
       expect(r.events).toBe(recordEvents ? 1 : 0);
     }
     const [plain, recording] = [await run(false), await run(true)];
-    const view = ({ strip, events, committed, retry, ...rest }: Awaited<ReturnType<typeof run>>) => ({
+    const view = ({ strip, events, committed, retry, claims, ...rest }: Awaited<ReturnType<typeof run>>) => ({
+      claims: claims.length,
       ...rest,
       statuses: [...rest.statuses].sort(),
       committed: strip({ job: committed }),
@@ -610,7 +613,7 @@ describe("operator notes", () => {
       return runbook.slice(from, to);
     };
     const passages = [
-      between("The CLI needs GetItem", "StartExecution on the configured workflow"),
+      between("The CLI needs to read the job and vault records", "start executions of the configured workflow"),
       between("This command records a conditional observation", "It takes no transaction bytes"),
     ];
     for (const passage of passages)
@@ -618,7 +621,7 @@ describe("operator notes", () => {
         expect(passage).toContain(kind === "EVENT" ? "`EVENT#`" : `\`${kind}\``);
     const section = runbook.slice(runbook.indexOf("## Webhook signing secrets"));
     expect(section).toContain("coordinator role");
-    expect(readFileSync(path.join(process.cwd(), "terraform/data.tf"), "utf8")).toMatch(/point_in_time_recovery \{ enabled = true \}/);
+    expect(readFileSync(path.join(process.cwd(), "terraform/data.tf"), "utf8")).toMatch(/point_in_time_recovery_enablement\s*=\s*"POINT_IN_TIME_RECOVERY_ENABLED"/);
     expect(section).toContain("point-in-time recovery");
     expect(section).toContain("doesn't purge");
   });

@@ -4,7 +4,7 @@ import { hex } from "@scure/base";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { expect, it } from "vitest";
-import { deployedApiApp } from "../server/lambda";
+import { deployedApiApp } from "../server/app";
 import { MemoryStore } from "../server/store";
 import { release, type Job, type Withdrawal } from "../src/lib/model";
 import { coordinatorPublicSolvedResult } from "../src/mainnet/coordinatorResult";
@@ -235,7 +235,7 @@ it("delivers the solved result when the stored manifest comes back with keys reo
   const app = deployedApiApp(store);
   const token = await signIn(app);
   const fixture = solvedJob();
-  // DynamoDB maps keep no key order; the hash was taken in schema order.
+  // A stored map may come back in another key order; the hash was taken in schema order.
   const reverse = (value: object) =>
     Object.fromEntries(Object.entries(value).reverse());
   const manifest = reverse({

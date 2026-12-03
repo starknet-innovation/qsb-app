@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
-import { SFNClient } from "@aws-sdk/client-sfn";
+import { ExecutionsClient } from "@google-cloud/workflows";
 import { Signer } from "bip322-js";
 import * as btc from "@scure/btc-signer";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { afterEach, expect, it, vi } from "vitest";
-import { deployedApiApp } from "../server/lambda";
+import { deployedApiApp } from "../server/app";
 import { MemoryStore } from "../server/store";
 import { release } from "../src/lib/model";
 import { NETWORK_ID } from "../src/lib/network";
@@ -59,22 +59,22 @@ afterEach(() => {
 });
 
 it("documents one mainnet pipeline through createApp, startWorkflow, and the coordinator", () => {
-  const lambda = readFileSync("server/lambda.ts", "utf8");
+  const entry = readFileSync("server/cloud-run.ts", "utf8");
   const app = readFileSync("server/app.ts", "utf8");
   const workflow = readFileSync("terraform/workflow.tf", "utf8");
-  const releaseGate = readFileSync("terraform/data.tf", "utf8");
-  expect(lambda).toContain("return createApp(records, { versionedAlias: true })");
+  const services = readFileSync("terraform/compute.tf", "utf8");
+  expect(entry).toContain("deployedApiApp(records)");
+  expect(app).toContain("return createApp(records, { versionedAlias: true })");
   expect(app).toContain("await startWorkflow(job)");
-  expect(workflow).toContain("function:${var.name}-coordinator");
-  // Two application Lambdas; the webhook dispatcher is added only by its own switch.
-  expect(releaseGate).toContain(
-    'toset(concat(["api", "coordinator"], var.webhook_dispatcher_enabled ? ["webhooks"] : []))',
-  );
-  expect(releaseGate).not.toContain("provision_runtime");
+  expect(workflow).toContain('COORDINATOR_URL = google_cloud_run_v2_service.app["coordinator"].uri');
+  // Two application services; the webhook dispatcher is added only by its own switch.
+  expect(services).toMatch(/api\s+= \{ timeout = 120,/);
+  expect(services).toMatch(/coordinator = \{ timeout = 300, budget = local.handler_budgets.coordinator,/);
+  expect(services).toContain("var.webhook_dispatcher_enabled ? { webhooks = {");
   expect(release.mainnetEnabled).toBe(false);
 });
 
-it("does not mount supervised job creation on the mainnet lambda", async () => {
+it("does not mount supervised job creation on the mainnet API", async () => {
   const store = new MemoryStore();
   const app = deployedApiApp(store);
   const token = await signIn(app);
@@ -91,11 +91,8 @@ it("does not mount supervised job creation on the mainnet lambda", async () => {
 });
 
 it("refuses mainnet funding, job creation, resume, and submit while the flags are false", async () => {
-  vi.stubEnv(
-    "WORKFLOW_ARN",
-    "arn:aws:states:eu-west-1:123456789012:stateMachine:qsb-withdrawal",
-  );
-  const send = vi.spyOn(SFNClient.prototype, "send").mockImplementation(() => {
+  vi.stubEnv("WORKFLOW_NAME", "projects/qsb-test/locations/europe-west2/workflows/qsb-withdrawal");
+  const send = vi.spyOn(ExecutionsClient.prototype, "createExecution").mockImplementation(() => {
     throw new Error("workflow must not start");
   });
   const store = new MemoryStore();

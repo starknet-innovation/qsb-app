@@ -1,15 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // The Runpod serverless provider against a recording fake transport. Synthetic IDs and key only;
 // nothing leaves the process.
-const aws = vi.hoisted(() => ({ send: vi.fn(), commands: [] as unknown[] }));
-vi.mock("@aws-sdk/client-secrets-manager", () => ({
-  GetSecretValueCommand: class {
-    constructor(public input: unknown) {
-      aws.commands.push(input);
-    }
-  },
-  SecretsManagerClient: class {
-    send = aws.send;
+const secrets = vi.hoisted(() => ({ access: vi.fn(), requests: [] as unknown[] }));
+vi.mock("@google-cloud/secret-manager", () => ({
+  SecretManagerServiceClient: class {
+    accessSecretVersion = (request: unknown) => (secrets.requests.push(request), secrets.access(request));
   },
 }));
 import {
@@ -225,7 +220,7 @@ describe("API key", () => {
     ["non-ASCII", async () => "synthetic_test_key_éééééééééé"],
     ["too long", async () => "k".repeat(513)],
     ["unreadable", async () => {
-      throw new Error(`AccessDenied reading arn:aws:secretsmanager:eu-west-2:000000000000:secret:runpod ${KEY}`);
+      throw new Error(`PERMISSION_DENIED reading projects/qsb-test/secrets/qsb-runpod/versions/latest ${KEY}`);
     }],
   ] as [string, () => Promise<string | undefined>][])("%s", (_name, reader) => {
     it.each(uses)("%s refuses without a request", async (_use, call) => {
@@ -233,7 +228,7 @@ describe("API key", () => {
       w.readKey.mockImplementation(reader);
       const error = await failure(call(w.provider));
       expect(error.message).toBe("ProviderCredentialUnavailable");
-      expect(String(error.stack)).not.toContain("secretsmanager");
+      expect(String(error.stack)).not.toContain("PERMISSION_DENIED");
       expect(w.calls).toHaveLength(0);
     });
   });
@@ -1062,15 +1057,15 @@ describe("request time", () => {
 });
 
 describe("deployment configuration", () => {
-  const ARN = "arn:aws:secretsmanager:eu-west-2:000000000000:secret:synthetic-runpod-key";
-  const env = { RUNPOD_ENDPOINT_ID: ENDPOINT, RUNPOD_API_KEY_SECRET_ARN: ARN, QSB_GRINDER_IMAGE: IMAGE };
+  const SECRET = "projects/qsb-test/secrets/synthetic-runpod-key/versions/latest";
+  const env = { RUNPOD_ENDPOINT_ID: ENDPOINT, RUNPOD_API_KEY_SECRET: SECRET, QSB_GRINDER_IMAGE: IMAGE };
   const stub = (values: Record<string, string>) => {
     for (const name of Object.keys(env)) vi.stubEnv(name, "");
     for (const [name, value] of Object.entries(values)) vi.stubEnv(name, value);
   };
   beforeEach(() => {
-    aws.send.mockReset();
-    aws.commands.length = 0;
+    secrets.access.mockReset();
+    secrets.requests.length = 0;
   });
   it("is configured only with the endpoint, the key's secret and the grinder image", async () => {
     stub(env);
@@ -1081,7 +1076,7 @@ describe("deployment configuration", () => {
     stub({ ...env, [name]: "" });
     expect(computeConfigured()).toBe(false);
     await expect(configuredCompute()).rejects.toThrow("ComputeConfigurationRequired");
-    expect(aws.send).not.toHaveBeenCalled();
+    expect(secrets.access).not.toHaveBeenCalled();
   });
   it.each([
     { RUNPOD_ENDPOINT_ID: "Not An Endpoint" },
@@ -1089,7 +1084,7 @@ describe("deployment configuration", () => {
   ])("refuses a malformed setting %j", async (bad) => {
     stub({ ...env, ...bad });
     await expect(configuredCompute()).rejects.toThrow("ComputeConfigurationRequired");
-    expect(aws.send).not.toHaveBeenCalled();
+    expect(secrets.access).not.toHaveBeenCalled();
   });
   it("fetches the key from the configured secret only when a request needs it", async () => {
     stub(env);
@@ -1098,15 +1093,15 @@ describe("deployment configuration", () => {
       calls.push({ url, init });
       return new Response(JSON.stringify({ jobs: { inQueue: 0, inProgress: 0 } }));
     });
-    aws.send.mockResolvedValue({ SecretString: KEY });
+    secrets.access.mockResolvedValue([{ payload: { data: new TextEncoder().encode(KEY) } }]);
     const provider = await configuredCompute();
     await expect(provider.status("job-1", undefined)).rejects.toThrow("ProviderRequestIdentityMismatch");
-    expect(aws.send).not.toHaveBeenCalled();
-    expect(aws.commands).toHaveLength(0);
+    expect(secrets.access).not.toHaveBeenCalled();
+    expect(secrets.requests).toHaveLength(0);
     await provider.health();
     await provider.health();
-    expect(aws.send).toHaveBeenCalledTimes(1);
-    expect(aws.commands).toEqual([{ SecretId: ARN }]);
+    expect(secrets.access).toHaveBeenCalledTimes(1);
+    expect(secrets.requests).toEqual([{ name: SECRET }]);
     expect(calls).toHaveLength(2);
     for (const call of calls) {
       expect(call.url).toBe(`${JOBS}/health`);
@@ -1117,18 +1112,22 @@ describe("deployment configuration", () => {
     stub(env);
     const fetched = vi.fn();
     vi.stubGlobal("fetch", fetched);
-    aws.send.mockRejectedValue(new Error(`AccessDeniedException: not authorized to read ${ARN}`));
+    secrets.access.mockRejectedValue(Object.assign(new Error(`7 PERMISSION_DENIED: Permission denied on resource ${SECRET}`), { code: 7 }));
     const provider = await configuredCompute();
     const error = await failure(prep(provider));
     expect(error.message).toBe("ProviderCredentialUnavailable");
-    expect(String(error.stack)).not.toContain(ARN);
+    expect(String(error.stack)).not.toContain(SECRET);
     expect(fetched).not.toHaveBeenCalled();
   });
-  it("sends nothing when the secret has no string value", async () => {
+  it.each([
+    ["no payload", [{}]],
+    ["bytes that aren't text", [{ payload: { data: new Uint8Array([0xff, 0xfe, 0x01]) } }]],
+    ["text that isn't a key", [{ payload: { data: new Uint8Array([1, 2, 3]) } }]],
+  ])("sends nothing when the secret version has %s", async (_case, answer) => {
     stub(env);
     const fetched = vi.fn();
     vi.stubGlobal("fetch", fetched);
-    aws.send.mockResolvedValue({ SecretBinary: new Uint8Array([1, 2, 3]) });
+    secrets.access.mockResolvedValue(answer);
     await expect((await configuredCompute()).health()).rejects.toThrow("ProviderCredentialUnavailable");
     expect(fetched).not.toHaveBeenCalled();
   });

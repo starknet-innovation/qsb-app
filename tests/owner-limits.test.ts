@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import * as btc from "@scure/btc-signer";
 import { hex } from "@scure/base";
-import { SFNClient } from "@aws-sdk/client-sfn";
+import { ExecutionsClient } from "@google-cloud/workflows";
 // Hermetic: synthetic keys and outpoints, an injected chain and miner, no network.
 vi.mock("../src/lib/releases/registry.generated", async () => {
   const { servedFixture, otherFixture } = await import("./solver-fixture");
@@ -41,7 +41,7 @@ afterEach(() => {
 
 async function fixture(limits?: OwnerLimits, store = new MemoryStore()) {
   vi.stubEnv("SOLVER_RELEASE_ID", servedFixture.id);
-  vi.stubEnv("WORKFLOW_ARN", "arn:aws:states:eu-west-1:123456789012:stateMachine:test");
+  vi.stubEnv("WORKFLOW_NAME", "projects/qsb-test/locations/europe-west2/workflows/qsb-withdrawal");
   await store.put({
     pk: `SESSION#${createHash("sha256").update(token).digest("hex")}`,
     sk: "AUTH",
@@ -58,7 +58,7 @@ async function fixture(limits?: OwnerLimits, store = new MemoryStore()) {
     miner: miner as any,
     ...(limits ? { ownerLimits: limits } : {}),
   });
-  const workflow = vi.spyOn(SFNClient.prototype, "send").mockResolvedValue({} as never);
+  const workflow = vi.spyOn(ExecutionsClient.prototype, "createExecution").mockResolvedValue([{ name: "execution" }] as never);
   let vaults = 0;
   // A confirmed vault with its own outpoints, and a withdrawal manifest for it.
   async function withdrawal() {
@@ -329,7 +329,7 @@ describe("active withdrawals per owner", () => {
     const paused = (await store.get(pk, `JOB#${first.job.id}`))!;
     expect((await f.post(`/api/jobs/${first.job.id}/resume`)).status).toBe(202);
     expect(await store.get(pk, ACTIVE_JOBS_SK)).toMatchObject({ jobId: first.job.id, jobVersion: paused.version + 1 });
-    // DynamoDB: the resume's fence write is visible, its job write not yet.
+    // Separate reads see different moments: the resume's fence write is visible, its job write not yet.
     const list = store.list.bind(store);
     vi.spyOn(store, "list").mockImplementation(async (rowPk, prefix) =>
       (await list(rowPk, prefix)).map((row) => (row.sk === paused.sk ? paused : row)),
@@ -424,7 +424,7 @@ describe("active withdrawals per owner", () => {
     const f = await fixture(limited(1), store);
     const first = await f.withdrawal();
     expect((await f.post("/api/jobs", first)).status).toBe(201);
-    // DynamoDB: the committing transaction's fence is visible, its job not yet.
+    // Separate reads see different moments: the committing transaction's fence is visible, its job not yet.
     const list = store.list.bind(store);
     vi.spyOn(store, "list").mockImplementation(async (rowPk, prefix) =>
       (await list(rowPk, prefix)).filter((row) => row.sk !== `JOB#${first.idempotencyKey}`),

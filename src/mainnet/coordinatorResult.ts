@@ -49,7 +49,7 @@ const digest = (value: string) =>
   hex.encode(sha256(new TextEncoder().encode(value)));
 
 /**
- * Project the job record the Step Functions coordinator writes at
+ * Project the job record the withdrawal workflow's coordinator writes at
  * awaiting_authorization. The projection drops operational fields.
  */
 export function coordinatorPublicSolvedResult(

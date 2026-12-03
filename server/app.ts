@@ -31,7 +31,7 @@ import {
 import { assertVaultConfiguration, pinSolver, solverServesVault } from "../src/lib/provenance";
 import { pqbSharesSecrets } from "../src/lib/pqb";
 import { Hono } from "hono";
-import { BODY_HASH_HEADER, CREDENTIAL_HEADER } from "../src/lib/session";
+import { CREDENTIAL_HEADER } from "../src/lib/session";
 import { getPath } from "hono/utils/url";
 import { cors } from "hono/cors";
 import { bodyLimit } from "hono/body-limit";
@@ -69,7 +69,7 @@ import {
 } from "./scoped-keys";
 import { idempotency, idempotentPosts } from "./idempotency";
 import { slipstream, MinerAuthenticationError } from "./providers";
-import { SFNClient, StartExecutionCommand } from "@aws-sdk/client-sfn";
+import { startWithdrawalWorkflow } from "./workflow-start";
 import { chain, ChainError, ChainNotFound, type Esplora } from "./chain";
 import { matchVaultFunding } from "./transaction-checks";
 import { coordinatorPublicSolvedResult } from "../src/mainnet/coordinatorResult";
@@ -111,13 +111,11 @@ import {
 } from "./webhooks";
 import { httpsTransport, systemResolver } from "./webhook-transport";
 import { serviceFee as configuredServiceFee, type ServiceFeeDependencies } from "./service-fee";
-const workflowClient = new SFNClient({ region: process.env.AWS_REGION });
 const hash = (value: string) =>
   createHash("sha256").update(value).digest("hex");
 /**
  * The caller's `Bearer <credential>`: the X-Qsb-Authorization header, else an `Authorization`
- * bearer. Behind CloudFront origin access control, `Authorization` holds CloudFront's own
- * signature, so only a bearer is ever read from it.
+ * bearer. Only a bearer is ever read from `Authorization`.
  */
 function credential(c: { req: { header(name: string): string | undefined } }): string {
   const own = c.req.header(CREDENTIAL_HEADER);
@@ -151,25 +149,25 @@ function lowercaseOutpoints<
 }
 export type AuthenticatedJobRoutes = Pick<Hono<Env>, "get">;
 /**
- * CloudFront gives up on the API after 30 seconds. Webhook sending stops 25 s into a request, and all
- * event work (rows, queuing, sending) 28 s into it, so it can't turn a response into a 504.
+ * Event work after a route has answered never holds its response past 30 seconds: webhook sending
+ * stops 25 s into a request, and all event work (rows, queuing, sending) 28 s into it.
  */
 const REQUEST_BUDGET_MS = 25_000;
 const REQUEST_LIMIT_MS = 28_000;
 /**
  * Both chain reads of a new vault's script, together. A slower answer refuses the vault, so the
- * chain reads can't push its write past CloudFront's 30 seconds.
+ * chain reads can't push its write past the 30 seconds.
  */
 const SCRIPT_LOOKUP_MS = 15_000;
-/** How long a container keeps the deployment's app origin before reading its row again. */
-const ORIGIN_TTL_MS = 5 * 60_000;
-/** How long before a container reads the row again after finding it missing, or failing to read it. */
-const ORIGIN_RETRY_MS = 30_000;
 /**
- * Browser origins CORS allows besides the app's own, whether or not the deployment has recorded that one. They
+ * Browser origins CORS allows besides the app's own, whether or not APP_ORIGIN is set. They
  * aren't named in sign-in challenges: the challenge always names the app's origin.
  */
 const CORS_EXTRA_ORIGINS = ["https://starknet-innovation.github.io"];
+/** The deployed API (server/cloud-run.ts): createApp, also serving every route under /v1. */
+export function deployedApiApp(records: Store = defaultStore) {
+  return createApp(records, { versionedAlias: true });
+}
 export function createApp(
   records: Store = defaultStore,
   dependencies: {
@@ -235,23 +233,10 @@ export function createApp(
   const limits = () => dependencies.ownerLimits ?? ownerLimits();
   // Cost- and funds-moving routes only; sign-in and reads stay open so the app can show this.
   const allowlisted = (owner: string) => limits().allowlist?.has(owner) ?? true;
+  // Once per job and revision: a replay that finds the execution started starts nothing.
   async function startWorkflow(job: Job) {
-    if (!process.env.WORKFLOW_ARN) return;
-    try {
-      await workflowClient.send(
-        new StartExecutionCommand({
-          stateMachineArn: process.env.WORKFLOW_ARN,
-          name: `${job.id}-r${job.revision}`,
-          input: JSON.stringify({
-            owner: job.owner,
-            jobId: job.id,
-            revision: job.revision,
-          }),
-        }),
-      );
-    } catch (e) {
-      if ((e as Error).name !== "ExecutionAlreadyExists") throw e;
-    }
+    if (!process.env.WORKFLOW_NAME) return;
+    await startWithdrawalWorkflow(records, process.env.WORKFLOW_NAME, job);
   }
   // /v1 is the stable prefix: it routes to the same handlers and middleware as /api (docs/API.md).
   const app = new Hono<Env>(
@@ -259,30 +244,14 @@ export function createApp(
       ? { getPath: (request) => getPath(request).replace(/^\/v1(?=\/|$)/, "/api") }
       : {},
   );
-  // The app's origin, for the sign-in challenge and CORS: APP_ORIGIN where it's set (the local server, tests),
-  // else the deployment's SYSTEM#DEPLOYMENT row, which Terraform writes once CloudFront exists (terraform/web.tf).
-  // The row is re-read ORIGIN_TTL_MS after a read that found it, so a replaced distribution reaches warm containers,
-  // and ORIGIN_RETRY_MS after one that didn't. A failed read keeps the origin last read. On Lambda there is no
-  // fallback: with no origin, sign-in answers 503 app_origin_unavailable and CORS allows only CORS_EXTRA_ORIGINS,
-  // while every other route works. Elsewhere, a server without APP_ORIGIN or the row names the Vite dev origin.
+  // The app's origin, for the sign-in challenge and CORS: APP_ORIGIN, which Terraform sets to https://<domain>
+  // (terraform/compute.tf). On Cloud Run (K_SERVICE set) there is no fallback: without it, sign-in answers 503
+  // app_origin_unavailable and CORS allows only CORS_EXTRA_ORIGINS, while every other route works. Elsewhere (the
+  // local server) a server without APP_ORIGIN names the Vite dev origin.
   const configuredOrigin = process.env.APP_ORIGIN;
-  const onLambda = Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME);
-  let originRead: { origin?: string; readAgainAt: number } | undefined;
+  const onCloudRun = Boolean(process.env.K_SERVICE);
   async function appOrigin(): Promise<string | undefined> {
-    if (configuredOrigin) return configuredOrigin;
-    if (!originRead || Date.now() >= originRead.readAgainAt) {
-      try {
-        const row = await records.get("SYSTEM#DEPLOYMENT", "APP_ORIGIN");
-        const origin =
-          typeof row?.origin === "string" && /^https:\/\/[a-z0-9.-]+$/.test(row.origin) ? row.origin : undefined;
-        originRead = { origin, readAgainAt: Date.now() + (origin ? ORIGIN_TTL_MS : ORIGIN_RETRY_MS) };
-      } catch (error) {
-        // Error class only. Keep any origin already read, and try again after ORIGIN_RETRY_MS.
-        console.error(JSON.stringify({ appOrigin: "read_failed", error: (error as Error)?.name ?? "Error" }));
-        originRead = { origin: originRead?.origin, readAgainAt: Date.now() + ORIGIN_RETRY_MS };
-      }
-    }
-    return originRead.origin ?? (onLambda ? undefined : "http://127.0.0.1:5173");
+    return configuredOrigin ?? (onCloudRun ? undefined : "http://127.0.0.1:5173");
   }
   app.use("*", secureHeaders());
   // Every answer here is current state (a wallet's outputs, a vault's status), so no cache may keep one.
@@ -294,7 +263,7 @@ export function createApp(
     const origin = await appOrigin();
     return cors({
       origin: origin ? [origin, ...CORS_EXTRA_ORIGINS] : CORS_EXTRA_ORIGINS,
-      allowHeaders: ["Content-Type", CREDENTIAL_HEADER, BODY_HASH_HEADER, "Authorization", "Idempotency-Key"],
+      allowHeaders: ["Content-Type", CREDENTIAL_HEADER, "Authorization", "Idempotency-Key"],
       allowMethods: ["GET", "POST", "OPTIONS"],
     })(c, next);
   });
@@ -416,7 +385,6 @@ export function createApp(
       exactSubmitEnabled: dependencies.exactSubmit ?? exactSubmitEnabled(),
       apiKeysEnabled: apiKeys,
       billing: "not_configured",
-      awsRegion: process.env.AWS_REGION || "local",
       maxBtc: null,
       withdrawalDeadline: null,
       computeBudget: null,

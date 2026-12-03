@@ -134,7 +134,7 @@ export function world(server: { ownerLimits?: OwnerLimits; apiKeys?: boolean; se
     enabled: true,
     exactSubmit: true,
     consensus,
-    // /v1 as the mainnet Lambda serves it; /api stays an alias.
+    // /v1 as the mainnet API serves it; /api stays an alias.
     versionedAlias: true,
     ...server,
   });

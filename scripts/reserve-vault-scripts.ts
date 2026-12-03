@@ -2,8 +2,8 @@ import { pathToFileURL } from "node:url";
 
 /** Import-safe preflight: no store import before the environment is right. */
 export function scriptBackfillEnvironmentError(env: NodeJS.ProcessEnv): string | undefined {
-  if (!env.TABLE_NAME?.trim()) return "TableNameRequired";
-  if (!env.AWS_REGION?.trim()) return "AwsRegionRequired";
+  if (!env.RECORDS_COLLECTION?.trim()) return "RecordsCollectionRequired";
+  if (!env.GOOGLE_CLOUD_PROJECT?.trim()) return "GoogleCloudProjectRequired";
   if (env.QSB_NETWORK !== "mainnet") return "MainnetEnvironmentRequired";
 }
 
@@ -18,16 +18,16 @@ export async function runScriptBackfillCli(args: string[]): Promise<void> {
     return;
   }
   try {
-    const [{ DynamoStore }, { backfillScriptReservations }] = await Promise.all([
+    const [{ FirestoreStore, recordsDatabase }, { backfillScriptReservations }] = await Promise.all([
       import("../server/store"),
       import("../server/script-reservations"),
     ]);
-    const store = new DynamoStore(process.env.TABLE_NAME!);
+    const store = new FirestoreStore(recordsDatabase(), process.env.RECORDS_COLLECTION!);
     const result = await backfillScriptReservations(store, await store.vaultRows(), args[0] === "--apply");
     process.stdout.write(`${JSON.stringify(result)}\n`);
     if (result.duplicates.length || result.unreadable.length || result.unsettled.length) process.exitCode = 1;
   } catch {
-    // Never log SDK error payloads, table contents or credentials.
+    // Never log SDK error payloads, record contents or credentials.
     process.stderr.write(`${JSON.stringify({ action: "refuse", reason: "ScriptBackfillFailed" })}\n`);
     process.exitCode = 1;
   }

@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
-// Generated imports work in both Vite and the Lambda esbuild bundle.
+// Generated imports work in both Vite and the server's esbuild bundle.
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 const dir = new URL("../src/lib/releases/", import.meta.url);
 const files = readdirSync(dir)

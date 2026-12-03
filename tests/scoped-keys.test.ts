@@ -13,7 +13,6 @@ import {
 import { MemoryStore, type Store } from "../server/store";
 import type { Esplora } from "../server/chain";
 import type { slipstream } from "../server/providers";
-import { decideAppRoleAccess } from "./app-role-records";
 
 const owner = "bc1qowner",
   other = "bc1qother";
@@ -475,15 +474,6 @@ describe("API key authorization", () => {
     expect(refused.status).toBe(403);
     expect((await refused.json()).code).toBe("api_key_not_allowed");
     expect(await (await call("GET", path, token)).json()).toEqual({ owner });
-  });
-
-  it("stays inside the API role's record policy", () => {
-    expect(
-      decideAppRoleAccess("dynamodb:PutItem", [`APIKEY#${"ab".repeat(32)}`]),
-    ).toBe("allow");
-    expect(
-      decideAppRoleAccess("dynamodb:GetItem", [`APIKEY#${"ab".repeat(32)}`]),
-    ).toBe("allow");
   });
 });
 

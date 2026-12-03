@@ -3,50 +3,41 @@ import { type SearchEvent } from "./search-network";
 import { store as records, type Store } from "./store";
 import { recordOwnerEvents } from "./owner-events";
 import { httpsTransport, systemResolver } from "./webhook-transport";
-import { configuredCompute } from "./compute-provider";
 import type { Job } from "../src/lib/model";
-import { z } from "zod";
 import { parallelTick, type TickClock } from "./parallel-search";
+import handlerBudgets from "./handler-budgets.json";
 type Event = SearchEvent;
 /**
- * Webhook work after a tick stays short, since ticks share a small reserved concurrency:
- * deliveries only with ample Lambda time left, within a small budget.
+ * Webhook work after a tick stays short, since ticks share the coordinator's few instances:
+ * deliveries only with ample request time left, within a small budget.
  */
 const TICK_DELIVERY_BUDGET_MS = 2000;
 const TICK_REQUEST_TIMEOUT_MS = 1000;
 const TICK_DELIVERY_NEEDS_MS = 30_000;
 /** Writing this tick's event rows and queuing their webhooks: bounded, and done this long
- * before the Lambda timeout, so it can't turn a tick into a timeout. */
+ * before the handler's deadline, so it can't turn a tick into a timeout. */
 export const TICK_SETTLE_LIMIT_MS = 3000;
 export const TIMEOUT_MARGIN_MS = 5000;
-/** Outside Lambda (local runs, tests) a tick gets the coordinator Lambda's timeout (terraform/compute.tf). */
-export const LOCAL_TICK_MS = 90_000;
-// Only identifiers enter workflow history. Recovery secrets never enter AWS.
-export async function handler(
-  event: Event | { action: "providerHealth" },
-  context?: { getRemainingTimeInMillis?: () => number },
-) {
-  // IAM-only Lambda diagnostic; no HTTP route exposes it. This reads provider
-  // health only and cannot start compute or bypass the transaction release gate.
-  if ("action" in event) {
-    z.object({ action: z.literal("providerHealth") })
-      .strict()
-      .parse(event);
-    const provider = await configuredCompute();
-    return provider.health();
-  }
+/** Without a request clock (local runs, tests) a tick gets what a deployed tick gets: the coordinator's handler budget (server/handler-budgets.json, which terraform/compute.tf deploys as QSB_HANDLER_BUDGET_SECONDS). */
+export const LOCAL_TICK_MS = handlerBudgets.coordinator * 1000;
+/**
+ * One coordinator request: one tick of the withdrawal workflow. `request` is the time left before
+ * the handler's deadline, when the service ends its process (server/cloud-run.ts).
+ */
+// Only identifiers enter workflow history. Recovery secrets never reach Google Cloud.
+export async function handler(event: Event, request?: TickClock) {
   // Transactional status changes commit their event rows with the change. Deferred events and
   // webhook delivery run only after the tick's work and POSTs, within their own budget.
   const store = recordOwnerEvents(records);
   const started = Date.now();
   // Paid POSTs and status reads are started only with time left for them (server/parallel-search.ts).
   const clock = {
-    remainingMs: () => context?.getRemainingTimeInMillis?.() ?? LOCAL_TICK_MS - (Date.now() - started),
+    remainingMs: () => request?.remainingMs() ?? LOCAL_TICK_MS - (Date.now() - started),
   };
   try {
     return await coordinate({ ...event, chainReadFailures: event.chainReadFailures ?? 0 }, store, clock);
   } finally {
-    const remaining = context?.getRemainingTimeInMillis?.() ?? Infinity;
+    const remaining = request?.remainingMs() ?? Infinity;
     await store.settle({
       delivery: { transport: httpsTransport, resolve: systemResolver },
       owners: [event.owner],

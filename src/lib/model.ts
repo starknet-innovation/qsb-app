@@ -183,7 +183,7 @@ export const helperIsFunding = (m: WithdrawalInputs) =>
   m.helper.vout === m.funding.vout;
 /**
  * manifestHash is taken over the schema-ordered JSON at creation. Stored
- * copies can come back with keys reordered (DynamoDB maps keep no order),
+ * copies can come back with keys reordered (a store need not keep key order),
  * so re-parse before hashing a manifest that was read back.
  */
 export const canonicalManifest = (manifest: unknown): Withdrawal =>

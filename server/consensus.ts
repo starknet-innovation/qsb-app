@@ -15,10 +15,8 @@ export class ConsensusError extends Error {
 /** Public bytes only. Native process cannot broadcast and receives no credentials. */
 export class CoreConsensus implements ConsensusVerifier {
   constructor(
-    private executable = path.resolve(
-      process.env.LAMBDA_TASK_ROOT ?? process.cwd(),
-      "native/qsb-consensus",
-    ),
+    // The runtime image's working directory holds native/ (Dockerfile).
+    private executable = path.resolve(process.cwd(), "native/qsb-consensus"),
   ) {}
   async verify(raw: string, chain: Esplora): Promise<void> {
     try {

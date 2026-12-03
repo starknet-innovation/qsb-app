@@ -96,7 +96,7 @@ export async function claimWithdrawalSlot(
   const held = (row: Row) =>
     !SLOT_RELEASED.includes((row.job as Job | undefined)?.status as string);
   let active = rows.filter(held).length;
-  // A DynamoDB Query can show a committing transaction's fence write but not its job write:
+  // The fence read and the job query can show a committing transaction's fence write but not its job write:
   // the job missing, or still at its pre-claim version (paused, for a resume or a
   // reconciliation). Only the last claimant can be caught like that; earlier ones held the
   // fence until they finished. So it counts as active unless the query shows its job at the
@@ -233,7 +233,7 @@ export class OwnerGpuBudget {
         if ((await this.store.get(endpoint.row.pk, endpoint.row.sk))?.version !== endpoint.expected)
           throw new EndpointAdmissionChanged();
         const latest = await this.store.get(this.pk, GPU_SECONDS_SK);
-        // DynamoDB may report a transaction conflict before the other write commits.
+        // The store may report a transaction conflict before the other write commits.
         if (latest?.version === this.row?.version) throw new EndpointAdmissionChanged();
         this.row = latest;
         continue;
