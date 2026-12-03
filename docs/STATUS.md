@@ -1,6 +1,6 @@
 # Status
 
-As of 2 December 2026. The code in this repository searches with upstream's PQB grinder on a Runpod serverless endpoint (RTX 4090 only) and serves PQB vaults only. **None of it is deployed.** PR CI builds the worker image without publishing it, and push-by-digest and attestation remain unverified. The eu-west-2 stack runs the code described under [Deployed](#deployed). The production image, endpoint and `qsb/runpod` secret are covered under [Open](#open).
+As of 2 December 2026. The code in this repository searches with upstream's PQB grinder on a Runpod serverless endpoint (RTX 4090 only) and serves PQB vaults only. **None of it is deployed.** PR CI builds the worker image without publishing it, and the image push and attestation remain unverified. The eu-west-2 stack runs the code described under [Deployed](#deployed). The production image, endpoint and `qsb/runpod` secret are covered under [Open](#open).
 
 ## Deployed
 
