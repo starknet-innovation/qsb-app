@@ -416,7 +416,7 @@ Don't disable or destroy the key version while the address holds funds: the key 
 
 ## Operator session
 
-Reconciliation and the script-reservation backfill run as one of `operator_members`, with your own Google account through Application Default Credentials. You sign in through the organisation's 2-step verification; no IAM condition of the stack checks it. Agents use the cached credentials and never handle the verification code. Terraform plans and applies don't run as an operator: they run from GitHub, or as a project owner ([terraform/README.md](../terraform/README.md)).
+Reconciliation, the grinder image re-pin and the script-reservation backfill run as one of `operator_members`, with your own Google account through Application Default Credentials. You sign in through the organisation's 2-step verification; no IAM condition of the stack checks it. Agents use the cached credentials and never handle the verification code. Terraform plans and applies don't run as an operator: they run from GitHub, or as a project owner ([terraform/README.md](../terraform/README.md)).
 
 An operator's records access (`qsbOperatorRecords`) is database-wide, since Firestore IAM can't be limited to some rows: it reads, queries, creates, updates and deletes every row, `SYSTEM#`, `OUTPOINT#` and `SCRIPT#` included. The reconcile and re-pin CLIs' exact-record, conditional-version and audit checks, and the store's refusal to change a reservation (`ReservationImmutable`), restrict what they do; IAM doesn't. Don't describe it as a least-privilege reconciliation identity, and don't edit rows by hand except as this runbook says. Operators can also start executions of the workflow (`roles/workflows.invoker`), read logs (`roles/logging.viewer`), bill their own sign-in's API calls to the project (`roles/serviceusage.serviceUsageConsumer`, which lets `gcloud auth application-default set-quota-project qsb-app` below work) and, with a GPU provider configured, read `qsb-runpod`.
 
@@ -443,7 +443,7 @@ gcloud auth application-default set-quota-project qsb-app
 )
 ```
 
-Use the deployment's values. The submission CLI reads the Runpod key itself with your credentials ([Reconcile an unknown GPU submission](#reconcile-an-unknown-gpu-submission)); never export the key into the shell. This example is not permission to attest non-submission, resume paid work or change a switch.
+Use the deployment's values. The re-pin CLI also needs `SOLVER_RELEASE_ID` and `QSB_GRINDER_COMMIT` and doesn't use the Runpod or workflow settings ([Re-pin a withdrawal to the deployment's grinder image](#re-pin-a-withdrawal-to-the-deployments-grinder-image)). The submission CLI reads the Runpod key itself with your credentials ([Reconcile an unknown GPU submission](#reconcile-an-unknown-gpu-submission)); never export the key into the shell. This example is not permission to attest non-submission, resume paid work or change a switch.
 
 ## Webhook signing secrets
 
