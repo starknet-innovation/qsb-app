@@ -91,7 +91,7 @@ async function seed(extra: Partial<Job> = {}, into: MemoryStore = store) {
 }
 const job = async () => (await store.get(pk, sk))!.job as Job;
 /** A tick with all of a coordinator request's time left. */
-const tick = async () => parallelTick(event, (await store.get(pk, sk))!, store, mocks.cpu, { remainingMs: () => 90_000 });
+const tick = async () => parallelTick(event, (await store.get(pk, sk))!, store, mocks.cpu, { remainingMs: () => 90_000 }, { postStarted: false });
 const reference = (j: Job, action: "export" | "verify", candidates?: string[]) => ({
   publicStateJson: vault.publicStateJson, manifest: j.manifest, stage: j.stage,
   ...(j.solution ? { solution: j.solution } : {}), action, ...(candidates ? { candidates } : {}) });

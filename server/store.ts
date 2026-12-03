@@ -32,7 +32,52 @@ export function isVaultRow(row: Row): boolean {
   return row.pk.startsWith("OWNER#") && row.sk.startsWith("VAULT#");
 }
 
-export class Conflict extends Error {}
+/**
+ * What a store knows about a refused write, for diagnostics: identifiers and versions only. `check` is
+ * `version` when the store read the row and its version didn't match, `duplicate` when one atomicPut
+ * names a row twice, `commit` when Firestore refused the commit (gRPC `grpcCode`) and the write wasn't
+ * found to have landed (see FirestoreStore). `rows` are the kinds of the rows involved (keyKinds),
+ * never their keys. `expected` and `stored` are versions, null for no row.
+ */
+export type ConflictDetails = {
+  check: "version" | "duplicate" | "commit";
+  rows: string[];
+  expected?: number | null;
+  stored?: number | null;
+  grpcCode?: number;
+};
+export class Conflict extends Error {
+  constructor(
+    message?: string,
+    readonly details?: ConflictDetails,
+  ) {
+    super(message);
+  }
+}
+/**
+ * A row's kind: the part of each key before its first `#` (`OWNER/JOB`), or the whole key when it
+ * has none (`ADMISSION`), so it names no owner, address or ID. A part that isn't an upper-case tag is
+ * reported as `OTHER`.
+ */
+export function keyKinds(pk: string, sk: string): string {
+  const kind = (key: string) => {
+    const head = key.split("#", 1)[0];
+    return /^[A-Z_]{1,32}$/.test(head) ? head : "OTHER";
+  };
+  return `${kind(pk)}/${kind(sk)}`;
+}
+/**
+ * A failed version check's details: `expected` and `stored` undefined for "no row". `duplicate`: the
+ * write set names the row twice, whatever its version.
+ */
+function versionCheck(
+  row: { pk: string; sk: string },
+  expected: number | undefined,
+  stored: number | undefined,
+  duplicate = false,
+): ConflictDetails {
+  return { check: duplicate ? "duplicate" : "version", rows: [keyKinds(row.pk, row.sk)], expected: expected ?? null, stored: stored ?? null };
+}
 
 /**
  * A new job's reservation rows: one per outpoint, keyed by its lowercase txid. Each is
@@ -116,16 +161,18 @@ function checkAtomicWrites(writes: AtomicWrite[], version: (key: string) => numb
     const key = rowKey(row.pk, row.sk),
       stored = version(key);
     if (remove) {
-      if (seen.has(key) || stored !== (expected ?? row.version)) throw new Conflict("Concurrent update");
+      if (seen.has(key) || stored !== (expected ?? row.version))
+        throw new Conflict("Concurrent update", versionCheck(row, expected ?? row.version, stored, seen.has(key)));
       seen.add(key);
       continue;
     }
     if (conditionOnly) {
-      if (stored !== (expected ?? row.version)) throw new Conflict("Input reserved or concurrent update");
+      if (stored !== (expected ?? row.version))
+        throw new Conflict("Input reserved or concurrent update", versionCheck(row, expected ?? row.version, stored));
       continue;
     }
     if (seen.has(key) || (expected === undefined ? stored !== undefined : stored !== expected))
-      throw new Conflict("Input reserved or concurrent update");
+      throw new Conflict("Input reserved or concurrent update", versionCheck(row, expected, stored, seen.has(key)));
     seen.add(key);
   }
 }
@@ -151,14 +198,14 @@ export class MemoryStore implements Store {
     const k = `${row.pk}|${row.sk}`,
       old = this.rows.get(k);
     if (expected === undefined ? old !== undefined : old?.version !== expected)
-      throw new Conflict("Concurrent update");
+      throw new Conflict("Concurrent update", versionCheck(row, expected, old?.version));
     this.rows.set(k, structuredClone(row));
   }
   async delete(pk: string, sk: string, expected: number) {
     refuseReservationChange([{ pk, changes: true }]);
     const k = `${pk}|${sk}`;
     const current = this.rows.get(k);
-    if (current?.version !== expected) throw new Conflict("Concurrent update");
+    if (current?.version !== expected) throw new Conflict("Concurrent update", versionCheck({ pk, sk }, expected, current?.version));
     this.rows.delete(k);
   }
   async list(pk: string, prefix: string) {
@@ -299,12 +346,14 @@ export class FirestoreStore implements Store {
   }
   /**
    * Runs `update` as one transaction that writes `writes` under `writeId`. `conflicts` are the gRPC
-   * codes that mean a failed condition for this write.
+   * codes that mean a failed condition for this write. `rows` are the kinds of the rows it involves
+   * (keyKinds), for a refused commit's Conflict details.
    */
   private async transaction(
     update: (tx: Transaction) => Promise<void>,
     writes: WriteSet,
     writeId: string,
+    rows: string[],
     conflicts: readonly number[] = [ABORTED, ALREADY_EXISTS],
   ) {
     try {
@@ -314,7 +363,8 @@ export class FirestoreStore implements Store {
       if (error instanceof Conflict) throw error;
       if (await this.landed(writes, writeId, error)) return;
       const code = (error as { code?: unknown }).code;
-      if (typeof code === "number" && conflicts.includes(code)) throw new Conflict("Input reserved or concurrent update");
+      if (typeof code === "number" && conflicts.includes(code))
+        throw new Conflict("Input reserved or concurrent update", { check: "commit", rows, grpcCode: code });
       throw error;
     }
   }
@@ -356,7 +406,7 @@ export class FirestoreStore implements Store {
         else if (expected === undefined) tx.create(ref(row), recordDocument(row, writeId));
         else tx.set(ref(row), recordDocument(row, writeId));
       }
-    }, changed, writeId);
+    }, changed, writeId, [...new Set(writes.map(({ row }) => keyKinds(row.pk, row.sk)))]);
   }
   async get(pk: string, sk: string) {
     const snapshot = await this.doc(pk, sk).get();
@@ -369,17 +419,19 @@ export class FirestoreStore implements Store {
     refuseReservationChange([{ pk: row.pk, changes: expected !== undefined }]);
     const ref = this.doc(row.pk, row.sk);
     const writeId = randomUUID();
+    const rows = [keyKinds(row.pk, row.sk)];
     await untilAborted(async () => {
       if (expected !== undefined)
         return this.transaction(async (tx) => {
           const current = await tx.get(ref);
-          if (!current.exists || current.get("version") !== expected) throw new Conflict("Concurrent update");
+          if (!current.exists || current.get("version") !== expected)
+            throw new Conflict("Concurrent update", versionCheck(row, expected, current.exists ? current.get("version") : undefined));
           tx.set(ref, recordDocument(row, writeId));
-        }, { puts: [ref], removes: [] }, writeId);
+        }, { puts: [ref], removes: [] }, writeId, rows);
       // Create-only, without a read: only an existing row is a Conflict.
       return this.transaction(async (tx) => {
         tx.create(ref, recordDocument(row, writeId));
-      }, { puts: [ref], removes: [] }, writeId, [ALREADY_EXISTS]);
+      }, { puts: [ref], removes: [] }, writeId, rows, [ALREADY_EXISTS]);
     }, options.signal);
   }
   async delete(pk: string, sk: string, expected: number) {
@@ -388,9 +440,10 @@ export class FirestoreStore implements Store {
     // A remove-only write: a lost answer can't be verified (see the class), so it fails as committed.
     await this.transaction(async (tx) => {
       const current = await tx.get(ref);
-      if (!current.exists || current.get("version") !== expected) throw new Conflict("Concurrent update");
+      if (!current.exists || current.get("version") !== expected)
+        throw new Conflict("Concurrent update", versionCheck({ pk, sk }, expected, current.exists ? current.get("version") : undefined));
       tx.delete(ref);
-    }, { puts: [], removes: [ref] }, randomUUID());
+    }, { puts: [], removes: [ref] }, randomUUID(), [keyKinds(pk, sk)]);
   }
   private async rows(query: Query): Promise<Row[]> {
     return (await query.get()).docs.map((doc) => recordRow(doc.data()));

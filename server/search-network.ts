@@ -9,6 +9,10 @@ export type SearchEvent = {
   revision: number;
   polls?: number;
   chainReadFailures?: number;
+  /** Store Conflict ticks retried since a tick last reset the count (server/coordinator.ts). */
+  conflictRetries?: number;
+  /** This tick follows one retried for a store Conflict: it sends no new paid work. */
+  afterConflict?: boolean;
 };
 
 /**
