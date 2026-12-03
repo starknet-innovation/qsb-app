@@ -22,7 +22,8 @@ PROVIDER = 'qsb-app'
 DEPLOY = 'qsb-deploy'
 REPOSITORY = 'qsb'
 STATE_BUCKET = 'qsb-app-tfstate'
-SECRETS = ['qsb-runpod', 'qsb-slipstream']
+# The Secret Manager secrets' resource names (never a value), created empty.
+STORES = ['qsb-runpod', 'qsb-slipstream']
 ISSUER = 'https://token.actions.githubusercontent.com'
 # Only these workflows, on main, may deploy (deploy.yml) or check the identity (gcp-auth.yml).
 WORKFLOWS = ['deploy.yml', 'gcp-auth.yml']
@@ -50,7 +51,7 @@ DEPLOY_ROLES = [
     'roles/storage.admin',
     'roles/workflows.admin',
 ]
-DEPLOY_SECRETS_ROLE = {
+DEPLOY_STORE_ROLE = {
     'qsbDeploySecrets': {
         'title': 'QSB deploy secrets',
         'description': 'The deploy: read a secret\'s metadata and grant access to it. Never a secret version.',
@@ -73,9 +74,9 @@ def check(project, region, repository, repository_id):
 
 def custom_roles():
     roles = json.loads(ROLES.read_text())['customRoles']
-    if set(roles) & set(DEPLOY_SECRETS_ROLE):
+    if set(roles) & set(DEPLOY_STORE_ROLE):
         raise SystemExit('A records role shares the deploy role\'s name.')
-    return {**roles, **DEPLOY_SECRETS_ROLE}
+    return {**roles, **DEPLOY_STORE_ROLE}
 
 
 def grantable(project):
@@ -118,8 +119,8 @@ def commands(project, region, repository, repository_id, project_number='<projec
         out.append(['gcloud', 'iam', 'roles', 'create', name, *p, '--title', role['title'],
                     '--description', role['description'], '--permissions', ','.join(role['permissions']),
                     '--stage', 'GA'])
-    for secret in SECRETS:
-        out.append(['gcloud', 'secrets', 'create', secret, *p, '--replication-policy', 'user-managed',
+    for store in STORES:
+        out.append(['gcloud', 'secrets', 'create', store, *p, '--replication-policy', 'user-managed',
                     '--locations', region, '--labels', 'application=qsb'])
     out.append(['gcloud', 'iam', 'service-accounts', 'create', DEPLOY, *p, '--display-name', 'QSB GitHub deploy',
                 '--description', 'GitHub main only, through Workload Identity Federation; no keys'])

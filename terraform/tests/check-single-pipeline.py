@@ -165,7 +165,6 @@ def static_rules(root):
         for match in re.finditer(r'local\.runpod_bindings', text):
             require(text[:match.start()].endswith('length(') and text[match.end():].startswith(')'),
                     f'{path.name}: local.runpod_bindings may only be counted')
-        normal = re.sub(r' +', ' ', text)
         for name, credential in CREDENTIALS.items():
             for match in re.finditer(r'var\.' + credential['variable'] + r'\b', text):
                 where = inside(match.start())
@@ -178,7 +177,7 @@ def static_rules(root):
                         or (name == 'runpod_credential' and RUNPOD_BINDINGS in re.sub(r' +', ' ', line)),
                         f'{path.name}: var.{credential["variable"]} may feed only its secret, its grant and the '
                         f'{credential["service"]} environment')
-            for match in re.finditer(r'\b%s\b' % credential['env'], text):
+            if re.search(r'\b%s\b' % credential['env'], text):
                 require(path.name == 'compute.tf', f'{path.name}: only compute.tf may set {credential["env"]}')
         # Each reviewed grant's member is its own service account.
         for kind, kind_type, name, start, end in found:
