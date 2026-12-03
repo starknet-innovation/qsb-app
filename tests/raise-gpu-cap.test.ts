@@ -143,11 +143,11 @@ describe("raising a withdrawal's GPU cap", () => {
     expect(await run()).toMatchObject({ outcome: "raised" });
   });
 
-  it("refuses a second run at the same amount: the cap is already there", async () => {
+  it("refuses a second run: the withdrawal no longer reaches its raised cap", async () => {
     await seed();
     await run();
     const saved = rows();
-    await expect(run()).rejects.toThrow("RaiseTooSmall");
+    await expect(run()).rejects.toThrow("NotGpuCapPause");
     expect(rows()).toEqual(saved);
   });
 
@@ -197,6 +197,14 @@ describe("raising a withdrawal's GPU cap", () => {
       error: OWNER_GPU_BUDGET_REACHED,
       phase: { status: "paused", cause: { kind: "owner_gpu_budget", unknownSubmission: false, operatorReview: false } },
     }, "NotGpuCapPause"],
+    // What the coordinator writes when the owner budget refuses a submission under the job's own cap.
+    ["an owner GPU budget refusal recorded as a cap pause", {
+      error: OWNER_GPU_BUDGET_REACHED,
+      gpuBudgetReservedSeconds: 100 * UNIT,
+      ownerGpuChargedSeconds: 100 * UNIT,
+    }, "NotGpuCapPause"],
+    ["an owner GPU budget refusal recorded as a cap pause, at the cap", { error: OWNER_GPU_BUDGET_REACHED }, "NotGpuCapPause"],
+    ["a cap pause with reservations under the cap", { gpuBudgetReservedSeconds: CAP - UNIT }, "NotGpuCapPause"],
     ["an owner's own pause", { error: undefined, phase: { status: "paused", cause: { kind: "owner", unknownSubmission: false, operatorReview: false } } }, "NotGpuCapPause"],
     ["a provider pause", {
       error: "Compute provider configuration or GPU price unconfirmed; nothing was submitted. Resume reads them again.",

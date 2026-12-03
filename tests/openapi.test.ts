@@ -441,7 +441,7 @@ describe("OpenAPI document", () => {
     expect(job.gpuUsdPerHour).toMatchObject({ type: "number", exclusiveMinimum: 0 });
     expect(job.gpuPriceReadAt).toMatchObject({ type: "string" });
     expect(job.gpuCapSeconds).toMatchObject({ type: "integer", minimum: 0 });
-    expect(job.gpuCapRaisedUsd).toMatchObject({ type: "number", exclusiveMinimum: 0 });
+    expect(job.gpuCapRaisedUsd).toMatchObject({ type: "number", exclusiveMinimum: 0, maximum: 300 });
     for (const field of ["gpuUsdPerHour", "gpuPriceReadAt", "gpuCapSeconds", "gpuCapRaisedUsd"]) expect(schemas.Job.required ?? []).not.toContain(field);
     expect(JSON.stringify(job.usage)).not.toMatch(/AWS Batch|stoppedAt|startedAt/);
   });

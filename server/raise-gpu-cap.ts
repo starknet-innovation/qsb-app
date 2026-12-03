@@ -6,6 +6,7 @@ import {
   withdrawalPhase,
 } from "../src/lib/withdrawal-machine";
 import { frozenGpuSecondsCap, gpuSpendLimits, jobGpuSecondsCap, nextGpuReservation } from "./gpu-spend";
+import { OWNER_GPU_BUDGET_REACHED } from "./owner-limits";
 import { retiredProviderWork, searchSlots } from "./parallel-search";
 import { auditText } from "./reconcile-submission";
 import { raiseCapEnvironmentError } from "./reconciliation-environment";
@@ -68,8 +69,10 @@ export async function raiseGpuCap(input: {
   if (searchSlots(job).length > 0 || job.runpodId !== undefined || job.batchSubmission !== undefined)
     throw new RaiseCapError("SubmissionsInFlight");
   // Only the per-withdrawal cap: an owner's GPU budget is the deployment's setting, not this job's.
+  // The coordinator records an owner budget refusal before a submission as a gpu_limit pause too.
   const phase = withdrawalPhase(job);
-  if (phase.status !== "paused" || phase.cause.kind !== "gpu_limit") throw new RaiseCapError("NotGpuCapPause");
+  if (phase.status !== "paused" || phase.cause.kind !== "gpu_limit" || job.error?.includes(OWNER_GPU_BUDGET_REACHED))
+    throw new RaiseCapError("NotGpuCapPause");
   if (job.gpuUsdPerHour === undefined) throw new RaiseCapError("GpuPriceNotFrozen");
   let fromCapSeconds: number, reservation: number, toCapSeconds: number;
   try {
@@ -83,6 +86,8 @@ export async function raiseGpuCap(input: {
   } catch {
     throw new RaiseCapError("GpuAccountingInvalid");
   }
+  // The withdrawal really reached its own cap: one more submission would exceed it.
+  if (reservation <= fromCapSeconds) throw new RaiseCapError("NotGpuCapPause");
   // The new cap must cover at least one more submission, or the resume would pause again unspent.
   if (toCapSeconds <= fromCapSeconds || toCapSeconds < reservation) throw new RaiseCapError("RaiseTooSmall");
   // The owner's resume must be accepted, as for any ordinary pause.
