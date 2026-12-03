@@ -1,8 +1,10 @@
-"""Offline checks that the deploy workflow's helpers never let identifying values into the public Actions log."""
+"""Offline checks that the deploy workflow's helpers never let identifying values into the public Actions log, and
+that the build job's archive unpacks to files under .build only."""
 import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tarfile
@@ -252,12 +254,39 @@ class Unpack(unittest.TestCase):
             'a symbolic link': lambda add: add('.build/link', b'', type=tarfile.SYMTYPE, linkname='../scripts'),
             'a hard link': lambda add: add('.build/link', b'', type=tarfile.LNKTYPE, linkname='scripts/github_deploy.py'),
             'a device': lambda add: add('.build/dev', b'', type=tarfile.CHRTYPE),
+            'a named pipe': lambda add: add('.build/pipe', b'', type=tarfile.FIFOTYPE),
+            'a leading current-directory step': lambda add: add('./.build/x', b'evil'),
+            'an empty name': lambda add: add('', b'evil'),
+            'a file named like a directory': lambda add: add('.build/x/', b'evil'),
+            'a file where a directory is used as a parent': lambda add: (add('.build/x', b'file'), add('.build/x/y', b'evil')),
         }
         for what, build in outside.items():
             with self.subTest(what):
                 code, files = self.unpack(build)
                 self.assertEqual(code, 1)
-                self.assertEqual(files, {'scripts/github_deploy.py': 'tracked'})
+                self.assertEqual({k: v for k, v in files.items() if not k.startswith('.build/')},
+                                 {'scripts/github_deploy.py': 'tracked'})
+
+    def test_a_build_that_is_only_a_file_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with tarfile.open(Path(tmp) / 'build.tar', 'w') as tar:
+                info = tarfile.TarInfo('.build')
+                info.size = 1
+                tar.addfile(info, io.BytesIO(b'x'))
+            (Path(tmp) / 'dest').mkdir()
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(gd.unpack(Path(tmp) / 'build.tar', Path(tmp) / 'dest'), 1)
+            self.assertEqual(list((Path(tmp) / 'dest').iterdir()), [])
+
+    def test_an_executable_stays_one_and_special_bits_are_dropped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = self.archive(tmp, lambda add: (add('.build/adapter', b'x', mode=0o755),
+                                                     add('.build/setuid', b'x', mode=0o6777)))
+            (Path(tmp) / 'dest').mkdir()
+            self.assertEqual(gd.unpack(archive, Path(tmp) / 'dest'), 0)
+            mode = lambda name: (Path(tmp) / 'dest' / '.build' / name).stat().st_mode & 0o7777
+            self.assertEqual(mode('adapter'), 0o755)
+            self.assertEqual(mode('setuid'), 0o755)
 
     def test_an_archive_without_the_build_directory_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -280,13 +309,15 @@ class Unpack(unittest.TestCase):
                 info.type = tarfile.DIRTYPE
                 tar.addfile(info)
             (Path(tmp) / 'dest').mkdir()
-            with self.assertRaises(tarfile.ReadError):
-                gd.unpack(Path(tmp) / 'build.tar', Path(tmp) / 'dest')
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(gd.unpack(Path(tmp) / 'build.tar', Path(tmp) / 'dest'), 1)
 
     def test_the_workflow_unpacks_only_through_the_helper(self):
         workflow = (Path(__file__).resolve().parents[2] / '.github' / 'workflows' / 'deploy.yml').read_text()
         self.assertEqual(workflow.count('github_deploy.py unpack "$RUNNER_TEMP/build.tar" terraform'), 2)
-        self.assertNotIn('-xf "$RUNNER_TEMP/build.tar"', workflow)
+        # tar itself touches the archive once: the build job packing it.
+        self.assertEqual([line.strip() for line in workflow.splitlines() if re.search(r'\btar\b.*build\.tar', line)],
+                         ['tar -C terraform -cf "$RUNNER_TEMP/build.tar" .build'])
 
 
 if __name__ == '__main__':

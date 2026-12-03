@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Helpers for .github/workflows/deploy.yml. The repository is public, so its Actions logs and step summaries are too.
 
+The build job's archive is unpacked here too, since the jobs that unpack it hold credentials (unpack).
+
 Plans, applies and gcloud output carry project numbers, service account emails and resource IDs. Nothing from them
 reaches the log except through redact(): the raw output goes to a private log file, which the workflow keeps in the
 state bucket.
@@ -237,18 +239,22 @@ def unpack(archive, dest):
     if (dest / BUILD_DIR).exists() or (dest / BUILD_DIR).is_symlink():
         print(f'{BUILD_DIR} already exists in the destination.')
         return 1
-    with tarfile.open(archive, 'r:') as tar:
-        members = tar.getmembers()
-        for member in members:
-            parts = member.name.split('/')
-            if (parts[0] != BUILD_DIR or any(p in ('', '.', '..') for p in parts[1:])
-                    or not (member.isreg() or member.isdir())):
-                print(f'The build archive holds something other than a file or directory under {BUILD_DIR}.')
+    try:
+        with tarfile.open(archive, 'r:') as tar:
+            members = tar.getmembers()
+            for member in members:
+                parts = member.name.split('/')
+                if (parts[0] != BUILD_DIR or any(p in ('', '.', '..') for p in parts[1:])
+                        or not (member.isreg() or member.isdir())):
+                    print(f'The build archive holds something other than a file or directory under {BUILD_DIR}.')
+                    return 1
+            if not any(m.name == BUILD_DIR and m.isdir() for m in members):
+                print(f'The build archive has no {BUILD_DIR} directory.')
                 return 1
-        if not any(m.name == BUILD_DIR and m.isdir() for m in members):
-            print(f'The build archive has no {BUILD_DIR} directory.')
-            return 1
-        tar.extractall(dest, members=members, filter='data')
+            tar.extractall(dest, members=members, filter='data')
+    except (tarfile.TarError, OSError):
+        print('The build archive is not an uncompressed tar of a build, or could not be extracted.')
+        return 1
     return 0
 
 
