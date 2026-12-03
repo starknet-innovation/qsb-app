@@ -20,7 +20,7 @@ for (const scenario of ["success", "uncertain-submission", "miner-rejected", "se
         const f=window.fundingFixture;
         if(path==='/config')return {network:'mainnet',operationsEnabled:true,exactSubmitEnabled:window.exactSubmit??true};
         if(path==='/payment-utxos')return {utxos:[f.point]};
-        if(path==='/rates')return window.minerRates??{submit_fee_rate:window.minerFloor??1};
+        if(path==='/rates')return window.minerRates??{submit_fee_rate:1,slipstream_rate:window.minerFloor??1};
         if(path==='/payment-input')return {previousTxHex:f.previousTxHex};
         if(path==='/vaults'){
           if(window.serverReadFailure)throw Error('SERVER_READ_FAILED');
@@ -64,7 +64,7 @@ for (const scenario of ["success", "uncertain-submission", "miner-rejected", "se
     );
     await page.goto("/");
     // A fractional minimum is suggested as is, not rounded up to a whole sat/vB.
-    if (scenario === "success") await page.evaluate(() => { (window as any).minerRates = { submit_fee_rate: 1.5 }; });
+    if (scenario === "success") await page.evaluate(() => { (window as any).minerRates = { submit_fee_rate: 1, slipstream_rate: 1.5 }; });
     // This server serves PQB vaults only: a Config A vault takes no deposit.
     const data = await page.evaluate(async (config) => {
       const p = "/tests/funding-dialog-harness.tsx";
@@ -113,8 +113,8 @@ for (const scenario of ["success", "uncertain-submission", "miner-rejected", "se
         localStorage.setItem("qsb-funding:" + vault.id, scenario === "malformed-guard" ? "{" : JSON.stringify({txid: scenario === "unknown-guard" ? "" : "ab".repeat(32), amount:"50000"}));
       if (scenario === "local-guard-during-fetch") w.guardDuringFetch = true;
       if (scenario === "below-floor") w.minerFloor = 5;
-      // MARA's minimum is the higher of its floor and its current rate.
-      if (scenario === "below-current-rate") w.minerRates = { submit_fee_rate: 1, market_rate: 5, effective_rate: 5 };
+      // MARA's minimum is its Slipstream rate when that is above its floor; the market rate is ignored.
+      if (scenario === "below-current-rate") w.minerRates = { submit_fee_rate: 1, market_rate: 2.5, slipstream_rate: 5, effective_rate: 5 };
       if (scenario === "submit-disabled") w.exactSubmit = false;
       if (scenario === "unrecorded-failure") w.minerOutcomes = ["throw"];
       if (scenario === "miner-unavailable") w.minerOutcomes = ["unavailable"];

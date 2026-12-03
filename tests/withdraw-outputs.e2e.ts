@@ -9,7 +9,7 @@ async function serve(page: Page, reads: (Read | "hold")[]) {
   await page.route("**/v1/config", (route) =>
     route.fulfill({ json: { network: "mainnet", operationsEnabled: true, solverReleaseId: "browser-served-test", solverProtocol: "pqb-v1" } }),
   );
-  await page.route("**/v1/rates", (route) => route.fulfill({ json: { submit_fee_rate: 1 } }));
+  await page.route("**/v1/rates", (route) => route.fulfill({ json: { submit_fee_rate: 1, slipstream_rate: 1 } }));
   await page.route("**/v1/payment-utxos", async (route) => {
     let next = reads.shift();
     if (next === undefined) throw Error("Unexpected read of the payment outputs");

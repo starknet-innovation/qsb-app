@@ -281,7 +281,7 @@ export default function TransactionDialog({
     }
     if (!job) {
       const active = generation.current;
-      api<{ submit_fee_rate: number; market_rate?: number }>("/rates")
+      api<{ slipstream_rate?: number; submit_fee_rate?: number }>("/rates")
         .then((r) => { if (active === generation.current) setMinerFloor(minerMinimumRate(r)); })
         .catch(() => { if (active === generation.current) setMinerFloor(null); });
     }
@@ -321,7 +321,7 @@ export default function TransactionDialog({
   async function assertMinerFloor(milliSatPerVb: bigint) {
     let floor: number;
     try {
-      floor = minerMinimumRate(await api<{ submit_fee_rate: number; market_rate?: number }>("/rates"));
+      floor = minerMinimumRate(await api<{ slipstream_rate?: number; submit_fee_rate?: number }>("/rates"));
     } catch {
       throw Error("MARA's fee quote is unavailable, so the rate can't be checked against its minimum. Nothing was submitted; try again shortly.");
     }
