@@ -4,7 +4,10 @@
 runpod==2.4.0
 # The one runtime dependency of upstream's pqbitcoin package, at upstream's pin (pqb/pyproject.toml).
 coincurve==21.0.0
-# Upstream's build backend for pqbitcoin, at upstream's pins (pqb/pyproject.toml [build-system]), so the
-# package installs without build isolation and nothing is fetched unhashed.
-setuptools==75.8.0
-wheel==0.45.1
+# Build backend for pqbitcoin. `pip install --no-build-isolation` uses these releases, which are
+# ahead of the setuptools and wheel pins in upstream's pyproject.toml. The checkout's pins are left
+# as upstream wrote them.
+setuptools==84.2.1
+wheel==0.48.0
+# email-validator would otherwise keep 2.8.0. 2.9.2 is the patched release and requires Python >=3.11.
+dnspython==2.9.2

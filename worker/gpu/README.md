@@ -33,9 +33,10 @@ The build:
 1. fetches `fireblocks-labs/pqb` by that commit SHA and checks that `git rev-parse HEAD` is it;
 2. installs every Python package from `requirements.txt` as a wheel whose hash it lists
    (`pip install --require-hashes --only-binary :all:`): the Runpod SDK and its dependencies,
-   upstream's `coincurve` pin and upstream's build backend. It then builds upstream's `pqbitcoin`
-   package from that tree with that backend and no index (`--no-deps --no-build-isolation
-   --no-index`), so nothing is installed without a hash;
+   upstream's `coincurve` pin, and the `setuptools` and `wheel` releases `requirements.in` pins
+   as the build backend. It then builds upstream's `pqbitcoin` package from that tree with that
+   backend and no index (`--no-deps --no-build-isolation --no-index`), so nothing is installed
+   without a hash;
 3. takes the grinder binary from `grinder/bin/` through `pqb.grinderbin.shipped`, which returns
    it only when the grinder sources have the digest upstream pinned and the binary has the sha256
    upstream pinned for them. If it returns nothing, or the runtime image is not the one upstream
@@ -49,6 +50,12 @@ The runtime stage is `nvidia/cuda:12.6.3-base-ubuntu22.04` and runs as a non-roo
 stage is `ubuntu:22.04`. `build-image.sh` resolves both tags to their digests when it runs, builds
 from those digests, and records them in the image's labels: the build stage's in
 `io.starknet-innovation.qsb.build-base`, the runtime's in `org.opencontainers.image.base.name`.
+
+The venv's interpreter is CPython 3.12.16 from
+[python-build-standalone](https://github.com/astral-sh/python-build-standalone) release `20261201`
+(`install_only_stripped`, linux x86_64). The build checks the archive against that release's
+`SHA256SUMS` and copies the interpreter into the runtime stage with the venv. Ubuntu 22.04's
+`python3` is 3.10, and the patched `dnspython` pin requires 3.11 or newer.
 
 `.github/workflows/grinder-image.yml` builds for `linux/amd64`, pushes
 `ghcr.io/starknet-innovation/qsb-app-grinder` under a tag unique to the run
@@ -68,19 +75,23 @@ coordinator requires the endpoint's `registry` to be unset.
 
 ### Python dependencies
 
-`requirements.in` names the packages by version: the Runpod SDK, upstream's `coincurve` pin and
-upstream's build backend (`setuptools`, `wheel`, from `pqb/pyproject.toml`). `requirements.txt` is
-generated from it for the image's Python (3.10, Ubuntu 22.04) on linux/amd64. After changing
+`requirements.in` names the packages by version: the Runpod SDK, upstream's `coincurve` pin,
+`setuptools` and `wheel` for the build backend, and `dnspython`. `setuptools` and `wheel` are
+ahead of the pins in upstream's `pqb/pyproject.toml`; the install uses the releases already in
+the environment. `dnspython` is pinned at 2.9.2 because `email-validator` accepts 2.8.0 and a
+regeneration would keep that release without the pin. `requirements.txt` is generated from it for
+the image's Python (3.12) on linux/amd64, against the Ubuntu 22.04 platform. After changing
 `requirements.in`, or to take newer transitive versions, regenerate it from the repository root
 with [uv](https://docs.astral.sh/uv/) and review the diff:
 
 ```console
 $ uv pip compile worker/gpu/requirements.in --generate-hashes --only-binary :all: \
-    --python-version 3.10 --python-platform x86_64-manylinux_2_35 -o worker/gpu/requirements.txt
+    --python-version 3.12 --python-platform x86_64-manylinux_2_35 -o worker/gpu/requirements.txt
 ```
 
-When the pqb pin changes, check upstream's `pqb/pyproject.toml` first: its `coincurve`,
-`setuptools` and `wheel` pins belong in `requirements.in`.
+When the pqb pin changes, check upstream's `pqb/pyproject.toml` first. Its `coincurve` pin
+belongs in `requirements.in`. Keep `setuptools` and `wheel` on patched releases that can still
+build that checkout.
 
 ## Start-up
 
@@ -164,9 +175,10 @@ grinder that has not exited 15 seconds after `grindSeconds` is stopped and the u
 
 ## Tests
 
-The tests need upstream's `pqb` package at the pinned commit: no GPU, no Docker, and no `runpod`
-package, though the pull-request workflow installs the whole of `requirements.txt` by hash, as the
-image does, then `pqb` with `--no-deps`. From the repository root:
+The tests need Python 3.12 and upstream's `pqb` package at the pinned commit: no GPU, no Docker,
+and no `runpod` package, though the pull-request workflow installs the whole of `requirements.txt`
+by hash, as the image does, then `pqb` with `--no-deps`. The workflow's Ubuntu 24.04 runner
+provides Python 3.12. From the repository root:
 
 ```console
 $ commit=$(jq -r .commit src/pqb-core/provenance.json)
