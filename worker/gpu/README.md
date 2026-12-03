@@ -44,7 +44,11 @@ The build:
 4. writes the binary's sha256 beside it (`/opt/qsb/grind.sha256`), sets `QSB_PQB_COMMIT` and
    labels the image `io.starknet-innovation.qsb.pqb-commit` with the same commit;
 5. copies upstream's `LICENSE` and `THIRD_PARTY_NOTICES.md` from the same checkout to
-   `/opt/qsb/licenses/pqb/`, so the binary and the `pqbitcoin` package ship with them.
+   `/opt/qsb/licenses/pqb/`, so the binary and the `pqbitcoin` package ship with them;
+6. in the runtime stage, builds upstream's known-answer problems (`pqb.fleet.grinder_kat`) with the
+   image's own interpreter, on the CPU. The worker's start-up self-test builds the same problems
+   before it runs the grinder, and they need every hash pqb uses, RIPEMD-160 included, from that
+   interpreter's OpenSSL. An interpreter that lacks one fails the build instead of every worker.
 
 The runtime stage is `nvidia/cuda:12.6.3-base-ubuntu22.04` and runs as a non-root user. The build
 stage is `ubuntu:22.04`. `build-image.sh` resolves both tags to their digests when it runs, builds
