@@ -1,8 +1,11 @@
 """Offline checks that the deploy workflow's helpers never let identifying values into the public Actions log."""
+import contextlib
+import io
 import json
 import os
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -193,6 +196,97 @@ class Run(unittest.TestCase):
                                   '--ok', '0,2', '--', sys.executable, '-c', f'print("{NUMBER}"); raise SystemExit(2)'],
                                  capture_output=True, text=True)
         self.assertEqual((out.returncode, out.stdout), (2, ''))
+
+
+class Unpack(unittest.TestCase):
+    def archive(self, tmp, build):
+        """A tar at tmp/build.tar; build(tar, add) fills it, where add(name, data=None, **fields) adds one member."""
+        path = Path(tmp) / 'build.tar'
+        with tarfile.open(path, 'w') as tar:
+            def add(name, data=None, **fields):
+                info = tarfile.TarInfo(name)
+                info.type = tarfile.DIRTYPE if data is None else tarfile.REGTYPE
+                info.mode = 0o755 if data is None else 0o644
+                for k, v in fields.items():
+                    setattr(info, k, v)
+                info.size = len(data) if data is not None and info.type == tarfile.REGTYPE else 0
+                tar.addfile(info, io.BytesIO(data) if info.size else None)
+            add('.build')
+            build(add)
+        return path
+
+    def unpack(self, build):
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / 'terraform'
+            (dest / 'scripts').mkdir(parents=True)
+            (dest / 'scripts' / 'github_deploy.py').write_text('tracked')
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = gd.unpack(self.archive(tmp, build), dest)
+            return code, {str(p.relative_to(dest)): p.read_text() for p in sorted(dest.rglob('*')) if p.is_file()}
+
+    def test_a_build_is_extracted_under_build_only(self):
+        code, files = self.unpack(lambda add: (add('.build/image'), add('.build/image/server.mjs', b'bundle'),
+                                               add('.build/manifest.json', b'{}')))
+        self.assertEqual(code, 0)
+        self.assertEqual(files, {'.build/image/server.mjs': 'bundle', '.build/manifest.json': '{}',
+                                 'scripts/github_deploy.py': 'tracked'})
+
+    def test_real_tar_of_a_build_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / 'src' / '.build' / 'frontend').mkdir(parents=True)
+            (Path(tmp) / 'src' / '.build' / 'frontend' / 'index.html').write_text('<html>')
+            subprocess.run(['tar', '-C', str(Path(tmp) / 'src'), '-cf', str(Path(tmp) / 'build.tar'), '.build'], check=True)
+            (Path(tmp) / 'dest').mkdir()
+            self.assertEqual(gd.unpack(Path(tmp) / 'build.tar', Path(tmp) / 'dest'), 0)
+            self.assertEqual((Path(tmp) / 'dest' / '.build' / 'frontend' / 'index.html').read_text(), '<html>')
+
+    def test_anything_outside_build_is_refused_and_nothing_is_written(self):
+        outside = {
+            'a script the deploy runs': lambda add: add('scripts/github_deploy.py', b'evil'),
+            'a Terraform override': lambda add: add('x_override.tf', b'evil'),
+            'a parent path': lambda add: add('.build/../scripts/github_deploy.py', b'evil'),
+            'an absolute path': lambda add: add('/tmp/evil', b'evil'),
+            'a sibling whose name starts the same': lambda add: add('.build-other/x', b'evil'),
+            'a current-directory step': lambda add: add('.build/./x', b'evil'),
+            'a symbolic link': lambda add: add('.build/link', b'', type=tarfile.SYMTYPE, linkname='../scripts'),
+            'a hard link': lambda add: add('.build/link', b'', type=tarfile.LNKTYPE, linkname='scripts/github_deploy.py'),
+            'a device': lambda add: add('.build/dev', b'', type=tarfile.CHRTYPE),
+        }
+        for what, build in outside.items():
+            with self.subTest(what):
+                code, files = self.unpack(build)
+                self.assertEqual(code, 1)
+                self.assertEqual(files, {'scripts/github_deploy.py': 'tracked'})
+
+    def test_an_archive_without_the_build_directory_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with tarfile.open(Path(tmp) / 'build.tar', 'w'):
+                pass
+            (Path(tmp) / 'dest').mkdir()
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(gd.unpack(Path(tmp) / 'build.tar', Path(tmp) / 'dest'), 1)
+
+    def test_an_existing_build_directory_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / 'dest' / '.build').mkdir(parents=True)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(gd.unpack(self.archive(tmp, lambda add: None), Path(tmp) / 'dest'), 1)
+
+    def test_a_compressed_archive_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with tarfile.open(Path(tmp) / 'build.tar', 'w:gz') as tar:
+                info = tarfile.TarInfo('.build')
+                info.type = tarfile.DIRTYPE
+                tar.addfile(info)
+            (Path(tmp) / 'dest').mkdir()
+            with self.assertRaises(tarfile.ReadError):
+                gd.unpack(Path(tmp) / 'build.tar', Path(tmp) / 'dest')
+
+    def test_the_workflow_unpacks_only_through_the_helper(self):
+        workflow = (Path(__file__).resolve().parents[2] / '.github' / 'workflows' / 'deploy.yml').read_text()
+        self.assertEqual(workflow.count('github_deploy.py unpack "$RUNNER_TEMP/build.tar" terraform'), 2)
+        self.assertNotIn('-xf "$RUNNER_TEMP/build.tar"', workflow)
 
 
 if __name__ == '__main__':
