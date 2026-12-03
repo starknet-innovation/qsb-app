@@ -116,7 +116,7 @@ test("withdrawal dialog restores locally and saves the exact encrypted payout be
     route.fulfill({ json: { network: "mainnet", operationsEnabled: true, solverReleaseId: "browser-served-test", solverProtocol: "pqb-v1" } }),
   );
   await page.route("**/v1/rates", (route) =>
-    route.fulfill({ json: { submit_fee_rate: 1 } }),
+    route.fulfill({ json: { submit_fee_rate: 1, slipstream_rate: 1 } }),
   );
   await page.route("**/v1/payment-utxos", (route) =>
     route.fulfill({

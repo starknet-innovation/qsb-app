@@ -18,7 +18,7 @@ async function fixture(
   let submitted = 0;
   let lastBody: { rawTxHex: string } | undefined;
   await page.route("**/v1/rates", (route) =>
-    route.fulfill({ json: { submit_fee_rate: options.minerFloor ?? 1 } }),
+    route.fulfill({ json: { submit_fee_rate: 1, slipstream_rate: options.minerFloor ?? 1 } }),
   );
   await page.route("**/v1/config", (route) =>
     route.fulfill({ json: { exactSubmitEnabled: options.enabled === true } }),

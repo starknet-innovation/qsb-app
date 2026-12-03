@@ -26,7 +26,7 @@ async function open(page: Page, offered: boolean) {
         if(path==='/config')return {network:'mainnet',operationsEnabled:true,exactSubmitEnabled:true,serviceFeeAddress:${offered ? JSON.stringify(feeAddress) : "null"}};
         if(path==='/service-fee'){window.quoteCalls=(window.quoteCalls||0)+1;return {...${JSON.stringify(quote)},quotedAt:new Date().toISOString()};}
         if(path==='/payment-utxos')return {utxos:[f.point]};
-        if(path==='/rates')return {submit_fee_rate:1};
+        if(path==='/rates')return {submit_fee_rate:1,slipstream_rate:1};
         if(path==='/payment-input')return {previousTxHex:f.previousTxHex};
         if(path==='/vaults')return {vaults:[f.vault],noDeposit:[]};
         if(path.endsWith('/fund/submit')){

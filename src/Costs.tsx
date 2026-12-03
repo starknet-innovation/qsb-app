@@ -25,7 +25,7 @@ export function CostDisclosure({ feeBtc, job, serviceFee }: { feeBtc?: string; j
   </section>;
 }
 
-type Rates = { effective_rate: number; submit_fee_rate: number; market_rate?: number };
+type Rates = { slipstream_rate: number };
 export default function Costs() {
   const [rates, setRates] = useState<Rates>();
   const [checked, setChecked] = useState("");
@@ -35,7 +35,7 @@ export default function Costs() {
     setLoading(true); setError(""); setRates(undefined); setChecked("");
     try {
       const r = await api<Rates>("/rates");
-      if (![r.effective_rate, r.submit_fee_rate].every(v => Number.isFinite(v) && v >= 0)) throw Error();
+      minerMinimumRate(r);
       setRates(r); setChecked(new Date().toLocaleString());
     } catch { setError("MARA rates unavailable. No fee quote can be calculated."); }
     finally { setLoading(false); }
@@ -47,7 +47,7 @@ export default function Costs() {
       <h2>Bitcoin fees today</h2>
       <p>The deposit and withdrawal dialogs work out each transaction's miner fee from its size and the rate you choose. These are MARA's current rates.</p>
       {error && <p role="alert">{error}</p>}
-      {rates && <p>MARA effective rate: <strong>{rates.effective_rate} sat/vB</strong>. Minimum accepted now: {minerMinimumRate(rates)} sat/vB. Retrieved {checked}; this rate is not locked and can change immediately. Admission does not guarantee mining.</p>}
+      {rates && <p>MARA Slipstream rate, the minimum accepted now: <strong>{minerMinimumRate(rates)} sat/vB</strong>. Retrieved {checked}; this rate is not locked and can change immediately. Admission does not guarantee mining.</p>}
       <button className="secondary" disabled={loading} onClick={() => void refresh()}>{loading ? "Checking MARA rates…" : "Refresh MARA rates"}</button>
       <p>A fee change during search may require waiting or recomputing a newly authorized transaction. We will not silently change your payout or reuse one-time signing material.</p>
       <p><a href="https://slipstream.mara.com/docs/" target="_blank" rel="noreferrer">MARA documentation</a></p>

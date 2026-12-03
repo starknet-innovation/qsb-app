@@ -20,7 +20,7 @@ async function open(page: Page, reads: unknown[]) {
       export async function api(path){
         const f=window.fundingFixture;
         if(path==='/config')return {network:'mainnet',operationsEnabled:true,exactSubmitEnabled:true};
-        if(path==='/rates')return {submit_fee_rate:1};
+        if(path==='/rates')return {submit_fee_rate:1,slipstream_rate:1};
         if(path==='/payment-utxos'){
           window.outputCalls=(window.outputCalls||0)+1;
           const next=window.outputReads.shift();

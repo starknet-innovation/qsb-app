@@ -265,10 +265,10 @@ async function signedDeposit(staging: Parameters<typeof createdVault>[1] = {}) {
   }
 it("checks MARA's floor again right before sending", async () => {
     const d = await signedDeposit();
-    d.w.rates.market_rate = 5;
+    d.w.rates.slipstream_rate = 5;
     await expect(d.client.deposits.submit(d.prepared, d.signed, { costAccepted: true })).rejects.toThrow("below MARA's current minimum");
     expect(posts(d.w, "/fund/submit")).toBe(0);
-    d.w.rates.market_rate = 2;
+    d.w.rates.slipstream_rate = 2;
     expect((await d.client.deposits.submit(d.prepared, d.signed, { costAccepted: true })).submission).toBe("submitted");
   }, 120000);
 it("never replaces the waiting deposit's bytes with a re-signed copy", async () => {

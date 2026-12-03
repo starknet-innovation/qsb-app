@@ -106,7 +106,7 @@ export function world(server: { ownerLimits?: OwnerLimits; apiKeys?: boolean; se
   const minerSubmissions: string[] = [];
   const credential = new Slipstream("https://slipstream.mara.com", async () => undefined);
   /** MARA's quote, and whether its POSTs lose their answer; tests change both. */
-  const rates = { submit_fee_rate: 1, market_rate: 2, effective_rate: 2.5 };
+  const rates = { submit_fee_rate: 1, market_rate: 1, slipstream_rate: 2, effective_rate: 2 };
   const lost = { deposit: false, withdrawal: false };
   const relay = (kind: keyof typeof lost) => async (raw: string) => {
     if (lost[kind]) throw new Error("socket hang up");

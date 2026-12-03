@@ -24,7 +24,7 @@ async function fixture(page: Page, changedSolution = false) {
   `,
     }),
   );
-  await page.route("**/v1/rates", (route) => route.fulfill({ json: { submit_fee_rate: 1 } }));
+  await page.route("**/v1/rates", (route) => route.fulfill({ json: { submit_fee_rate: 1, slipstream_rate: 1 } }));
   await page.route("**/v1/config", (route) => route.fulfill({ json: { network: "mainnet", operationsEnabled: true } }));
   let previousTxHex = "";
   await page.route("**/v1/vaults/*/funding", (route) =>
