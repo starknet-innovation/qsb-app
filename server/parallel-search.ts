@@ -109,10 +109,15 @@ function remove(slots: SearchSlot[], slot: SearchSlot) {
 /** The time a tick has left before its deadline, when the coordinator ends its process (server/cloud-run.ts). */
 export type TickClock = { remainingMs(): number };
 /**
- * What a tick has done so far, for a caller whose tick then fails (parallelTick): whether it has
- * started a paid POST, and whether its chain check has succeeded, which resets the chain-read count.
+ * What a tick has done so far, for the coordinator (parallelTick):
+ * - `postStarted`: it has started a paid POST;
+ * - `chainReadFailures`: the chain-read count its chain check reached, 0 once it passed, or the
+ *   failure count it was saving a chain pause for;
+ * - `chainWait`: it ended on a chain-read wait, without polling;
+ * - `fillSuppressed`: it reached the point of sending new paid work and, being the tick right after a
+ *   conflict retry (`event.afterConflict`), sent none.
  */
-export type TickProgress = { postStarted: boolean; chainChecked?: boolean };
+export type TickProgress = { postStarted: boolean; chainReadFailures?: number; chainWait?: boolean; fillSuppressed?: boolean };
 /** What one conditional database write may take, with the store client's retries. */
 export const WRITE_ALLOWANCE_MS = 5_000;
 /** What a tick keeps for its end: its final save, then the coordinator's event settle and margin. */
@@ -233,8 +238,7 @@ async function cancelAfterPoll(failed: { error: unknown } | undefined, ids: stri
  * its POST, a slot without a provider ID is an unknown outcome for an operator to
  * reconcile, and nothing is ever resubmitted automatically. Only chunks of one stage run
  * side by side. `progress.postStarted` is set just before the tick's first paid POST is sent, and
- * stays set whatever the POST's outcome; `progress.chainChecked` is set once the chain check
- * succeeds.
+ * stays set whatever the POST's outcome (TickProgress).
  */
 export async function parallelTick(
   event: Event,
@@ -599,11 +603,20 @@ export async function parallelTick(
   const networkMs = Math.min(NETWORK_CHECK_MS, clock.remainingMs() - (pollable ? READ_NEEDS_MS : CONFIG_READ_NEEDS_MS));
   const networkChecked = networkMs >= NETWORK_CHECK_MIN_MS;
   if (networkChecked) {
-    const networkWait = await checkSearchNetwork(event, job, persist,
+    // The pause it saves on a last failure is recorded with that failure's count, so a retry of a
+    // tick whose pause was refused still pauses on the next failed check.
+    const savePause = async () => {
+      progress.chainReadFailures = (event.chainReadFailures ?? 0) + 1;
+      await persist();
+    };
+    const networkWait = await checkSearchNetwork(event, job, savePause,
       pollable, job.status === "searching" && unknown(), AbortSignal.timeout(networkMs));
-    if (networkWait) return networkWait;
+    if (networkWait) {
+      progress.chainWait = true;
+      return networkWait;
+    }
     event = { ...event, chainReadFailures: 0 };
-    progress.chainChecked = true;
+    progress.chainReadFailures = 0;
   }
   // A slot saved before a POST that never recorded its ID: never replay it, whatever else
   // would pause the withdrawal.
@@ -691,8 +704,9 @@ export async function parallelTick(
   // status read means no new work this tick, and so does a tick right after one the coordinator
   // retried for a store Conflict (server/coordinator.ts): it may not have seen a hit that tick found.
   let endpointFull = false;
+  if (event.afterConflict) progress.fillSuppressed = true;
   if (acceptsNewGpuWork(job.status) && !rateLimited && endpointImage !== "defer" && networkChecked &&
-    !event.conflictRetries) {
+    !event.afterConflict) {
     const assigned = new Set(
       slots.filter((s) => s.stage === job.stage && (s.searchEpoch ?? 0) === (job.searchEpoch ?? 0)).map((s) => s.attempt),
     );

@@ -9,8 +9,10 @@ export type SearchEvent = {
   revision: number;
   polls?: number;
   chainReadFailures?: number;
-  /** Consecutive ticks that ended in a store Conflict before any paid POST (server/coordinator.ts). */
+  /** Store Conflict ticks retried since the search last progressed (server/coordinator.ts). */
   conflictRetries?: number;
+  /** This tick follows one retried for a store Conflict: it sends no new paid work. */
+  afterConflict?: boolean;
 };
 
 /**

@@ -1685,7 +1685,7 @@ describe("store conflict recovery", () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     refuseJobWrites((job) => (job.completedAttempts ?? []).includes(2), 1);
     const waiting = await tick({ ...event, polls: 7 });
-    expect(waiting).toEqual({ ...event, polls: 8, chainReadFailures: 0, conflictRetries: 1, done: false, waitSeconds: 5 });
+    expect(waiting).toEqual({ ...event, polls: 8, chainReadFailures: 0, conflictRetries: 1, afterConflict: true, done: false, waitSeconds: 5 });
     // One line, with the row's kind, the check, and the gRPC code: no owner, key or job ID.
     const lines = conflictLines(log);
     expect(lines).toEqual([{ coordinator: "store_conflict", check: "commit", rows: ["OWNER/JOB"], grpcCode: 10,
@@ -1698,9 +1698,9 @@ describe("store conflict recovery", () => {
     expect(mocks.cpu.mock.calls.filter(([input]) => input.action === "verify")).toHaveLength(1);
 
     const next = await tick(waiting);
-    // A tick that completes drops the count.
-    expect(next).not.toHaveProperty("conflictRetries");
-    expect(next).toMatchObject({ done: false, polls: 9 });
+    // The tick after the retry sends no new paid work, so it carries the count on.
+    expect(next).toMatchObject({ done: false, polls: 9, conflictRetries: 1 });
+    expect(next).not.toHaveProperty("afterConflict");
     job = await saved();
     expect(job).toMatchObject({ attempt: 0, completedAttempts: [2], computeSeconds: 72, usage: { chunks: 1 } });
     // The CPU checked the chunk's output again before crediting it.
@@ -1825,18 +1825,87 @@ describe("store conflict recovery", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const refusal = refuseJobWrites(() => true, 1);
     const waiting = await tick(event);
-    expect(waiting).toMatchObject({ done: false, conflictRetries: 1 });
+    expect(waiting).toMatchObject({ done: false, conflictRetries: 1, afterConflict: true });
     refusal.mockRestore();
     mocks.health.mockImplementation(async () => ({ jobs: { inQueue: 1, inProgress: 0 } }));
-    // The tick after the retry polls and settles only, and drops the count.
+    // The tick after the retry polls and settles only, and carries the count without the suppression.
     const next = await tick(waiting);
-    expect(next).not.toHaveProperty("conflictRetries");
+    expect(next).toMatchObject({ done: false, conflictRetries: 1 });
+    expect(next).not.toHaveProperty("afterConflict");
     expect(mocks.status).toHaveBeenCalled();
     expect(mocks.prepareRun).not.toHaveBeenCalled();
     expect(mocks.run).not.toHaveBeenCalled();
-    // The tick after that fills the free GPU.
-    await tick(next);
+    // The tick after that fills the free GPU, and drops the count.
+    const filled = await tick(next);
     expect(mocks.run.mock.calls.map((c) => c[0].attempt)).toEqual([1]);
+    expect(filled).not.toHaveProperty("conflictRetries");
+  });
+
+  it("leaves a Conflict that recurs on every tick allowed to fill for an operator", async () => {
+    await seed({ status: "searching", parallelSlots: [slot(0)] });
+    mocks.parallelism = 2;
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    // Every reservation is refused: the owner budget keeps changing.
+    vi.stubEnv("QSB_OWNER_MAX_GPU_SECONDS", "36000");
+    const atomicPut = store.atomicPut.bind(store);
+    vi.spyOn(store, "atomicPut").mockImplementation(async (writes) => {
+      if (writes.some(({ row }) => row.sk === GPU_SECONDS_SK)) {
+        const budget = await store.get(pk, GPU_SECONDS_SK);
+        await store.put({ pk, sk: GPU_SECONDS_SK, version: (budget?.version ?? -1) + 1, reservedSeconds: 0 }, budget?.version);
+      }
+      return atomicPut(writes);
+    });
+    // Fill (refused), suppressed, fill (refused), ... until the limit fails the tick.
+    let state: Tick = event;
+    const outcomes: unknown[] = [];
+    for (let n = 0; n < 2 * CONFLICT_RETRY_LIMIT + 1; n++) {
+      try {
+        state = await tick(state);
+        outcomes.push([state.conflictRetries ?? 0, state.afterConflict === true]);
+      } catch (error) {
+        expect(error).toBeInstanceOf(Conflict);
+        outcomes.push("operator");
+        break;
+      }
+    }
+    expect(outcomes).toEqual([[1, true], [1, false], [2, true], [2, false], [3, true], [3, false], "operator"]);
+    expect(conflictLines(log).at(-1)).toMatchObject({ conflictRetries: CONFLICT_RETRY_LIMIT + 1, outcome: "operator" });
+    expect(mocks.run).not.toHaveBeenCalled();
+    vi.unstubAllEnvs();
+  });
+
+  it("carries the count and the suppression through a chain-read wait on the tick after a retry", async () => {
+    await seed({ status: "searching", parallelSlots: [slot(0)] });
+    mocks.parallelism = 2;
+    const { withApiErrorCode } = await import("../server/api-errors");
+    const check = vi.spyOn((await import("../server/chain")).chain, "assertNetwork");
+    check.mockImplementationOnce(async () =>
+      withApiErrorCode("chain_unavailable", () => { throw new TypeError("fetch failed"); }));
+    const waited = await tick({ ...event, conflictRetries: 1, afterConflict: true });
+    expect(waited).toMatchObject({ done: false, chainReadFailures: 1, conflictRetries: 1, afterConflict: true });
+    expect(mocks.status).not.toHaveBeenCalled();
+    // The next tick polls and still sends nothing new.
+    const next = await tick(waited);
+    expect(next).toMatchObject({ conflictRetries: 1 });
+    expect(next).not.toHaveProperty("afterConflict");
+    expect(mocks.status).toHaveBeenCalled();
+    expect(mocks.run).not.toHaveBeenCalled();
+  });
+
+  it("pauses on the next failed chain check when a third failure's pause was refused", async () => {
+    await seed({ status: "searching", parallelSlots: [slot(0)] });
+    mocks.parallelism = 1;
+    const { withApiErrorCode } = await import("../server/api-errors");
+    vi.spyOn((await import("../server/chain")).chain, "assertNetwork").mockImplementation(async () =>
+      withApiErrorCode("chain_unavailable", () => { throw new TypeError("fetch failed"); }));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const refusal = refuseJobWrites((job) => job.status === "paused", 1);
+    const waiting = await tick({ ...event, chainReadFailures: 2 });
+    expect(waiting).toMatchObject({ done: false, conflictRetries: 1, chainReadFailures: 3 });
+    expect(await saved()).toMatchObject({ status: "searching" });
+    refusal.mockRestore();
+    await tick(waiting);
+    expect(await saved()).toMatchObject({ status: "paused", error: expect.stringContaining("Chain provider unavailable") });
   });
 
   it("carries the reset of a chain check the refused tick passed", async () => {

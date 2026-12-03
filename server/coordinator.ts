@@ -24,14 +24,21 @@ export const LOCAL_TICK_MS = handlerBudgets.coordinator * 1000;
  * A tick whose write the store refused (Conflict) before any paid POST answers with the workflow's
  * state and a short wait, so the next tick starts again from the stored job. The refused write stored
  * nothing (a tick writes no remove-only row, the one write a Conflict can't vouch for), and what the
- * tick saved before it is read back: whatever it polled or CPU-checked, the next tick polls and checks
- * again. With no paid POST, retrying creates nothing new for an operator; what the stored job already
- * needs, it still gets. In particular an intent the tick saved without sending its POST (no time left,
- * `submission_not_sent`) pauses on the next tick as an unknown submission, for an operator's
- * reconciliation, as it would have without the Conflict. After this many consecutive such ticks, or
- * once a paid POST has started, a Conflict fails the tick for an operator. The tick right after a
- * retried one sends no new paid work: it polls and settles, so it can't fill a range ahead of a hit
- * the refused tick found but didn't save; the next tick fills as usual.
+ * tick saved, before it or after it, is read back: whatever it polled or CPU-checked, the next tick
+ * polls and checks again. (After it: a held review whose save is refused is saved again on the latest
+ * version of the job before the Conflict is rethrown.) With no paid POST, retrying creates nothing new
+ * for an operator; what the stored job already needs, it still gets. In particular an intent the tick
+ * saved without sending its POST (no time left, `submission_not_sent`) pauses on the next tick as an
+ * unknown submission, for an operator's reconciliation, as it would have without the Conflict.
+ *
+ * The tick right after a retried one (`afterConflict`) sends no new paid work: it polls and settles,
+ * so it can't fill a range ahead of a hit the refused tick found but didn't save, and the tick after it
+ * fills as usual. If that tick ends on a chain-read wait before polling, the suppression moves to the
+ * next tick. A workflow continuation (every 1,000 polls) carries neither the suppression nor the count,
+ * so a new execution's first tick may fill. The count is reset by a tick that completes, except one
+ * whose new paid work was suppressed or that ended on a chain-read wait: so a Conflict that recurs on
+ * every tick allowed to fill still reaches the limit. More than this many retried ticks without that
+ * progress, or a Conflict once a paid POST has started, fails the tick for an operator.
  *
  * Provider calls a refused tick made aren't undone. In particular, cancellations of chunks a verified
  * hit superseded: the hit wasn't saved, so the next tick still sees them as current chunks of the old
@@ -65,22 +72,30 @@ export async function handler(event: Event, request?: TickClock) {
   const chainReadFailures = event.chainReadFailures ?? 0;
   const progress: TickProgress = { postStarted: false };
   try {
-    // The tick sees the count (a tick right after a retried one sends no new paid work), and one
-    // that completes drops it: it counts consecutive Conflict ticks only.
-    const { conflictRetries: _count, ...next } = await coordinate({ ...event, chainReadFailures }, store, clock, progress);
+    const { conflictRetries: _count, afterConflict: _after, ...next } =
+      await coordinate({ ...event, chainReadFailures }, store, clock, progress);
+    // A tick that completes resets the count, except one that made no progress the count is about:
+    // a tick that ended on a chain-read wait before polling carries the count, and the suppression of
+    // new paid work, to the next; one that sent no new paid work only because it followed a retry
+    // carries the count. So a Conflict that recurs on every tick allowed to fill still reaches the limit.
+    if (conflictRetries > 0 && progress.chainWait)
+      return { ...next, conflictRetries, ...(event.afterConflict ? { afterConflict: true } : {}) };
+    if (conflictRetries > 0 && progress.fillSuppressed) return { ...next, conflictRetries };
     return next;
   } catch (error) {
     if (!(error instanceof Conflict)) throw error;
     const retry = !progress.postStarted && conflictRetries < CONFLICT_RETRY_LIMIT;
     logConflict(error, { postStarted: progress.postStarted, conflictRetries: conflictRetries + 1, retry });
     if (!retry) throw error;
-    // The state the workflow sent, unchanged but for the counts and a short wait: the next tick reads
-    // the job again from the store, and exits as any tick does if its revision has moved on. A chain
-    // check this tick passed still resets its failure count.
+    // The state the workflow sent, unchanged but for the counts, the suppression of new paid work on
+    // the next tick, and a short wait: the next tick reads the job again from the store, and exits as
+    // any tick does if its revision has moved on. The chain-read count is the one this tick reached: 0
+    // if its check passed, the failure count if the pause it saved for it was refused.
     return {
       ...event,
-      chainReadFailures: progress.chainChecked ? 0 : chainReadFailures,
+      chainReadFailures: progress.chainReadFailures ?? chainReadFailures,
       conflictRetries: conflictRetries + 1,
+      afterConflict: true,
       polls: (event.polls ?? 0) + 1,
       done: false,
       waitSeconds: CONFLICT_WAIT_SECONDS,
