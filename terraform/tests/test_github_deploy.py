@@ -212,7 +212,7 @@ class Summary(unittest.TestCase):
         self.assertNotIn('google_firestore_database.records', self.out)
         self.assertIn('**0 destroyed and 1 replaced: check these before approving.**', self.out)
         self.assertIn('google_project_iam_member.operator["records user:<email>"]', self.out)
-        self.assertIn('1 replace, 3 update', self.out)
+        self.assertIn('1 replace, 3 update, counting the record of settings.', self.out)
         self.assertNotIn('google_compute_url_map.web', self.out)
         self.assertNotIn('google_iam_role', self.out)
 

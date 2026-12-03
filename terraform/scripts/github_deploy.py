@@ -2,13 +2,14 @@
 """Helpers for .github/workflows/deploy.yml. The repository is public, so its Actions logs and step summaries are too.
 
 Plans, applies and gcloud output carry project numbers, service account emails and resource IDs. Nothing from them
-reaches the log except through redact(): the raw output goes to a private log file, which the workflow keeps in the
-state bucket.
+reaches the log except through redact(), but the summary's settings table: setting names, the values of settings that
+identify nothing, and counts. The raw output goes to a private log file, which the workflow keeps in the state bucket.
 
   run LOG [--ok CODES] -- CMD...   run CMD with its output in LOG; on failure print only its redacted errors
   masks TFVARS                     print ::add-mask:: for the tfvars' identifying values, and record them for redact()
   masks --outputs OUTPUTS_JSON     the same for every value `terraform output -json` returns, except source_commit
-  summary PLAN_JSON                a redacted Markdown summary of a saved plan's changes, for the step summary
+  summary PLAN_JSON                a Markdown summary of a saved plan's changes, redacted but for its settings table,
+                                   for the step summary
   redact                           redact stdin to stdout
   require-approver                 fail unless the qsb-deploy environment requires a reviewer
 """
@@ -227,7 +228,8 @@ def summary(plan, commit='', plan_digest=''):
     if commit:
         out.append(f'Commit `{commit}`' + (f', plan sha256 `{plan_digest}`' if plan_digest else '') + '.')
         out.append('')
-    out.append(', '.join(f'{n} {a}' for a, n in sorted(counts.items()) if a != 'no-op') or 'No changes.')
+    out.append((', '.join(f'{n} {a}' for a, n in sorted(counts.items()) if a != 'no-op') or 'No changes.') +
+               (', counting the record of settings.' if settings_changed else ''))
     if counts['delete'] or counts['replace']:
         out += ['', f'**{counts["delete"]} destroyed and {counts["replace"]} replaced: check these before approving.**']
     if settings_changed:
