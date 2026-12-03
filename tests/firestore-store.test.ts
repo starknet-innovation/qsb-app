@@ -91,6 +91,9 @@ describe.each([
     expect(await refused(store.delete("OWNER#a", "JOB#j", 3))).toEqual({ check: "version", rows: ["OWNER/JOB"], expected: 3, stored: 4 });
     expect(await refused(store.atomicPut([{ row: job(5), expected: 3 }])))
       .toEqual({ check: "version", rows: ["OWNER/JOB"], expected: 3, stored: 4 });
+    // The same row twice in one write, at its stored version.
+    expect(await refused(store.atomicPut([{ row: job(5), expected: 4 }, { row: job(5), expected: 4 }])))
+      .toEqual({ check: "duplicate", rows: ["OWNER/JOB"], expected: 4, stored: 4 });
   });
 
   it("deletes only at the expected version", async () => {

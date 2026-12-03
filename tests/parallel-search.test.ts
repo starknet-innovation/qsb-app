@@ -1817,6 +1817,28 @@ describe("store conflict recovery", () => {
     expect(mocks.run).not.toHaveBeenCalled();
   });
 
+  it("sends no new paid work on the tick right after a retried one, and fills on the next", async () => {
+    await seed({ status: "searching", parallelSlots: [slot(0)] });
+    mocks.parallelism = 2;
+    // A full endpoint on the refused tick: nothing is sent.
+    mocks.health.mockImplementation(async () => ({ jobs: { inQueue: 2, inProgress: 0 } }));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const refusal = refuseJobWrites(() => true, 1);
+    const waiting = await tick(event);
+    expect(waiting).toMatchObject({ done: false, conflictRetries: 1 });
+    refusal.mockRestore();
+    mocks.health.mockImplementation(async () => ({ jobs: { inQueue: 1, inProgress: 0 } }));
+    // The tick after the retry polls and settles only, and drops the count.
+    const next = await tick(waiting);
+    expect(next).not.toHaveProperty("conflictRetries");
+    expect(mocks.status).toHaveBeenCalled();
+    expect(mocks.prepareRun).not.toHaveBeenCalled();
+    expect(mocks.run).not.toHaveBeenCalled();
+    // The tick after that fills the free GPU.
+    await tick(next);
+    expect(mocks.run.mock.calls.map((c) => c[0].attempt)).toEqual([1]);
+  });
+
   it("carries the reset of a chain check the refused tick passed", async () => {
     await seed({ status: "searching", parallelSlots: [slot(0)] });
     mocks.parallelism = 1;

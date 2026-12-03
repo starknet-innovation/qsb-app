@@ -242,7 +242,7 @@ export async function parallelTick(
   store: Store,
   cpu: Cpu,
   clock: TickClock,
-  progress: TickProgress = { postStarted: false },
+  progress: TickProgress,
 ) {
   const job = row.job as Job;
   const pk = `OWNER#${event.owner}`;
@@ -688,9 +688,11 @@ export async function parallelTick(
 
   // Fill free GPUs with the lowest chunks not yet done or running. Superseded chunks
   // still occupy a GPU until they stop, so they count against workersMax. A rate-limited
-  // status read means no new work this tick.
+  // status read means no new work this tick, and so does a tick right after one the coordinator
+  // retried for a store Conflict (server/coordinator.ts): it may not have seen a hit that tick found.
   let endpointFull = false;
-  if (acceptsNewGpuWork(job.status) && !rateLimited && endpointImage !== "defer" && networkChecked) {
+  if (acceptsNewGpuWork(job.status) && !rateLimited && endpointImage !== "defer" && networkChecked &&
+    !event.conflictRetries) {
     const assigned = new Set(
       slots.filter((s) => s.stage === job.stage && (s.searchEpoch ?? 0) === (job.searchEpoch ?? 0)).map((s) => s.attempt),
     );

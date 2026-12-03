@@ -23,20 +23,27 @@ export const LOCAL_TICK_MS = handlerBudgets.coordinator * 1000;
 /**
  * A tick whose write the store refused (Conflict) before any paid POST answers with the workflow's
  * state and a short wait, so the next tick starts again from the stored job. The refused write stored
- * nothing (a tick writes no remove-only row, the one write a Conflict can't vouch for), what the tick
- * saved before it is read back, and a tick with no paid POST has nothing an operator must reconcile:
- * whatever it polled or CPU-checked, the next tick polls and checks again. After this many consecutive
- * such ticks, or once a paid POST has started, a Conflict fails the tick for an operator.
+ * nothing (a tick writes no remove-only row, the one write a Conflict can't vouch for), and what the
+ * tick saved before it is read back: whatever it polled or CPU-checked, the next tick polls and checks
+ * again. With no paid POST, retrying creates nothing new for an operator; what the stored job already
+ * needs, it still gets. In particular an intent the tick saved without sending its POST (no time left,
+ * `submission_not_sent`) pauses on the next tick as an unknown submission, for an operator's
+ * reconciliation, as it would have without the Conflict. After this many consecutive such ticks, or
+ * once a paid POST has started, a Conflict fails the tick for an operator. The tick right after a
+ * retried one sends no new paid work: it polls and settles, so it can't fill a range ahead of a hit
+ * the refused tick found but didn't save; the next tick fills as usual.
  *
  * Provider calls a refused tick made aren't undone. In particular, cancellations of chunks a verified
  * hit superseded: the hit wasn't saved, so the next tick still sees them as current chunks of the old
  * stage. One it reads as cancelled before it settles the hit, if it then leaves the hit unsettled in
- * that tick (readyToSettle refused it for lack of time or a deferred endpoint-image read, or the hit's
- * status read was rate limited), pauses the withdrawal as "Compute interrupted". The paused drain then
- * CPU-checks and records the hit, and the owner resumes. A cancelled chunk that a resume marked
- * `retryOnStop` is dropped for a repeat of its range instead, as that resume allowed. A hit whose
- * result can't be read fails the tick for an operator, as on any tick. Nothing is resubmitted, and
- * nothing credited without a CPU check.
+ * that tick (for example readyToSettle refused it for lack of time or a deferred endpoint-image read,
+ * or the hit's status read was rate limited or answered ProviderJobPending), pauses the withdrawal as
+ * "Compute interrupted". The paused drain then CPU-checks and records the hit, and the owner resumes.
+ * A cancelled chunk that a resume marked `retryOnStop` is dropped for a repeat of its range instead,
+ * as that resume allowed; if the hit stays unsettled past the tick after the retry, a later tick may
+ * send that range again as new paid work within the usual caps, and cancels it once the hit is
+ * recorded. A hit whose result can't be read fails the tick for an operator, as on any tick. Nothing
+ * is resubmitted, and nothing credited without a CPU check.
  */
 export const CONFLICT_RETRY_LIMIT = 3;
 const CONFLICT_WAIT_SECONDS = 5;
@@ -54,12 +61,14 @@ export async function handler(event: Event, request?: TickClock) {
   const clock = {
     remainingMs: () => request?.remainingMs() ?? LOCAL_TICK_MS - (Date.now() - started),
   };
-  // A tick that completes drops the count: it counts consecutive Conflict ticks only.
-  const { conflictRetries = 0, ...state } = event;
+  const conflictRetries = event.conflictRetries ?? 0;
   const chainReadFailures = event.chainReadFailures ?? 0;
   const progress: TickProgress = { postStarted: false };
   try {
-    return await coordinate({ ...state, chainReadFailures }, store, clock, progress);
+    // The tick sees the count (a tick right after a retried one sends no new paid work), and one
+    // that completes drops it: it counts consecutive Conflict ticks only.
+    const { conflictRetries: _count, ...next } = await coordinate({ ...event, chainReadFailures }, store, clock, progress);
+    return next;
   } catch (error) {
     if (!(error instanceof Conflict)) throw error;
     const retry = !progress.postStarted && conflictRetries < CONFLICT_RETRY_LIMIT;

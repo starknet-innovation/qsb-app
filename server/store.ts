@@ -34,12 +34,13 @@ export function isVaultRow(row: Row): boolean {
 
 /**
  * What a store knows about a refused write, for diagnostics: identifiers and versions only. `check` is
- * `version` when the store read the row and its version didn't match, `commit` when Firestore refused
- * the commit (gRPC `grpcCode`) and the write wasn't found to have landed (see FirestoreStore). `rows` are the kinds of
- * the rows involved (keyKinds), never their keys. `expected` and `stored` are versions, null for no row.
+ * `version` when the store read the row and its version didn't match, `duplicate` when one atomicPut
+ * names a row twice, `commit` when Firestore refused the commit (gRPC `grpcCode`) and the write wasn't
+ * found to have landed (see FirestoreStore). `rows` are the kinds of the rows involved (keyKinds),
+ * never their keys. `expected` and `stored` are versions, null for no row.
  */
 export type ConflictDetails = {
-  check: "version" | "commit";
+  check: "version" | "duplicate" | "commit";
   rows: string[];
   expected?: number | null;
   stored?: number | null;
@@ -54,8 +55,9 @@ export class Conflict extends Error {
   }
 }
 /**
- * A row's kind: the part of each key before its first `#` (`OWNER/JOB`), so it names no owner,
- * address or ID. A part that isn't an upper-case tag is reported as `OTHER`.
+ * A row's kind: the part of each key before its first `#` (`OWNER/JOB`), or the whole key when it
+ * has none (`ADMISSION`), so it names no owner, address or ID. A part that isn't an upper-case tag is
+ * reported as `OTHER`.
  */
 export function keyKinds(pk: string, sk: string): string {
   const kind = (key: string) => {
@@ -64,9 +66,17 @@ export function keyKinds(pk: string, sk: string): string {
   };
   return `${kind(pk)}/${kind(sk)}`;
 }
-/** A failed version check's details: `expected` and `stored` undefined for "no row". */
-function versionCheck(row: { pk: string; sk: string }, expected: number | undefined, stored: number | undefined): ConflictDetails {
-  return { check: "version", rows: [keyKinds(row.pk, row.sk)], expected: expected ?? null, stored: stored ?? null };
+/**
+ * A failed version check's details: `expected` and `stored` undefined for "no row". `duplicate`: the
+ * write set names the row twice, whatever its version.
+ */
+function versionCheck(
+  row: { pk: string; sk: string },
+  expected: number | undefined,
+  stored: number | undefined,
+  duplicate = false,
+): ConflictDetails {
+  return { check: duplicate ? "duplicate" : "version", rows: [keyKinds(row.pk, row.sk)], expected: expected ?? null, stored: stored ?? null };
 }
 
 /**
@@ -152,7 +162,7 @@ function checkAtomicWrites(writes: AtomicWrite[], version: (key: string) => numb
       stored = version(key);
     if (remove) {
       if (seen.has(key) || stored !== (expected ?? row.version))
-        throw new Conflict("Concurrent update", versionCheck(row, expected ?? row.version, stored));
+        throw new Conflict("Concurrent update", versionCheck(row, expected ?? row.version, stored, seen.has(key)));
       seen.add(key);
       continue;
     }
@@ -162,7 +172,7 @@ function checkAtomicWrites(writes: AtomicWrite[], version: (key: string) => numb
       continue;
     }
     if (seen.has(key) || (expected === undefined ? stored !== undefined : stored !== expected))
-      throw new Conflict("Input reserved or concurrent update", versionCheck(row, expected, stored));
+      throw new Conflict("Input reserved or concurrent update", versionCheck(row, expected, stored, seen.has(key)));
     seen.add(key);
   }
 }
