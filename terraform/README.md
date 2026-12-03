@@ -98,7 +98,7 @@ terraform -chdir=terraform apply "$work/first.tfplan"
 rm -rf "$work"
 ```
 
-`--first-apply` requires a create-only plan: an empty state, and nothing that already exists. The Google-managed certificate becomes active only once the domain's new A and AAAA records resolve to the load balancer, which can take from minutes to about an hour; until then HTTPS requests fail. Then check `https://qsbvault.app/` and an uncached `GET /api/config`. From then on, deploys run from GitHub; the plan files and tfvars hold identifying values, so keep them out of Git and delete them.
+`--first-apply` requires a create-only plan: an empty state, and nothing that already exists. Workflows may not yet have its service agent when the apply creates `qsb-withdrawal`, just after the plan enabled the API; the apply then stops with "Workflows service agent does not exist" and keeps what it created. Create the agent (`gcloud beta services identity create --service=workflows.googleapis.com --project qsb-app`), then plan again and check that plan with `--deploy` and without `--first-apply`, since the state is no longer empty, before applying it. The Google-managed certificate becomes active only once the domain's new A and AAAA records resolve to the load balancer, which can take from minutes to about an hour; until then HTTPS requests fail. Then check `https://qsbvault.app/` and an uncached `GET /api/config`. From then on, deploys run from GitHub; the plan files and tfvars hold identifying values, so keep them out of Git and delete them.
 
 ## Runpod endpoint
 
