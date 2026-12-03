@@ -16,6 +16,7 @@ output "gpu_limits" {
     maxIdleSeconds     = local.gpu_spend.maxIdleSeconds
     maxInitSeconds     = local.gpu_spend.maxInitSeconds
     maxJobUsd          = local.gpu_spend.maxJobUsd
+    maxRaisedJobUsd    = local.gpu_spend.maxRaisedJobUsd
     minUsdPerGpuHour   = local.gpu_spend.minUsdPerGpuHour
   }
 }

@@ -776,10 +776,14 @@ export async function parallelTick(
         }
         try {
           // The cap is frozen with the price at the first paid submission: a later change of
-          // maxJobUsd doesn't move it.
+          // maxJobUsd doesn't move it. Only an audited operator raise (server/raise-gpu-cap.ts) does.
           capSeconds = job.gpuUsdPerHour === undefined
             ? jobGpuSecondsCap(usdPerHour!)
-            : frozenGpuSecondsCap({ gpuUsdPerHour: job.gpuUsdPerHour, gpuCapSeconds: job.gpuCapSeconds });
+            : frozenGpuSecondsCap({
+              gpuUsdPerHour: job.gpuUsdPerHour,
+              gpuCapSeconds: job.gpuCapSeconds,
+              gpuCapRaisedUsd: job.gpuCapRaisedUsd,
+            });
         } catch (error) {
           applyWithdrawal(job, {
             type: "gpu_limit",

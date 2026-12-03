@@ -15,7 +15,7 @@ A web app, API and SDK for quantum-safe Bitcoin PQB vaults: vault secrets are ge
 - `contracts/`: versioned search contracts: `pqb-grinder-v1.json`, which the coordinator and the worker share, and the contracts the descriptors kept for old jobs name.
 - [`terraform/`](terraform/README.md): the Google Cloud stack (project `qsb-app`, `europe-west2`, serving https://qsbvault.app). The Runpod endpoint is set up by hand ([Runpod endpoint](terraform/README.md#runpod-endpoint)).
 - `ops/`: the one-time Google Cloud bootstrap for the GitHub deploy ([`github-gcp`](ops/github-gcp/README.md)) and the service fee key ([`service-fee-key`](ops/service-fee-key/README.md)).
-- `scripts/`: vendoring, OpenAPI generation, the operator reconcile CLIs, the grinder image re-pin CLI and the script-reservation backfill.
+- `scripts/`: vendoring, OpenAPI generation, the operator reconcile CLIs, the grinder image re-pin CLI, the GPU cap raise CLI and the script-reservation backfill.
 - Optional service fee: the [Cloud KMS key tooling](ops/service-fee-key/README.md) in `ops/service-fee-key/` and the operator sweep in `scripts/service-fee.ts`.
 - `tests/`: unit, browser and reference tests.
 

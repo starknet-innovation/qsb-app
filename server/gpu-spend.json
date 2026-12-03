@@ -1,1 +1,1 @@
-{"workersMax":30,"workersMin":0,"executionTimeoutMs":420000,"maxIdleSeconds":5,"maxInitSeconds":120,"maxJobUsd":100,"minUsdPerGpuHour":0.5}
+{"workersMax":30,"workersMin":0,"executionTimeoutMs":420000,"maxIdleSeconds":5,"maxInitSeconds":120,"maxJobUsd":100,"maxRaisedJobUsd":300,"minUsdPerGpuHour":0.5}

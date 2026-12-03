@@ -5,6 +5,7 @@ import raw from "./gpu-spend.json";
 export const GPU_WORKERS_CEILING = 30;
 export const MAX_EXECUTION_TIMEOUT_MS = 420000;
 export const MAX_JOB_USD_CEILING = 100;
+export const MAX_RAISED_JOB_USD_CEILING = 300;
 
 /** Bundled GPU spend limits, reviewed before deployment. */
 export const gpuSpendSchema = z
@@ -28,8 +29,15 @@ export const gpuSpendSchema = z
     /** The lowest hourly GPU price a withdrawal may freeze. A lower live price is refused, so a wrong price
      * can never buy more than maxJobUsd / minUsdPerGpuHour hours. */
     minUsdPerGpuHour: z.number().positive(),
+    /** The most an audited operator raise (server/raise-gpu-cap.ts) may set one paused
+     * withdrawal's cap to, in USD of GPU worker time at its frozen price. */
+    maxRaisedJobUsd: z.number().positive().max(MAX_RAISED_JOB_USD_CEILING),
   })
-  .strict();
+  .strict()
+  .refine((limits) => limits.maxRaisedJobUsd >= limits.maxJobUsd, {
+    message: "maxRaisedJobUsd must be at least maxJobUsd",
+    path: ["maxRaisedJobUsd"],
+  });
 
 export const gpuSpendLimits = gpuSpendSchema.parse(raw);
 
@@ -57,12 +65,21 @@ export function jobGpuSecondsCap(usdPerHour: number, maxJobUsd = gpuSpendLimits.
 /**
  * A withdrawal's cap as frozen on the job with its price at its first reservation. A price is
  * always frozen with its cap, and the cap must be one some reviewed maxJobUsd could have bought
- * at that price.
+ * at that price, or, after an audited operator raise, one the raised USD amount recorded with it
+ * (`gpuCapRaisedUsd`, at most the reviewed raise ceiling) buys at that price.
  */
-export function frozenGpuSecondsCap(job: { gpuUsdPerHour: number; gpuCapSeconds?: number }): number {
-  const ceiling = jobGpuSecondsCap(job.gpuUsdPerHour, MAX_JOB_USD_CEILING);
+export function frozenGpuSecondsCap(job: { gpuUsdPerHour: number; gpuCapSeconds?: number; gpuCapRaisedUsd?: number }): number {
+  const invalid = () => new Error("GPU-time accounting invalid; reconcile before resuming.");
+  let usd = MAX_JOB_USD_CEILING;
+  if (job.gpuCapRaisedUsd !== undefined) {
+    const raised: unknown = job.gpuCapRaisedUsd;
+    if (typeof raised !== "number" || !Number.isFinite(raised) || raised <= 0 || raised > MAX_RAISED_JOB_USD_CEILING)
+      throw invalid();
+    usd = raised;
+  }
+  const ceiling = jobGpuSecondsCap(job.gpuUsdPerHour, usd);
   if (job.gpuCapSeconds === undefined || !Number.isSafeInteger(job.gpuCapSeconds) || job.gpuCapSeconds < 0 || job.gpuCapSeconds > ceiling)
-    throw new Error("GPU-time accounting invalid; reconcile before resuming.");
+    throw invalid();
   return job.gpuCapSeconds;
 }
 
