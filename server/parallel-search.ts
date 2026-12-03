@@ -108,8 +108,11 @@ function remove(slots: SearchSlot[], slot: SearchSlot) {
 
 /** The time a tick has left before its deadline, when the coordinator ends its process (server/cloud-run.ts). */
 export type TickClock = { remainingMs(): number };
-/** Whether a tick has started a paid POST (parallelTick). */
-export type TickPayments = { postStarted: boolean };
+/**
+ * What a tick has done so far, for a caller whose tick then fails (parallelTick): whether it has
+ * started a paid POST, and the chain-read failure count once its chain check has succeeded (0).
+ */
+export type TickProgress = { postStarted: boolean; chainReadFailures?: number };
 /** What one conditional database write may take, with the store client's retries. */
 export const WRITE_ALLOWANCE_MS = 5_000;
 /** What a tick keeps for its end: its final save, then the coordinator's event settle and margin. */
@@ -229,8 +232,9 @@ async function cancelAfterPoll(failed: { error: unknown } | undefined, ids: stri
  * its own paid submission: its intent (slot) and GPU-time reservation are saved before
  * its POST, a slot without a provider ID is an unknown outcome for an operator to
  * reconcile, and nothing is ever resubmitted automatically. Only chunks of one stage run
- * side by side. `paid.postStarted` is set just before the tick's first paid POST is sent, and stays
- * set whatever the POST's outcome.
+ * side by side. `progress.postStarted` is set just before the tick's first paid POST is sent, and
+ * stays set whatever the POST's outcome; `progress.chainReadFailures` is reset once the chain check
+ * succeeds.
  */
 export async function parallelTick(
   event: Event,
@@ -238,7 +242,7 @@ export async function parallelTick(
   store: Store,
   cpu: Cpu,
   clock: TickClock,
-  paid: TickPayments = { postStarted: false },
+  progress: TickProgress = { postStarted: false },
 ) {
   const job = row.job as Job;
   const pk = `OWNER#${event.owner}`;
@@ -599,6 +603,7 @@ export async function parallelTick(
       pollable, job.status === "searching" && unknown(), AbortSignal.timeout(networkMs));
     if (networkWait) return networkWait;
     event = { ...event, chainReadFailures: 0 };
+    progress.chainReadFailures = 0;
   }
   // A slot saved before a POST that never recorded its ID: never replay it, whatever else
   // would pause the withdrawal.
@@ -877,7 +882,7 @@ export async function parallelTick(
         console.error(JSON.stringify({ runpod: "submission_not_sent", requestToken: submit.identity.requestToken }));
         break;
       }
-      paid.postStarted = true;
+      progress.postStarted = true;
       const result = await submit();
       slot.runpodId = result.id;
       await persist();

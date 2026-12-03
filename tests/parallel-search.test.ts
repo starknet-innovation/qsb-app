@@ -1772,6 +1772,73 @@ describe("store conflict recovery", () => {
     expect(mocks.status).not.toHaveBeenCalled();
   });
 
+  it("carries the reset of a chain check the refused tick passed", async () => {
+    await seed({ status: "searching", parallelSlots: [slot(0)] });
+    mocks.parallelism = 1;
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    refuseJobWrites(() => true, 1);
+    expect(await tick({ ...event, chainReadFailures: 2 })).toMatchObject({ done: false, conflictRetries: 1, chainReadFailures: 0 });
+  });
+
+  it("keeps the sent chain-read count when the refused tick didn't pass a chain check", async () => {
+    // A held review drains without a chain check; the hold's save is refused.
+    await seed({ status: "paused", error: "Paused by owner.", parallelSlots: [slot(0)] });
+    mocks.parallelism = 1;
+    states.c0 = output("pinning", 0, [PIN]);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    refuseJobWrites((job) => job.reviewHeld === true, 1);
+    expect(await tick({ ...event, chainReadFailures: 2 })).toMatchObject({ done: false, conflictRetries: 1, chainReadFailures: 2 });
+  });
+
+  it("pauses an intent left unsent as an unknown submission on the tick after a refused save", async () => {
+    await seed();
+    mocks.parallelism = 1;
+    let remaining = 90_000;
+    const clock = { remainingMs: () => remaining };
+    const atomicPut = store.atomicPut.bind(store);
+    vi.spyOn(store, "atomicPut").mockImplementation(async (writes) => {
+      await atomicPut(writes);
+      // The reservation's write took the client's retries: no time is left to send.
+      if (writes.some(({ row }) => (row.job as Job | undefined)?.parallelSlots?.some((s) => !s.runpodId)))
+        remaining = SEND_NEEDS_MS - 1;
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    // The tick's last save, after the intent and its reservation.
+    refuseJobWrites(() => true, 1);
+    const waiting = (await handler(event, clock)) as Tick;
+    expect(waiting).toMatchObject({ done: false, conflictRetries: 1 });
+    expect(conflictLines(log)).toEqual([expect.objectContaining({ paidPostStarted: false, outcome: "retried" })]);
+    expect(log.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual(expect.objectContaining({ runpod: "submission_not_sent" }));
+    expect(await saved()).toMatchObject({ status: "searching", gpuSubmissions: 1, gpuBudgetReservedSeconds: UNIT,
+      parallelSlots: [expect.not.objectContaining({ runpodId: expect.anything() })] });
+    remaining = 90_000;
+    await handler(waiting, clock);
+    expect(await saved()).toMatchObject({ status: "paused", error: UNKNOWN_SUBMISSION, gpuBudgetReservedSeconds: UNIT });
+    expect(mocks.run).not.toHaveBeenCalled();
+  });
+
+  it("retries a tick whose owner GPU budget kept changing, logged as an unknown check", async () => {
+    vi.stubEnv("QSB_OWNER_MAX_GPU_SECONDS", "36000");
+    await seed();
+    mocks.parallelism = 1;
+    // Another withdrawal of the owner writes the budget before each of this tick's attempts.
+    const atomicPut = store.atomicPut.bind(store);
+    vi.spyOn(store, "atomicPut").mockImplementation(async (writes) => {
+      if (writes.some(({ row }) => row.sk === GPU_SECONDS_SK)) {
+        const budget = await store.get(pk, GPU_SECONDS_SK);
+        await store.put({ pk, sk: GPU_SECONDS_SK, version: (budget?.version ?? -1) + 1, reservedSeconds: 0 }, budget?.version);
+      }
+      return atomicPut(writes);
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await tick(event)).toMatchObject({ done: false, conflictRetries: 1 });
+    expect(conflictLines(log)).toEqual([{ coordinator: "store_conflict", check: "unknown", rows: [],
+      paidPostStarted: false, conflictRetries: 1, outcome: "retried" }]);
+    expect(mocks.run).not.toHaveBeenCalled();
+    expect(await saved()).toMatchObject({ status: "queued", gpuBudgetReservedSeconds: 0 });
+    vi.unstubAllEnvs();
+  });
+
   it("leaves any other store error for an operator, without a conflict line", async () => {
     await seed({ status: "searching", parallelSlots: [slot(0)] });
     mocks.parallelism = 1;
@@ -1787,7 +1854,7 @@ describe("store conflict recovery", () => {
 });
 
 describe("grinder image", () => {
-  const OTHER =`ghcr.io/starknet-innovation/qsb-app-grinder@sha256:${"f".repeat(64)}`;
+  const OTHER = `ghcr.io/starknet-innovation/qsb-app-grinder@sha256:${"f".repeat(64)}`;
 
   it("is recorded at the first paid submission, in the same write as its reservation and price", async () => {
     await seed({ grinderImage: undefined });

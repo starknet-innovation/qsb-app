@@ -4,7 +4,7 @@ import { Conflict, store as records, type Store } from "./store";
 import { recordOwnerEvents } from "./owner-events";
 import { httpsTransport, systemResolver } from "./webhook-transport";
 import type { Job } from "../src/lib/model";
-import { parallelTick, type TickClock, type TickPayments } from "./parallel-search";
+import { parallelTick, type TickClock, type TickProgress } from "./parallel-search";
 import handlerBudgets from "./handler-budgets.json";
 type Event = SearchEvent;
 /**
@@ -27,6 +27,13 @@ export const LOCAL_TICK_MS = handlerBudgets.coordinator * 1000;
  * saved before it is read back, and a tick with no paid POST has nothing an operator must reconcile:
  * whatever it polled or CPU-checked, the next tick polls and checks again. After this many consecutive
  * such ticks, or once a paid POST has started, a Conflict fails the tick for an operator.
+ *
+ * Provider calls a refused tick made aren't undone. In particular, cancellations of chunks a verified
+ * hit superseded: the hit wasn't saved, so the next tick still sees them as current chunks of the old
+ * stage. One it reads as cancelled before it settles the hit, if it then can't settle the hit in that
+ * tick (no time, or its result unreadable), pauses the withdrawal as "Compute interrupted". The paused
+ * drain then CPU-checks and records the hit, and the owner resumes. Nothing is resubmitted or credited
+ * without a CPU check.
  */
 export const CONFLICT_RETRY_LIMIT = 3;
 const CONFLICT_WAIT_SECONDS = 5;
@@ -47,19 +54,20 @@ export async function handler(event: Event, request?: TickClock) {
   // A tick that completes drops the count: it counts consecutive Conflict ticks only.
   const { conflictRetries = 0, ...state } = event;
   const chainReadFailures = event.chainReadFailures ?? 0;
-  const paid: TickPayments = { postStarted: false };
+  const progress: TickProgress = { postStarted: false };
   try {
-    return await coordinate({ ...state, chainReadFailures }, store, clock, paid);
+    return await coordinate({ ...state, chainReadFailures }, store, clock, progress);
   } catch (error) {
     if (!(error instanceof Conflict)) throw error;
-    const retry = !paid.postStarted && conflictRetries < CONFLICT_RETRY_LIMIT;
-    logConflict(error, { postStarted: paid.postStarted, conflictRetries: conflictRetries + 1, retry });
+    const retry = !progress.postStarted && conflictRetries < CONFLICT_RETRY_LIMIT;
+    logConflict(error, { postStarted: progress.postStarted, conflictRetries: conflictRetries + 1, retry });
     if (!retry) throw error;
-    // The state the workflow sent, unchanged but for the count and a short wait: the next tick reads
-    // the job again from the store, and exits as any tick does if its revision has moved on.
+    // The state the workflow sent, unchanged but for the counts and a short wait: the next tick reads
+    // the job again from the store, and exits as any tick does if its revision has moved on. A chain
+    // check this tick passed still resets its failure count.
     return {
       ...event,
-      chainReadFailures,
+      chainReadFailures: progress.chainReadFailures ?? chainReadFailures,
       conflictRetries: conflictRetries + 1,
       polls: (event.polls ?? 0) + 1,
       done: false,
@@ -76,7 +84,7 @@ export async function handler(event: Event, request?: TickClock) {
     });
   }
 }
-async function coordinate(event: Event, store: Store, clock: TickClock, paid: TickPayments) {
+async function coordinate(event: Event, store: Store, clock: TickClock, progress: TickProgress) {
   const pk = `OWNER#${event.owner}`,
     sk = `JOB#${event.jobId}`,
     row = await store.get(pk, sk);
@@ -84,7 +92,7 @@ async function coordinate(event: Event, store: Store, clock: TickClock, paid: Ti
   const job = row.job as Job;
   if (event.revision !== job.revision) return { ...event, done: true };
   // Every hit and every exported problem comes from this process's own PQB reference.
-  return parallelTick(event, row, store, async (payload) => pqbReference(payload), clock, paid);
+  return parallelTick(event, row, store, async (payload) => pqbReference(payload), clock, progress);
 }
 /**
  * One line for a tick that ended in a store Conflict: which check refused (`version`: the store read
