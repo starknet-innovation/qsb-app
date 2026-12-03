@@ -243,7 +243,7 @@ class Unpack(unittest.TestCase):
             self.assertEqual(gd.unpack(Path(tmp) / 'build.tar', Path(tmp) / 'dest'), 0)
             self.assertEqual((Path(tmp) / 'dest' / '.build' / 'frontend' / 'index.html').read_text(), '<html>')
 
-    def test_anything_outside_build_is_refused_and_nothing_is_written(self):
+    def test_anything_but_files_and_directories_under_build_is_refused_and_nothing_is_written(self):
         outside = {
             'a script the deploy runs': lambda add: add('scripts/github_deploy.py', b'evil'),
             'a Terraform override': lambda add: add('x_override.tf', b'evil'),
@@ -258,14 +258,17 @@ class Unpack(unittest.TestCase):
             'a leading current-directory step': lambda add: add('./.build/x', b'evil'),
             'an empty name': lambda add: add('', b'evil'),
             'a file named like a directory': lambda add: add('.build/x/', b'evil'),
-            'a file where a directory is used as a parent': lambda add: (add('.build/x', b'file'), add('.build/x/y', b'evil')),
+            'a file used as a directory': lambda add: (add('.build/x', b'file'), add('.build/x/y', b'evil')),
+            'a directory after a file inside it names it a file': lambda add: (add('.build/x/y', b'evil'), add('.build/x', b'file')),
+            'a file named twice': lambda add: (add('.build/x', b'one'), add('.build/x', b'two')),
+            'a directory named twice': lambda add: (add('.build/d'), add('.build/d')),
+            'a file and a directory of one name': lambda add: (add('.build/x', b'file'), add('.build/x')),
         }
         for what, build in outside.items():
             with self.subTest(what):
                 code, files = self.unpack(build)
                 self.assertEqual(code, 1)
-                self.assertEqual({k: v for k, v in files.items() if not k.startswith('.build/')},
-                                 {'scripts/github_deploy.py': 'tracked'})
+                self.assertEqual(files, {'scripts/github_deploy.py': 'tracked'})
 
     def test_a_build_that_is_only_a_file_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:

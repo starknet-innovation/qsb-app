@@ -18,6 +18,7 @@ state bucket.
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -234,7 +235,8 @@ BUILD_DIR = '.build'
 def unpack(archive, dest):
     """Extract the build job's archive into dest. That job runs npm and bundlers without credentials; the jobs that
     unpack its archive hold the deploy's. So the archive may add nothing but regular files and directories under
-    .build: a member anywhere else could replace a script or add a Terraform file those jobs then run."""
+    .build, each named once and no file used as a directory: a member anywhere else could replace a script or add a
+    Terraform file those jobs then run."""
     dest = Path(dest)
     if (dest / BUILD_DIR).exists() or (dest / BUILD_DIR).is_symlink():
         print(f'{BUILD_DIR} already exists in the destination.')
@@ -242,17 +244,23 @@ def unpack(archive, dest):
     try:
         with tarfile.open(archive, 'r:') as tar:
             members = tar.getmembers()
+            files = {m.name for m in members if m.isreg()}
             for member in members:
                 parts = member.name.split('/')
-                if (parts[0] != BUILD_DIR or any(p in ('', '.', '..') for p in parts[1:])
-                        or not (member.isreg() or member.isdir())):
+                if (parts[0] != BUILD_DIR or any(p in ('', '.', '..') for p in parts[1:]) or '\x00' in member.name
+                        or not (member.isreg() or member.isdir())
+                        or any('/'.join(parts[:i]) in files for i in range(1, len(parts)))):
                     print(f'The build archive holds something other than a file or directory under {BUILD_DIR}.')
                     return 1
+            if len({m.name for m in members}) != len(members):
+                print('The build archive names something twice.')
+                return 1
             if not any(m.name == BUILD_DIR and m.isdir() for m in members):
                 print(f'The build archive has no {BUILD_DIR} directory.')
                 return 1
             tar.extractall(dest, members=members, filter='data')
-    except (tarfile.TarError, OSError):
+    except (tarfile.TarError, OSError, ValueError):
+        shutil.rmtree(dest / BUILD_DIR, ignore_errors=True)
         print('The build archive is not an uncompressed tar of a build, or could not be extracted.')
         return 1
     return 0
