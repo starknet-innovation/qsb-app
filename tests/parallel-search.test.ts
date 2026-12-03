@@ -1871,7 +1871,6 @@ describe("store conflict recovery", () => {
     expect(outcomes).toEqual([[1, true], [1, false], [2, true], [2, false], [3, true], [3, false], "operator"]);
     expect(conflictLines(log).at(-1)).toMatchObject({ conflictRetries: CONFLICT_RETRY_LIMIT + 1, outcome: "operator" });
     expect(mocks.run).not.toHaveBeenCalled();
-    vi.unstubAllEnvs();
   });
 
   it("carries the count and the suppression through a chain-read wait on the tick after a retry", async () => {
@@ -1972,7 +1971,6 @@ describe("store conflict recovery", () => {
       paidPostStarted: false, conflictRetries: 1, outcome: "retried" }]);
     expect(mocks.run).not.toHaveBeenCalled();
     expect(await saved()).toMatchObject({ status: "queued", gpuBudgetReservedSeconds: 0 });
-    vi.unstubAllEnvs();
   });
 
   it("leaves any other store error for an operator, without a conflict line", async () => {
