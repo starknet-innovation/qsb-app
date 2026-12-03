@@ -12,7 +12,9 @@ import argparse
 import json
 import re
 import subprocess
+import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -144,6 +146,25 @@ def commands(project, region, repository, repository_id, project_number='<projec
     return out
 
 
+# A resource IAM has just created (the deploy service account, the pool) can take a minute or two to become visible to
+# the next command, which then fails saying it does not exist. Only that failure is retried: every command it applies
+# to is a create that didn't happen or a binding that is safe to repeat.
+PROPAGATION = re.compile(r'does not exist|NOT_FOUND')
+ATTEMPTS = 18
+WAIT_SECONDS = 10
+
+
+def run(command, runner=subprocess.run, sleep=time.sleep):
+    """Run one command, retrying while an earlier command's resource propagates. Returns the step's error, or None."""
+    for attempt in range(1, ATTEMPTS + 1):
+        result = runner(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        if result.returncode == 0:
+            return None
+        if attempt == ATTEMPTS or not PROPAGATION.search(result.stderr or ''):
+            return result.stderr or f'exit status {result.returncode}'
+        sleep(WAIT_SECONDS)
+
+
 def main():
     a = argparse.ArgumentParser(description=__doc__)
     a.add_argument('--project', default='qsb-app')
@@ -178,9 +199,15 @@ def main():
     with tempfile.NamedTemporaryFile('w', suffix='.json') as condition:
         json.dump(iam_condition(a.project), condition)
         condition.flush()
-        for command in commands(a.project, a.region, a.repository, a.repository_id, number):
-            command = [condition.name if c == CONDITION_FILE else c for c in command]
-            subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
+        plan = commands(a.project, a.region, a.repository, a.repository_id, number)
+        for step, command in enumerate(plan, 1):
+            error = run([condition.name if c == CONDITION_FILE else c for c in command])
+            if error is not None:
+                # The project number stays out of the output.
+                sys.stderr.write(error.replace(number, '<project-number>'))
+                raise SystemExit(f'Step {step} of {len(plan)} failed; steps 1 to {step - 1} are applied. Fix the '
+                                 f'cause, then run the plan\'s commands from step {step} on by hand: a re-run '
+                                 'refuses, since the deploy service account or the state bucket now exists.')
     print('Done. Set the GitHub secrets QSB_GCP_WORKLOAD_IDENTITY_PROVIDER (the provider\'s full name, from '
           f'`gcloud iam workload-identity-pools providers describe {PROVIDER} --workload-identity-pool {POOL} '
           '--location global --format "value(name)"`) and QSB_GCP_SERVICE_ACCOUNT, then run gcp-auth.yml.')

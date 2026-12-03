@@ -109,5 +109,31 @@ class Bootstrap(unittest.TestCase):
                 b.commands(*args)
 
 
+class Apply(unittest.TestCase):
+    def results(self, *outcomes):
+        calls = []
+
+        def runner(command, **_):
+            calls.append(command)
+            code, err = outcomes[min(len(calls), len(outcomes)) - 1]
+            return type('R', (), {'returncode': code, 'stderr': err})()
+        return calls, runner
+
+    def test_retries_while_the_new_service_account_propagates(self):
+        calls, runner = self.results((1, 'INVALID_ARGUMENT: Service account x does not exist.'), (0, ''))
+        self.assertIsNone(b.run(['gcloud'], runner=runner, sleep=lambda _: None))
+        self.assertEqual(len(calls), 2)
+
+    def test_any_other_failure_stops_at_once(self):
+        calls, runner = self.results((1, 'PERMISSION_DENIED'))
+        self.assertEqual(b.run(['gcloud'], runner=runner, sleep=lambda _: None), 'PERMISSION_DENIED')
+        self.assertEqual(len(calls), 1)
+
+    def test_gives_up_after_the_bounded_attempts(self):
+        calls, runner = self.results((1, 'NOT_FOUND'))
+        self.assertEqual(b.run(['gcloud'], runner=runner, sleep=lambda _: None), 'NOT_FOUND')
+        self.assertEqual(len(calls), b.ATTEMPTS)
+
+
 if __name__ == '__main__':
     unittest.main()

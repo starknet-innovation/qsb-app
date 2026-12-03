@@ -25,7 +25,7 @@ As a project owner, with `gcloud` signed in, from a clean checkout of a commit t
 python3 ops/github-gcp/bootstrap.py --repository-id "$(gh api repos/starknet-innovation/qsb-app --jq .id)"
 ```
 
-That prints the commit, the `gcloud` commands in order and the IAM condition, and changes nothing. Review them, then run it again with `--apply`. It refuses if the deploy service account, the workload identity pool or the state bucket already exists: inspect what's there before changing anything. It reads the project number only at apply time and never prints it.
+That prints the commit, the `gcloud` commands in order and the IAM condition, and changes nothing. Review them, then run it again with `--apply`. It refuses if the deploy service account, the workload identity pool or the state bucket already exists: inspect what's there before changing anything. It reads the project number only at apply time and never prints it. A resource it has just created, such as the deploy service account, can take a minute or two to become visible to IAM, so a command that fails because something doesn't exist yet is retried for up to three minutes; any other failure stops at once. If it stops part-way, it names the step: fix the cause and run the plan's commands from that step on by hand, since a re-run refuses once the service account or the bucket exists.
 
 ## Set up a new deployment
 
