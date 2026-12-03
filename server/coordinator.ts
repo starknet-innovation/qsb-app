@@ -27,7 +27,7 @@ export const LOCAL_TICK_MS = handlerBudgets.coordinator * 1000;
  * tick saved, before it or after it, is read back: whatever it polled or CPU-checked, the next tick
  * polls and checks again. (After it: a held review whose save is refused is saved again on the latest
  * version of the job before the Conflict is rethrown, when the tick still has METER_NEEDS_MS and that
- * version's slot isn't held yet; otherwise the next tick checks the chunk again and holds it.) With no
+ * version's slot isn't held yet; when the tick lacks that time, the next tick checks the chunk again and holds it; when that version already holds the slot or no longer has it, nothing is saved again and the chunk isn't polled again.) With no
  * paid POST, retrying creates nothing new
  * for an operator; what the stored job already needs, it still gets. In particular an intent the tick
  * saved without sending its POST (no time left, `submission_not_sent`) pauses on the next tick as an
@@ -47,10 +47,9 @@ export const LOCAL_TICK_MS = handlerBudgets.coordinator * 1000;
  *
  * Provider calls a refused tick made aren't undone. In particular, cancellations of chunks a verified
  * hit superseded: the hit wasn't saved, so the next tick still sees them as current chunks of the old
- * stage. One it reads as cancelled before it settles the hit, if it then leaves the hit unsettled in
- * that tick (for example readyToSettle refused it for lack of time or a deferred endpoint-image read,
- * or the hit's status read was rate limited or answered ProviderJobPending), pauses the withdrawal as
- * "Compute interrupted". The paused drain then CPU-checks and records the hit, and the owner resumes.
+ * stage. If that tick leaves the hit unsettled (for example readyToSettle refused it for lack of time
+ * or a deferred endpoint-image read, or the hit's status read was rate limited or answered
+ * ProviderJobPending), a chunk it reads as cancelled pauses the withdrawal as "Compute interrupted". The paused drain then CPU-checks and records the hit, and the owner resumes.
  * A cancelled chunk that a resume marked `retryOnStop` is dropped for a repeat of its range instead,
  * as that resume allowed; if the hit stays unsettled past the tick after the retry, a later tick may
  * send that range again as new paid work within the usual caps, and cancels it once the hit is
