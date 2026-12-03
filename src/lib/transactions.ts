@@ -151,16 +151,19 @@ export function parseFeeRate(value: string): bigint {
   return rate;
 }
 /**
- * The minimum rate, in sat/vB, for a transaction submitted through MARA Slipstream: its
- * `slipstream_rate` from /api/rates.
- * `market_rate` and `submit_fee_rate` aren't used. A quote without a positive
- * `slipstream_rate` is refused, so no lower rate is ever accepted in its place.
+ * The minimum rate, in sat/vB, for a transaction submitted through MARA Slipstream: the higher
+ * of its `slipstream_rate` (the multiplied mempool priority rate) and its absolute floor
+ * `submit_fee_rate`, both from /api/rates. `market_rate` isn't used. A quote without a positive
+ * `slipstream_rate` and a valid floor is refused, so no lower rate is accepted in their place.
  */
-export function minerMinimumRate(rates: { slipstream_rate?: number }): number {
+export function minerMinimumRate(rates: { slipstream_rate?: number; submit_fee_rate?: number }): number {
   const rate = rates.slipstream_rate;
+  const floor = rates.submit_fee_rate;
   if (typeof rate !== "number" || !Number.isFinite(rate) || rate <= 0)
     throw new Error("Invalid miner fee floor.");
-  return rate;
+  if (typeof floor !== "number" || !Number.isFinite(floor) || floor < 0)
+    throw new Error("Invalid miner fee floor.");
+  return Math.max(rate, floor);
 }
 /** A sat/vB rate in millisatoshis per vB, rounded up. */
 export function ceilMilliSatPerVb(satPerVb: number): bigint {

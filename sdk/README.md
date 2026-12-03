@@ -40,6 +40,8 @@ await qsb.withdrawals.submit(result, { approve: async review =>
 
 Set `QSB_NETWORK=mainnet` before importing the SDK. `basePath` defaults to `/v1`; `/api` is the compatibility alias. `fetch`, `timeoutMs` and `pendingDeposits` are optional. Use durable pending-deposit storage across process restarts. `publicApi({ baseUrl })` reads configuration, rates and the optional service fee without any providers.
 
+`rates()` returns MARA Slipstream's quote. The SDK refuses a deposit or withdrawal whose `feeRate` is below the higher of `slipstream_rate` and `submit_fee_rate`, and refuses to submit at all when the quote lacks a positive `slipstream_rate` or a valid `submit_fee_rate`. `market_rate` is the unmultiplied mempool rate and isn't a minimum for Slipstream.
+
 `Signer` supplies the compressed public key, its P2WPKH or P2SH-P2WPKH address, and `signPsbt(address, psbt, inputs)`. It signs without broadcasting. That wallet owns the service session, funds the deposit and supplies the helper input, when the withdrawal has one. Authentication happens externally: `credentials.get()` supplies a fresh session token or scoped mainnet API key for each request. The SDK uses it transiently in `X-Qsb-Authorization`, follows no redirects and stores no credential cache. The external login implementation must validate the BIP-322 challenge's address, network, expected app origin and session-only purpose before signing it.
 
 ## PQB external custody

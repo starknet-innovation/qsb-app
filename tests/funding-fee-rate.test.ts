@@ -249,16 +249,22 @@ describe("belowMinerFloor", () => {
 });
 
 describe("minerMinimumRate", () => {
-  it("is MARA's Slipstream rate, not the lower market rate or absolute floor", () => {
+  it("is MARA's Slipstream rate, not the lower market rate", () => {
     const quote = { market_rate: 6, multiplier: 2, submit_fee_rate: 2, slipstream_rate: 12, effective_rate: 12 };
     expect(minerMinimumRate(quote)).toBe(12);
-    expect(minerMinimumRate({ slipstream_rate: 1.5 })).toBe(1.5);
+    expect(minerMinimumRate({ slipstream_rate: 1.5, submit_fee_rate: 1 })).toBe(1.5);
   });
-  it("refuses a quote without a positive Slipstream rate, rather than fall back to a lower one", () => {
+  it("is MARA's absolute floor when that is higher than the Slipstream rate", () => {
+    expect(minerMinimumRate({ market_rate: 0.5, submit_fee_rate: 2, slipstream_rate: 1 } as never)).toBe(2);
+  });
+  it("refuses a quote without a positive Slipstream rate and a valid floor, rather than fall back to a lower rate", () => {
     expect(() => minerMinimumRate({ submit_fee_rate: 2, market_rate: 6 } as never)).toThrow("Invalid miner fee floor");
-    expect(() => minerMinimumRate({ slipstream_rate: Number.NaN })).toThrow("Invalid miner fee floor");
-    expect(() => minerMinimumRate({ slipstream_rate: -1 })).toThrow("Invalid miner fee floor");
-    expect(() => minerMinimumRate({ slipstream_rate: 0 })).toThrow("Invalid miner fee floor");
+    expect(() => minerMinimumRate({ slipstream_rate: Number.NaN, submit_fee_rate: 1 })).toThrow("Invalid miner fee floor");
+    expect(() => minerMinimumRate({ slipstream_rate: -1, submit_fee_rate: 1 })).toThrow("Invalid miner fee floor");
+    expect(() => minerMinimumRate({ slipstream_rate: 0, submit_fee_rate: 1 })).toThrow("Invalid miner fee floor");
+    expect(() => minerMinimumRate({ slipstream_rate: 2 })).toThrow("Invalid miner fee floor");
+    expect(() => minerMinimumRate({ slipstream_rate: 2, submit_fee_rate: Number.NaN })).toThrow("Invalid miner fee floor");
+    expect(() => minerMinimumRate({ slipstream_rate: 2, submit_fee_rate: -1 })).toThrow("Invalid miner fee floor");
     expect(() => minerMinimumRate({})).toThrow("Invalid miner fee floor");
   });
 });

@@ -120,6 +120,10 @@ The webapp calls this route on its own while it's open and on screen:
 
 In each browser, one tab per wallet does the checking, and none does while a transaction dialog is open. Other browsers and devices check on their own. This needs the browser's Web Locks API. Without it, the webapp checks only when the user presses "Check now", which every vault with a deposit has.
 
+## Miner rates
+
+`GET /api/rates` returns MARA Slipstream's current quote unchanged: `market_rate` (the mempool priority rate), `multiplier`, `multiplier_discount_percent`, `discounted_multiplier`, `submit_fee_rate` (MARA's absolute floor), `slipstream_rate` and `effective_rate`, in sat/vB. When MARA can't be read it's 503 `miner_rate_unavailable`. The webapp and the SDK accept a deposit or withdrawal rate only at or above the higher of `slipstream_rate` and `submit_fee_rate`. They submit nothing while the quote lacks a positive `slipstream_rate` or a valid `submit_fee_rate`. `market_rate` isn't a minimum for a Slipstream submission.
+
 ## Service fee
 
 A deployment may offer an optional, fixed USD 200 service fee, paid in BTC. Paying it is the user's choice: nothing in the API requires it or checks it, and every route works the same without it.
