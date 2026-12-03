@@ -67,13 +67,14 @@ DEPLOY_STORE_ROLE = {
                         'secretmanager.secrets.setIamPolicy'],
     },
 }
-# What a plan reads: the configuration and IAM policy of each resource Terraform manages or checks, the state and the
-# tfvars. It changes nothing, and reads no record, secret version or log.
+# What a plan reads project-wide: the configuration and IAM policy of each resource Terraform manages or checks. It
+# changes nothing, and reads no Firestore record, secret version or Cloud Logging entry. Stored objects are granted
+# on the state bucket alone, below; the web bucket's are public.
 PLAN_ROLE = {
     'qsbPlanRead': {
         'title': 'QSB plan read',
-        'description': 'The plan job: read the configuration and IAM policy of the stack\'s resources, and stored '
-                       'objects. No write, no record, no secret version, no log.',
+        'description': 'The plan job: read the configuration and IAM policy of the stack\'s resources. No write, '
+                       'no Firestore record, no secret version, no Cloud Logging entry, no stored object.',
         'permissions': [
             'cloudscheduler.jobs.get',
             'compute.backendBuckets.get', 'compute.backendServices.get', 'compute.globalAddresses.get',
@@ -90,14 +91,14 @@ PLAN_ROLE = {
             'run.services.get', 'run.services.getIamPolicy',
             'secretmanager.secrets.get', 'secretmanager.secrets.getIamPolicy',
             'serviceusage.services.get', 'serviceusage.services.list',
-            'storage.buckets.get', 'storage.buckets.getIamPolicy', 'storage.objects.get', 'storage.objects.list',
+            'storage.buckets.get', 'storage.buckets.getIamPolicy',
             'workflows.workflows.get',
         ],
     },
 }
 
 
-def check(project, region, repository, repository_id):
+def check(project, region, repository, repository_id, subject_prefix=None):
     if not re.fullmatch(r'[a-z][a-z0-9-]{4,28}[a-z0-9]', project):
         raise SystemExit('The project is a Google Cloud project ID.')
     if not re.fullmatch(r'[a-z]+-[a-z]+[0-9]', region):
@@ -106,6 +107,12 @@ def check(project, region, repository, repository_id):
         raise SystemExit('The repository is owner/name.')
     if not re.fullmatch(r'[0-9]+', repository_id):
         raise SystemExit('The repository ID is GitHub\'s numeric ID (gh api repos/<owner>/<name> --jq .id).')
+    if subject_prefix is not None:
+        # repo:<owner>/<name>, or with GitHub's immutable IDs repo:<owner>@<owner-id>/<name>@<repository-id>.
+        owner, name = repository.split('/')
+        if not re.fullmatch(rf'repo:{re.escape(owner)}(@[0-9]+)?/{re.escape(name)}(@{repository_id})?', subject_prefix):
+            raise SystemExit('The subject prefix is this repository\'s sub_claim_prefix '
+                             '(gh api repos/<owner>/<name>/actions/oidc/customization/sub --jq .sub_claim_prefix).')
 
 
 def custom_roles():
@@ -134,11 +141,13 @@ def attribute_condition(repository, repository_id):
 CONDITION_FILE = '<condition-file>'
 
 
-def subjects(repository):
+def subjects(subject_prefix):
     """The subject GitHub gives a job's OIDC token, by service account. A job that names an environment gets that
-    environment's subject, and GitHub starts it only once the environment's reviewer approves; any other job on main
-    gets the branch's. So qsb-deploy is reachable only from an approved job, and that job can't use qsb-plan."""
-    return {DEPLOY: f'repo:{repository}:environment:{ENVIRONMENT}', PLAN: f'repo:{repository}:ref:refs/heads/main'}
+    environment's subject, and GitHub starts it only once the environment's protection rules pass; any other job on
+    main gets the branch's. So qsb-deploy is reachable only from a job on the environment, and that job can't use
+    qsb-plan. The prefix is the repository's own (its sub_claim_prefix), which names the repository and, for a
+    repository with immutable subjects, its and its owner's numeric IDs."""
+    return {DEPLOY: f'{subject_prefix}:environment:{ENVIRONMENT}', PLAN: f'{subject_prefix}:ref:refs/heads/main'}
 
 
 def records_condition():
@@ -153,9 +162,9 @@ def iam_condition(project):
             'title': 'qsb-grantable-roles', 'description': 'Only the roles terraform/policies/roles.json lists'}
 
 
-def commands(project, region, repository, repository_id, project_number='<project-number>'):
+def commands(project, region, repository, repository_id, subject_prefix, project_number='<project-number>'):
     """The gcloud commands, in order. project_number is read at --apply time and never printed."""
-    check(project, region, repository, repository_id)
+    check(project, region, repository, repository_id, subject_prefix)
     p = ['--project', project]
     sa = f'{DEPLOY}@{project}.iam.gserviceaccount.com'
     member = f'serviceAccount:{sa}'
@@ -189,6 +198,9 @@ def commands(project, region, repository, repository_id, project_number='<projec
     for m in (member, plan_member):
         out.append(['gcloud', 'artifacts', 'repositories', 'add-iam-policy-binding', REPOSITORY, *p,
                     '--location', region, '--member', m, '--role', 'roles/artifactregistry.writer', '--quiet'])
+    # The state, the tfvars and the deploy's records, to read; the records' prefix alone, to add to.
+    out.append(['gcloud', 'storage', 'buckets', 'add-iam-policy-binding', f'gs://{STATE_BUCKET}', *p,
+                '--member', plan_member, '--role', 'roles/storage.objectViewer', '--condition', 'None'])
     out.append(['gcloud', 'storage', 'buckets', 'add-iam-policy-binding', f'gs://{STATE_BUCKET}', *p,
                 '--member', plan_member, '--role', 'roles/storage.objectCreator',
                 '--condition', records_condition()])
@@ -198,7 +210,7 @@ def commands(project, region, repository, repository_id, project_number='<projec
                 '--location', 'global', '--workload-identity-pool', POOL, '--issuer-uri', ISSUER,
                 '--attribute-mapping', 'google.subject=assertion.sub,attribute.repository=assertion.repository',
                 '--attribute-condition', attribute_condition(repository, repository_id)])
-    for name, subject in sorted(subjects(repository).items()):
+    for name, subject in sorted(subjects(subject_prefix).items()):
         principal = (f'principal://iam.googleapis.com/projects/{project_number}/locations/global/'
                      f'workloadIdentityPools/{POOL}/subject/{subject}')
         out.append(['gcloud', 'iam', 'service-accounts', 'add-iam-policy-binding',
@@ -207,7 +219,7 @@ def commands(project, region, repository, repository_id, project_number='<projec
     return out
 
 
-# A resource IAM has just created (the deploy service account, the pool) can take a minute or two to become visible to
+# A resource IAM has just created (a service account, the pool) can take a minute or two to become visible to
 # the next command, which then fails saying it does not exist. Only that failure is retried: every command it applies
 # to is a create that didn't happen or a binding that is safe to repeat.
 PROPAGATION = re.compile(r'does not exist|NOT_FOUND')
@@ -233,13 +245,14 @@ def main():
     a.add_argument('--region', default='europe-west2')
     a.add_argument('--repository', default='starknet-innovation/qsb-app')
     a.add_argument('--repository-id', required=True)
+    a.add_argument('--subject-prefix', required=True)
     a.add_argument('--apply', action='store_true')
     a = a.parse_args()
-    check(a.project, a.region, a.repository, a.repository_id)
+    check(a.project, a.region, a.repository, a.repository_id, a.subject_prefix)
     if subprocess.check_output(['git', 'status', '--porcelain'], cwd=ROOT, text=True).strip():
         raise SystemExit('Commit and push the clean checkout before bootstrap')
     commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
-    plan = commands(a.project, a.region, a.repository, a.repository_id)
+    plan = commands(a.project, a.region, a.repository, a.repository_id, a.subject_prefix)
     print(json.dumps({'commit': commit, 'commands': [' '.join(c) for c in plan],
                       'condition': iam_condition(a.project), 'apply': a.apply}, indent=2), flush=True)
     if not a.apply:
@@ -263,7 +276,7 @@ def main():
     with tempfile.NamedTemporaryFile('w', suffix='.json') as condition:
         json.dump(iam_condition(a.project), condition)
         condition.flush()
-        plan = commands(a.project, a.region, a.repository, a.repository_id, number)
+        plan = commands(a.project, a.region, a.repository, a.repository_id, a.subject_prefix, number)
         for step, command in enumerate(plan, 1):
             error = run([condition.name if c == CONDITION_FILE else c for c in command])
             if error is not None:

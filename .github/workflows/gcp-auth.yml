@@ -15,6 +15,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      # Diagnostic only: the subject the service account must be bound to (ops/github-gcp/bootstrap.py). It names the
+      # repository and, on the apply job, the environment; nothing private.
+      - name: Show this job's OIDC subject
+        run: python3 terraform/scripts/github_deploy.py subject || echo "Could not read this job's OIDC subject."
       # The repository is public: the provider, project number and caller identity stay out of the log.
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
         with:

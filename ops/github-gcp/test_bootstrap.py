@@ -14,8 +14,11 @@ PLAN_SA = 'qsb-plan@qsb-app.iam.gserviceaccount.com'
 WORKFLOWS = Path(__file__).resolve().parents[2] / '.github' / 'workflows'
 
 
+PREFIX = 'repo:starknet-innovation@456/qsb-app@123'
+
+
 def plan(number='<project-number>'):
-    return b.commands('qsb-app', 'europe-west2', REPO, '123', number)
+    return b.commands('qsb-app', 'europe-west2', REPO, '123', PREFIX, number)
 
 
 def flag(command, name):
@@ -99,13 +102,21 @@ class Bootstrap(unittest.TestCase):
         bindings = [c for c in plan('987654321012') if c[1:4] == ['iam', 'service-accounts', 'add-iam-policy-binding']]
         pool = 'principal://iam.googleapis.com/projects/987654321012/locations/global/workloadIdentityPools/github'
         self.assertEqual({c[4]: flag(c, '--member') for c in bindings}, {
-            SA: f'{pool}/subject/repo:{REPO}:environment:qsb-deploy',
-            PLAN_SA: f'{pool}/subject/repo:{REPO}:ref:refs/heads/main'})
+            SA: f'{pool}/subject/{PREFIX}:environment:qsb-deploy',
+            PLAN_SA: f'{pool}/subject/{PREFIX}:ref:refs/heads/main'})
         self.assertEqual(len(bindings), 2)
         for c in bindings:
             self.assertEqual((flag(c, '--role'), flag(c, '--condition')), ('roles/iam.workloadIdentityUser', 'None'))
         # No binding takes every token of the repository or the pool: a job outside the environment gets qsb-plan only.
         self.assertFalse([c for c in plan() if any('principalSet://' in part for part in c)])
+
+    def test_the_subject_prefix_is_this_repositorys(self):
+        for prefix in (PREFIX, f'repo:{REPO}', 'repo:starknet-innovation@456/qsb-app'):
+            b.check('qsb-app', 'europe-west2', REPO, '123', prefix)
+        for prefix in ('repo:other/qsb-app', f'repo:{REPO}:ref:refs/heads/main', 'repo:starknet-innovation/qsb-app@999',
+                       f'{REPO}', 'repo:starknet-innovation/qsb-app-fork', f'repo:{REPO}:environment:qsb-deploy', ''):
+            with self.assertRaises(SystemExit, msg=prefix):
+                b.check('qsb-app', 'europe-west2', REPO, '123', prefix)
 
     def test_the_plan_identity_only_reads_pushes_images_and_keeps_its_records(self):
         member = f'serviceAccount:{PLAN_SA}'
@@ -113,7 +124,8 @@ class Bootstrap(unittest.TestCase):
         self.assertEqual(sorted((' '.join(c[1:4]), flag(c, '--role')) for c in granted), [
             ('artifacts repositories add-iam-policy-binding', 'roles/artifactregistry.writer'),
             ('projects add-iam-policy-binding qsb-app', 'projects/qsb-app/roles/qsbPlanRead'),
-            ('storage buckets add-iam-policy-binding', 'roles/storage.objectCreator')])
+            ('storage buckets add-iam-policy-binding', 'roles/storage.objectCreator'),
+            ('storage buckets add-iam-policy-binding', 'roles/storage.objectViewer')])
         role = next(c for c in plan() if c[1:5] == ['iam', 'roles', 'create', 'qsbPlanRead'])
         permissions = flag(role, '--permissions').split(',')
         self.assertEqual(permissions, sorted(set(permissions)))
@@ -122,9 +134,14 @@ class Bootstrap(unittest.TestCase):
         # No record, secret version, log entry, key or token.
         self.assertFalse([p for p in permissions if p.startswith((
             'datastore.entities', 'secretmanager.versions', 'logging.logEntries', 'logging.logs', 'cloudkms',
+            'storage.objects',
             'iam.serviceAccountKeys', 'iam.serviceAccounts.getAccessToken', 'iam.serviceAccounts.actAs'))])
-        bucket = next(c for c in granted if c[1:3] == ['storage', 'buckets'])
-        self.assertEqual(bucket[4], 'gs://qsb-app-tfstate')
+        # Objects only in the state bucket: to read, and to add under the records' prefix.
+        viewer, bucket = sorted((c for c in granted if c[1:3] == ['storage', 'buckets']), key=lambda c: flag(c, '--role'),
+                                reverse=True)
+        self.assertEqual((viewer[4], flag(viewer, '--role'), flag(viewer, '--condition')),
+                         ('gs://qsb-app-tfstate', 'roles/storage.objectViewer', 'None'))
+        self.assertEqual((bucket[4], flag(bucket, '--role')), ('gs://qsb-app-tfstate', 'roles/storage.objectCreator'))
         self.assertEqual(flag(bucket, '--condition'), "expression=resource.name.startsWith("
                          "'projects/_/buckets/qsb-app-tfstate/objects/qsb/github-deploy/'),title=qsb-plan-records")
         # gcloud splits --condition at commas: the expression has none of its own.
@@ -149,6 +166,9 @@ class Bootstrap(unittest.TestCase):
         # The plan identity can't write the state, so the plan takes no lock.
         self.assertIn('-lock=false', jobs['plan'])
         self.assertIn(f'RECORD: {b.RECORDS_PREFIX}', jobs['plan'])
+        # Every deploy checks, before any approval, that neither account takes more than its one subject.
+        self.assertIn('single-subject "$RUNNER_TEMP/qsb-plan.policy.json" "$RUNNER_TEMP/qsb-deploy.policy.json"',
+                      jobs['plan'])
         auth = (WORKFLOWS / 'gcp-auth.yml').read_text()
         self.assertNotIn('secrets.QSB_GCP_SERVICE_ACCOUNT', auth)
         self.assertNotIn('environment:', auth)
@@ -170,7 +190,7 @@ class Bootstrap(unittest.TestCase):
         for args in [('QSB', 'europe-west2', REPO, '1'), ('qsb-app', 'eu-west-2', REPO, '1'),
                      ('qsb-app', 'europe-west2', 'qsb-app', '1'), ('qsb-app', 'europe-west2', REPO, 'abc')]:
             with self.assertRaises(SystemExit, msg=args):
-                b.commands(*args)
+                b.commands(*args, PREFIX)
 
 
 class Apply(unittest.TestCase):

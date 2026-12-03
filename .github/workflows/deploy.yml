@@ -143,6 +143,10 @@ jobs:
         with:
           terraform_version: 1.15.5
           terraform_wrapper: false
+      # Diagnostic only: the subject the service account must be bound to (ops/github-gcp/bootstrap.py). It names the
+      # repository and, on the apply job, the environment; nothing private.
+      - name: Show this job's OIDC subject
+        run: python3 terraform/scripts/github_deploy.py subject || echo "Could not read this job's OIDC subject."
       # Workload Identity Federation: GitHub's OIDC token for this repository's main branch, exchanged for the plan
       # service account. The credentials file refreshes itself, so it outlasts a long plan.
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
@@ -159,6 +163,17 @@ jobs:
           test "$(cat "$RUNNER_TEMP/caller")" = "$QSB_SERVICE_ACCOUNT" || { echo "gcloud isn't using the plan service account."; exit 1; }
           [[ "$QSB_SERVICE_ACCOUNT" == qsb-plan@qsb-app.iam.gserviceaccount.com ]] || { echo "That isn't qsb-plan."; exit 1; }
           echo "Using qsb-plan."
+      # The approval is an IAM boundary only while qsb-deploy takes the environment's subject alone and qsb-plan the
+      # branch's: a binding for the whole repository or pool would let this job, unapproved, use qsb-deploy.
+      - name: Check each service account admits one subject
+        run: |
+          d=terraform/scripts/github_deploy.py
+          for sa in qsb-plan qsb-deploy; do
+            gcloud iam service-accounts get-iam-policy "$sa@qsb-app.iam.gserviceaccount.com" --project qsb-app \
+              --format=json > "$RUNNER_TEMP/$sa.policy.json" 2>> "$LOGS/auth.log" \
+              || { python3 $d redact < "$LOGS/auth.log"; exit 1; }
+          done
+          python3 $d single-subject "$RUNNER_TEMP/qsb-plan.policy.json" "$RUNNER_TEMP/qsb-deploy.policy.json"
       - name: Push the image by digest
         id: image
         env:
@@ -262,6 +277,10 @@ jobs:
         with:
           terraform_version: 1.15.5
           terraform_wrapper: false
+      # Diagnostic only: the subject the service account must be bound to (ops/github-gcp/bootstrap.py). It names the
+      # repository and, on the apply job, the environment; nothing private.
+      - name: Show this job's OIDC subject
+        run: python3 terraform/scripts/github_deploy.py subject || echo "Could not read this job's OIDC subject."
       # This job's OIDC token names the qsb-deploy environment; that is the only subject qsb-deploy accepts.
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
         with:

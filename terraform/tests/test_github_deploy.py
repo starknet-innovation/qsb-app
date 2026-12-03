@@ -1,4 +1,7 @@
 """Offline checks that the deploy workflow's helpers never let identifying values into the public Actions log."""
+import base64
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -153,6 +156,53 @@ class Approval(unittest.TestCase):
         self.assertEqual(gd.approvers({'protection_rules': [{'type': 'required_reviewers', 'reviewers': []}]}), 0)
         self.assertEqual(gd.approvers({'name': 'qsb-deploy'}), 0)
         self.assertEqual(gd.approvers(None), 0)
+
+
+class Subjects(unittest.TestCase):
+    POOL = f'iam.googleapis.com/projects/{NUMBER}/locations/global/workloadIdentityPools/github'
+
+    def policy(self, *members, role='roles/iam.workloadIdentityUser', **extra):
+        return {'bindings': [{'role': role, 'members': list(members), **extra}], 'etag': 'x', 'version': 1}
+
+    def test_one_subject_and_nothing_else_passes(self):
+        subject = f'principal://{self.POOL}/subject/repo:starknet-innovation@1/qsb-app@2:environment:qsb-deploy'
+        self.assertTrue(gd.single_subject(self.policy(subject)))
+
+    def test_anything_wider_is_refused(self):
+        subject = f'principal://{self.POOL}/subject/repo:o/r:ref:refs/heads/main'
+        repository = f'principalSet://{self.POOL}/attribute.repository/starknet-innovation/qsb-app'
+        wider = {
+            'a whole repository': self.policy(repository),
+            'a whole pool': self.policy(f'principalSet://{self.POOL}/*'),
+            'a second subject': self.policy(subject, subject + '2'),
+            'a repository beside the subject': self.policy(subject, repository),
+            'a user': self.policy('user:alice@example.org'),
+            'another role': self.policy(subject, role='roles/iam.serviceAccountTokenCreator'),
+            'a second binding': {'bindings': self.policy(subject)['bindings'] + self.policy(
+                'user:alice@example.org', role='roles/iam.serviceAccountTokenCreator')['bindings']},
+            'a condition': self.policy(subject, condition={'expression': 'true'}),
+            'no binding': {'etag': 'x'},
+            'nothing': None,
+        }
+        for what, policy in wider.items():
+            with self.subTest(what):
+                self.assertFalse(gd.single_subject(policy))
+
+    def test_the_command_fails_on_any_wider_policy_without_naming_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            good, bad = Path(d, 'good.json'), Path(d, 'bad.json')
+            good.write_text(json.dumps(self.policy(f'principal://{self.POOL}/subject/repo:o/r:ref:refs/heads/main')))
+            bad.write_text(json.dumps(self.policy(f'principalSet://{self.POOL}/attribute.repository/o/r')))
+            self.assertEqual(gd.main(['single-subject', str(good)]), 0)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(gd.main(['single-subject', str(good), str(bad)]), 1)
+            self.assertNotIn(NUMBER, out.getvalue())
+
+    def test_a_tokens_subject_is_read_from_its_payload(self):
+        payload = base64.urlsafe_b64encode(json.dumps({'sub': 'repo:o@1/r@2:environment:qsb-deploy'}).encode())
+        self.assertEqual(gd.token_subject(f'e30.{payload.decode().rstrip("=")}.sig'),
+                         'repo:o@1/r@2:environment:qsb-deploy')
 
 
 class Run(unittest.TestCase):

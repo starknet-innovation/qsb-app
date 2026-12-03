@@ -11,7 +11,10 @@ state bucket.
   summary PLAN_JSON                a redacted Markdown summary of a saved plan's changes, for the step summary
   redact                           redact stdin to stdout
   require-approver                 fail unless the qsb-deploy environment requires a reviewer
+  subject                          print the subject of this job's GitHub OIDC token, which names nothing private
+  single-subject POLICY_JSON...    fail unless each service account IAM policy admits one workload identity subject
 """
+import base64
 import json
 import os
 import re
@@ -224,6 +227,33 @@ def require_approver():
     return 0
 
 
+def token_subject(token):
+    """The sub claim of a JWT, unverified: only to show which subject a job would present."""
+    payload = token.split('.')[1]
+    return json.loads(base64.urlsafe_b64decode(payload + '=' * (-len(payload) % 4)))['sub']
+
+
+def subject():
+    # An audience no workload identity provider accepts: this token is only read for its subject, then dropped.
+    request = urllib.request.Request(
+        os.environ['ACTIONS_ID_TOKEN_REQUEST_URL'] + '&audience=qsb-subject-check',
+        headers={'Authorization': f'Bearer {os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]}'})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        print(f'This job\'s OIDC subject: {token_subject(json.load(response)["value"])}')
+    return 0
+
+
+def single_subject(policy):
+    """Whether a service account's IAM policy lets exactly one federated subject impersonate it, and nothing else:
+    no set of principals (a whole repository or pool), no other member, no other role."""
+    bindings = (policy or {}).get('bindings') or []
+    members = [m for b in bindings for m in b.get('members') or []]
+    return (len(bindings) == 1 and bindings[0].get('role') == 'roles/iam.workloadIdentityUser'
+            and 'condition' not in bindings[0] and len(members) == 1
+            and bool(re.fullmatch(r'principal://iam\.googleapis\.com/projects/\d+/locations/global/'
+                                  r'workloadIdentityPools/[^/]+/subject/.+', members[0])))
+
+
 def main(argv):
     if argv[:1] == ['run'] and '--' in argv:
         head, cmd = argv[1:argv.index('--')], argv[argv.index('--') + 1:]
@@ -245,6 +275,14 @@ def main(argv):
         return 0
     if argv == ['require-approver']:
         return require_approver()
+    if argv == ['subject']:
+        return subject()
+    if argv[:1] == ['single-subject'] and len(argv) > 1:
+        if all(single_subject(json.loads(Path(path).read_text())) for path in argv[1:]):
+            return 0
+        print('A deploy service account can be impersonated by more than its one workload identity subject. '
+              'See ops/github-gcp/README.md.')
+        return 1
     if argv == ['redact']:
         sys.stdout.write(redact(sys.stdin.read()))
         return 0

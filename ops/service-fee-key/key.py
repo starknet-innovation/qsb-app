@@ -6,9 +6,9 @@ Run it as a project administrator with gcloud. Plans by default; --apply creates
 and its IAM bindings. Never changes an existing key: it stops if service-fee already exists. The key material never
 leaves the HSM and can't be exported, so the fee address's funds exist only as long as the key version does.
 
-Only the named signers (user: members, who sign in with 2-step verification) get roles/cloudkms.signer. The deploy
-service account gets read access only (roles/cloudkms.viewer and roles/cloudkms.publicKeyViewer): Terraform reads the
-public key and checks the key's policy, and never signs.
+Only the named signers (user: members, who sign in with 2-step verification) get roles/cloudkms.signer. The deploy's
+two service accounts get read access only (roles/cloudkms.viewer and roles/cloudkms.publicKeyViewer): Terraform reads
+the public key and checks the key's policy, and never signs.
 """
 import argparse
 import json
