@@ -19,7 +19,7 @@ These are the funds-safety invariants:
 - The CPU re-checks every GPU hit.
 - The exact-spend check binds the inputs, the single output's script, the amount and the fee.
 - The GPU spend limits stay in place:
-  - at most `maxJobUsd` (100 USD) reserved per withdrawal, at the price read from Runpod once and frozen on the job with the cap it buys; nothing is submitted if that price can't be read or is below `minUsdPerGpuHour`;
+  - at most `maxJobUsd` (100 USD) reserved per withdrawal, or up to `maxRaisedJobUsd` (300 USD) after an audited operator raise (`scripts/raise-gpu-cap.ts`), at the price read from Runpod once and frozen on the job with the cap it buys; nothing is submitted if that price can't be read or is below `minUsdPerGpuHour`;
   - every paid submission reserves a worker start-up (`maxInitSeconds`), its execution timeout and the idle wait; reservations are never refunded;
   - one withdrawal uses at most `workersMax` GPUs, and the endpoint's maximum workers, idle and start-up timeouts are within the bundled limits and its execution timeout equals `executionTimeoutMs`;
   - a per-owner GPU budget, when set, is charged in the same conditional write as each reservation.

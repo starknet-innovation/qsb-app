@@ -7121,10 +7121,15 @@
             "type": "string"
           },
           "gpuCapSeconds": {
-            "description": "The most GPU seconds this withdrawal may reserve: the deployment's per-withdrawal USD cap divided by `gpuUsdPerHour`, frozen with the price. Each paid submission reserves a worker start-up, its execution timeout and the worker's idle wait after it, and none is refunded.",
+            "description": "The most GPU seconds this withdrawal may reserve: the deployment's per-withdrawal USD cap divided by `gpuUsdPerHour`, frozen with the price, or what `gpuCapRaisedUsd` buys at that price after an operator raise. Each paid submission reserves a worker start-up, its execution timeout and the worker's idle wait after it, and none is refunded.",
             "type": "integer",
             "minimum": 0,
             "maximum": 9007199254740991
+          },
+          "gpuCapRaisedUsd": {
+            "description": "The USD amount an operator raised this withdrawal's GPU cap to while it was paused at the cap, at its frozen `gpuUsdPerHour` and within the deployment's raise ceiling. Absent unless raised.",
+            "type": "number",
+            "exclusiveMinimum": 0
           },
           "grinderImage": {
             "description": "The grinder image, by digest, the withdrawal's paid GPU work runs on: recorded at its first paid submission, and changed only by an operator re-pin, whose audit record keeps the old image. Every paid submission needs the deployment to serve this image; otherwise the withdrawal pauses with nothing submitted.",

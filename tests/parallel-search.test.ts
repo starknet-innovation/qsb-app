@@ -96,6 +96,7 @@ import { registerWebhook } from "../server/webhooks";
 import { coordinatorPublicSolvedResult } from "../src/mainnet/coordinatorResult";
 import { GPU_SECONDS_SK, OWNER_GPU_BUDGET_REACHED } from "../server/owner-limits";
 import { repinGrinderImage } from "../server/repin-grinder-image";
+import { raiseGpuCap } from "../server/raise-gpu-cap";
 import { applyWithdrawal, resumeRefusal } from "../src/lib/withdrawal-machine";
 
 const event = { owner: "test", jobId: "test-job", revision: 0 };
@@ -2133,6 +2134,54 @@ describe("frozen cap", () => {
     expect(await handler(event)).toMatchObject({ done: true });
     expect(mocks.run).not.toHaveBeenCalled();
     expect(await saved()).toMatchObject({ status: "paused", error: expect.stringContaining("GPU-time accounting invalid"), gpuCapSeconds });
+  });
+});
+
+describe("a cap an operator raised", () => {
+  /** What 300 USD buys at 1.34 USD an hour. */
+  const RAISED = Math.floor((300 / 1.34) * 3600);
+  const frozen = { gpuUsdPerHour: 1.34, gpuPriceReadAt: "2026-09-29T00:00:00.000Z" };
+
+  it("is submitted against after the owner's resume, and pauses the withdrawal again at the raised cap", async () => {
+    // Paused at the 100 USD cap with nothing in flight.
+    await seed({ ...frozen, gpuCapSeconds: CAP, gpuSubmissions: 1, gpuBudgetReservedSeconds: CAP - UNIT + 1 });
+    expect(await handler(event)).toMatchObject({ done: true });
+    expect(mocks.run).not.toHaveBeenCalled();
+    expect(await saved()).toMatchObject({ status: "paused", phase: { status: "paused", cause: { kind: "gpu_limit" } } });
+    expect(await raiseGpuCap({ store, owner: event.owner, jobId: event.jobId, maxUsd: 300,
+      decision: { operator: "op", evidence: "audit://1" }, log: () => {} })).toMatchObject({ toCapSeconds: RAISED });
+    // Two submissions short of the raised cap, then what the resume route writes once it accepts the job.
+    const row = (await store.get(pk, sk))!;
+    const job = row.job as Job;
+    job.gpuBudgetReservedSeconds = RAISED - 2 * UNIT;
+    expect(resumeRefusal(job)).toBeUndefined();
+    applyWithdrawal(job, { type: "resume" });
+    job.revision++;
+    await store.put({ ...row, version: row.version + 1, job }, row.version);
+    expect(await handler({ ...event, revision: job.revision })).toMatchObject({ done: false });
+    expect(mocks.run).toHaveBeenCalledTimes(2);
+    expect(await saved()).toMatchObject({
+      status: "searching", gpuBudgetReservedSeconds: RAISED, gpuCapSeconds: RAISED, gpuCapRaisedUsd: 300, gpuUsdPerHour: 1.34,
+    });
+    states["compute-1"] = output("pinning", 0);
+    states["compute-2"] = output("pinning", 1);
+    await handler({ ...event, revision: job.revision });
+    expect(await saved()).toMatchObject({ status: "paused", error: expect.stringContaining("GPU-time budget reached"), gpuBudgetReservedSeconds: RAISED });
+    expect(mocks.run).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["above what the raised USD buys", { gpuCapRaisedUsd: 300, gpuCapSeconds: RAISED + 1 }],
+    ["above the 100 USD ceiling without a raised USD", { gpuCapSeconds: RAISED }],
+    ["raised above the reviewed raise ceiling", { gpuCapRaisedUsd: 300.01, gpuCapSeconds: CAP }],
+    ["raised by a non-finite amount", { gpuCapRaisedUsd: Infinity, gpuCapSeconds: CAP }],
+    ["raised by zero", { gpuCapRaisedUsd: 0, gpuCapSeconds: CAP }],
+    ["raised by a string", { gpuCapRaisedUsd: "300" as unknown as number, gpuCapSeconds: CAP }],
+  ] as [string, Partial<Job>][])("pauses with nothing sent when the recorded cap is %s", async (_, extra) => {
+    await seed({ ...frozen, gpuSubmissions: 1, gpuBudgetReservedSeconds: UNIT, ...extra });
+    expect(await handler(event)).toMatchObject({ done: true });
+    expect(mocks.run).not.toHaveBeenCalled();
+    expect(await saved()).toMatchObject({ status: "paused", error: expect.stringContaining("GPU-time accounting invalid") });
   });
 });
 

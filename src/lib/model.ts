@@ -231,6 +231,11 @@ export type Job = {
   /** That cap in GPU seconds, frozen with the price: every paid submission's reservation is checked against it. */
   gpuCapSeconds?: number;
   /**
+   * The USD amount an audited operator raise (server/raise-gpu-cap.ts) set the cap to, at the frozen price. Absent
+   * unless raised; each raise's `CAPRAISE#` audit row keeps the cap it replaced.
+   */
+  gpuCapRaisedUsd?: number;
+  /**
    * The grinder image (`QSB_GRINDER_IMAGE`, by digest) the withdrawal's paid work runs on. Recorded at the first
    * paid submission, and changed only by an operator re-pin (server/repin-grinder-image.ts), whose `REPIN#` audit
    * row keeps the old image. Every paid submission needs the deployment to serve it.

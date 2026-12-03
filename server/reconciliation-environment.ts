@@ -41,6 +41,21 @@ export function repinEnvironmentError(env: NodeJS.ProcessEnv): string | undefine
 }
 
 /**
+ * Import-safe preflight of the GPU cap raise CLI (server/raise-gpu-cap.ts): the records database
+ * on mainnet. It reads no provider.
+ */
+export function raiseCapEnvironmentError(env: NodeJS.ProcessEnv): string | undefined {
+  const required = {
+    RECORDS_COLLECTION: "RecordsCollectionRequired",
+    GOOGLE_CLOUD_PROJECT: "GoogleCloudProjectRequired",
+    QSB_NETWORK: "QsbNetworkRequired",
+  };
+  for (const [name, reason] of Object.entries(required))
+    if (!env[name]?.trim()) return reason;
+  if (env.QSB_NETWORK !== "mainnet") return "QsbNetworkInvalid";
+}
+
+/**
  * The deployment's QSB_OWNER_MAX_ACTIVE_JOBS as the reconcile CLI must be given it: a positive
  * integer, or the literal `off` (null) that only this CLI accepts. Undefined when missing or malformed.
  */
