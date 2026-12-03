@@ -89,7 +89,7 @@ export type ApiConfig = {
   serviceFeeAddress?: string | null;
   [field: string]: unknown;
 };
-export type Rates = { slipstream_rate: number; submit_fee_rate?: number; market_rate?: number; effective_rate?: number };
+export type Rates = { slipstream_rate: number; submit_fee_rate: number; market_rate?: number; effective_rate?: number };
 /** Opting in to the service fee: the most sats you'll pay, and optionally the address you expect. */
 export type ServiceFeeLimit = { maxSats: bigint | string; address?: string };
 /** A signed deposit kept before it's sent, so a retry can only resend these bytes. Public data. */
