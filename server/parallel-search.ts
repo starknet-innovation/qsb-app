@@ -110,9 +110,9 @@ function remove(slots: SearchSlot[], slot: SearchSlot) {
 export type TickClock = { remainingMs(): number };
 /**
  * What a tick has done so far, for a caller whose tick then fails (parallelTick): whether it has
- * started a paid POST, and the chain-read failure count once its chain check has succeeded (0).
+ * started a paid POST, and whether its chain check has succeeded, which resets the chain-read count.
  */
-export type TickProgress = { postStarted: boolean; chainReadFailures?: number };
+export type TickProgress = { postStarted: boolean; chainChecked?: boolean };
 /** What one conditional database write may take, with the store client's retries. */
 export const WRITE_ALLOWANCE_MS = 5_000;
 /** What a tick keeps for its end: its final save, then the coordinator's event settle and margin. */
@@ -233,7 +233,7 @@ async function cancelAfterPoll(failed: { error: unknown } | undefined, ids: stri
  * its POST, a slot without a provider ID is an unknown outcome for an operator to
  * reconcile, and nothing is ever resubmitted automatically. Only chunks of one stage run
  * side by side. `progress.postStarted` is set just before the tick's first paid POST is sent, and
- * stays set whatever the POST's outcome; `progress.chainReadFailures` is reset once the chain check
+ * stays set whatever the POST's outcome; `progress.chainChecked` is set once the chain check
  * succeeds.
  */
 export async function parallelTick(
@@ -603,7 +603,7 @@ export async function parallelTick(
       pollable, job.status === "searching" && unknown(), AbortSignal.timeout(networkMs));
     if (networkWait) return networkWait;
     event = { ...event, chainReadFailures: 0 };
-    progress.chainReadFailures = 0;
+    progress.chainChecked = true;
   }
   // A slot saved before a POST that never recorded its ID: never replay it, whatever else
   // would pause the withdrawal.

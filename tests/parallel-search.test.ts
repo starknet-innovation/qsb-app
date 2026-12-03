@@ -1772,6 +1772,51 @@ describe("store conflict recovery", () => {
     expect(mocks.status).not.toHaveBeenCalled();
   });
 
+  it("counts a paid POST as started before it is sent, not once it answers", async () => {
+    mocks.parallelism = 1;
+    await seed();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    // A Conflict raised while the POST is in flight: whatever the POST did, the tick is the operator's.
+    mocks.run.mockImplementationOnce(async () => { throw aborted(); });
+    await expect(tick(event)).rejects.toBeInstanceOf(Conflict);
+    expect(conflictLines(log)).toEqual([expect.objectContaining({ paidPostStarted: true, outcome: "operator" })]);
+  });
+
+  it("leaves superseded chunks it cancelled to pause the withdrawal when the next tick can't settle the hit", async () => {
+    await seed({ status: "searching", parallelSlots: [slot(0), slot(1), slot(2), slot(3)] });
+    // A full endpoint: the tick sends nothing new.
+    mocks.health.mockImplementation(async () => ({ jobs: { inQueue: 4, inProgress: 0 } }));
+    states.c2 = output("pinning", 2, [PIN]);
+    mocks.cpu.mockImplementation((input: { action: string }) =>
+      input.action === "export"
+        ? { problemBase64: "cHVibGlj", problemSha256: "b".repeat(64), packetJson: "{}" }
+        : { valid: true, sequence: pinned.sequence, locktime: pinned.locktime, candidate: PIN },
+    );
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    // The hit's save is refused after the superseded chunks were cancelled.
+    const refusal = refuseJobWrites((job) => job.solution !== undefined, 1);
+    const waiting = await tick(event);
+    expect(waiting).toMatchObject({ done: false, conflictRetries: 1 });
+    expect(mocks.cancel.mock.calls.map((c) => c[0]).sort()).toEqual(["c0", "c1", "c3"]);
+    expect(mocks.run).not.toHaveBeenCalled();
+    refusal.mockRestore();
+    expect(await saved()).toMatchObject({ status: "searching", stage: "pinning" });
+    expect(await saved()).not.toHaveProperty("solution");
+    // Next tick: the cancelled chunks read as stopped, and the hit's status read is rate limited.
+    states.c0 = states.c1 = states.c3 = { status: "CANCELLED" };
+    states.c2 = () => { throw new ProviderRateLimited(); };
+    await tick(waiting);
+    let job = await saved();
+    expect(job).toMatchObject({ status: "paused", error: expect.stringContaining("Compute interrupted"), stage: "pinning" });
+    expect(job.parallelSlots!.map((s) => s.runpodId)).toEqual(["c2"]);
+    // The paused drain CPU-checks and records the hit; nothing is sent.
+    states.c2 = output("pinning", 2, [PIN]);
+    await tick(event);
+    job = await saved();
+    expect(job).toMatchObject({ status: "paused", solution: pinned });
+    expect(mocks.run).not.toHaveBeenCalled();
+  });
+
   it("carries the reset of a chain check the refused tick passed", async () => {
     await seed({ status: "searching", parallelSlots: [slot(0)] });
     mocks.parallelism = 1;

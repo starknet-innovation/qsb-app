@@ -30,10 +30,13 @@ export const LOCAL_TICK_MS = handlerBudgets.coordinator * 1000;
  *
  * Provider calls a refused tick made aren't undone. In particular, cancellations of chunks a verified
  * hit superseded: the hit wasn't saved, so the next tick still sees them as current chunks of the old
- * stage. One it reads as cancelled before it settles the hit, if it then can't settle the hit in that
- * tick (no time, or its result unreadable), pauses the withdrawal as "Compute interrupted". The paused
- * drain then CPU-checks and records the hit, and the owner resumes. Nothing is resubmitted or credited
- * without a CPU check.
+ * stage. One it reads as cancelled before it settles the hit, if it then leaves the hit unsettled in
+ * that tick (readyToSettle refused it for lack of time or a deferred endpoint-image read, or the hit's
+ * status read was rate limited), pauses the withdrawal as "Compute interrupted". The paused drain then
+ * CPU-checks and records the hit, and the owner resumes. A cancelled chunk that a resume marked
+ * `retryOnStop` is dropped for a repeat of its range instead, as that resume allowed. A hit whose
+ * result can't be read fails the tick for an operator, as on any tick. Nothing is resubmitted, and
+ * nothing credited without a CPU check.
  */
 export const CONFLICT_RETRY_LIMIT = 3;
 const CONFLICT_WAIT_SECONDS = 5;
@@ -67,7 +70,7 @@ export async function handler(event: Event, request?: TickClock) {
     // check this tick passed still resets its failure count.
     return {
       ...event,
-      chainReadFailures: progress.chainReadFailures ?? chainReadFailures,
+      chainReadFailures: progress.chainChecked ? 0 : chainReadFailures,
       conflictRetries: conflictRetries + 1,
       polls: (event.polls ?? 0) + 1,
       done: false,
