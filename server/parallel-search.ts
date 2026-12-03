@@ -113,7 +113,8 @@ export type TickClock = { remainingMs(): number };
  * - `postStarted`: it has started a paid POST;
  * - `chainReadFailures`: the chain-read count its chain check reached, 0 once it passed, or the
  *   failure count it was saving a chain pause for;
- * - `chainWait`: it ended on a chain-read wait, without polling;
+ * - `chainWait`: it ended at its chain check without polling: on a chain-read wait, or with the
+ *   chain-provider pause it saved on a last failure;
  * - `fillSuppressed`: it reached the point of sending new paid work and, being the tick right after a
  *   conflict retry (`event.afterConflict`), sent none.
  */
