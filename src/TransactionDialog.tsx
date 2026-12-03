@@ -359,7 +359,7 @@ export default function TransactionDialog({
       return fundingFeeForRate(
         selected.map((p) => BigInt(p.value)),
         nestedPaymentAddress(wallet.address),
-        vault.scriptHex.length / 2,
+        (unlocked?.vault ?? vault).scriptHex.length / 2,
         parseBtc(amount),
         parseFeeRate(feeRate),
         serviceFeeChoice?.output.amount,
