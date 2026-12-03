@@ -164,6 +164,8 @@ class Subjects(unittest.TestCase):
     def policy(self, *members, role='roles/iam.workloadIdentityUser', **extra):
         return {'bindings': [{'role': role, 'members': list(members), **extra}], 'etag': 'x', 'version': 1}
 
+    POOL_PATH = POOL.removeprefix('iam.googleapis.com/')
+    PROVIDER = f'{POOL_PATH}/providers/qsb-app'
     PREFIX = 'repo:starknet-innovation@1/qsb-app@2'
     MAIN, ENV = ':ref:refs/heads/main', ':environment:qsb-deploy'
 
@@ -171,8 +173,8 @@ class Subjects(unittest.TestCase):
         return f'principal://{pool or self.POOL}/subject/{prefix}{suffix}'
 
     def test_one_subject_and_nothing_else_passes(self):
-        self.assertEqual(gd.single_subject(self.policy(self.subject(self.ENV)), self.ENV), self.PREFIX)
-        self.assertEqual(gd.single_subject(self.policy(self.subject(self.MAIN, 'repo:o/r')), self.MAIN), 'repo:o/r')
+        self.assertEqual(gd.single_subject(self.policy(self.subject(self.ENV)), self.POOL_PATH, self.ENV), self.PREFIX)
+        self.assertEqual(gd.single_subject(self.policy(self.subject(self.MAIN, 'repo:o/r')), self.POOL_PATH, self.MAIN), 'repo:o/r')
 
     def test_anything_wider_is_refused(self):
         subject = self.subject(self.MAIN)
@@ -196,11 +198,14 @@ class Subjects(unittest.TestCase):
         }
         for what, policy in wider.items():
             with self.subTest(what):
-                self.assertIsNone(gd.single_subject(policy, self.MAIN))
+                self.assertIsNone(gd.single_subject(policy, self.POOL_PATH, self.MAIN))
 
     def test_each_account_takes_its_own_subject_of_one_repository(self):
         plan, deploy = self.policy(self.subject(self.MAIN)), self.policy(self.subject(self.ENV))
-        self.assertTrue(gd.subjects_split(plan, deploy))
+        self.assertTrue(gd.subjects_split(self.PROVIDER, plan, deploy))
+        for provider in (None, '', self.POOL_PATH, self.PROVIDER.replace(NUMBER, NUMBER[::-1]),
+                         self.PROVIDER.replace('/github/', '/other/')):
+            self.assertFalse(gd.subjects_split(provider, plan, deploy))
         refused = {
             'swapped': (deploy, plan),
             'both the branch': (plan, plan),
@@ -213,7 +218,7 @@ class Subjects(unittest.TestCase):
         }
         for what, (p, d) in refused.items():
             with self.subTest(what):
-                self.assertFalse(gd.subjects_split(p, d))
+                self.assertFalse(gd.subjects_split(self.PROVIDER, p, d))
 
     def test_the_command_fails_without_naming_the_policy(self):
         with tempfile.TemporaryDirectory() as d:
@@ -221,6 +226,8 @@ class Subjects(unittest.TestCase):
             plan.write_text(json.dumps(self.policy(self.subject(self.MAIN))))
             deploy.write_text(json.dumps(self.policy(self.subject(self.ENV))))
             bad.write_text(json.dumps(self.policy(f'principalSet://{self.POOL}/attribute.repository/o/r')))
+            os.environ['QSB_WIF_PROVIDER'] = self.PROVIDER
+            self.addCleanup(os.environ.pop, 'QSB_WIF_PROVIDER', None)
             self.assertEqual(gd.main(['single-subject', str(plan), str(deploy)]), 0)
             for paths in ([plan, bad], [deploy, plan]):
                 out = io.StringIO()
