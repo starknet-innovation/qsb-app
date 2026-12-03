@@ -1,6 +1,7 @@
 """Offline checks that the deploy workflow's helpers never let identifying values into the public Actions log."""
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -19,11 +20,25 @@ SERVICE_URL = 'https://qsb-coordinator-abcdefghij-nw.a.run.app'
 LEAKS = [NUMBER, DEPLOY, 'alice@example.org', SERVICE_URL, 'github-pool']
 
 
+DIGEST_BEFORE, DIGEST_AFTER = 'a' * 64, 'b' * 64
+
+
+def settings(mainnet, operators, digest):
+    """The deploy_settings output (terraform/outputs.tf) for one side of a plan."""
+    return {'shown': {'network': 'mainnet', 'mainnet_enabled': mainnet, 'exact_submit_enabled': False,
+                      'owner_max_gpu_seconds': None, 'runpod_api_key_secret': 'qsb-runpod'},
+            'identifying': {'operator_members': {'count': operators, 'sha256': digest},
+                            'runpod_endpoint_id': {'count': 1, 'sha256': 'c' * 64},
+                            'grinder_image': {'count': 1, 'sha256': digest}}}
+
+
 def plan():
     return {
         'variables': {'mainnet_enabled': {'value': True}, 'exact_submit_enabled': {'value': False},
                       'network': {'value': 'mainnet'}, 'runpod_api_key_secret': {'value': 'qsb-runpod'},
                       'runpod_endpoint_id': {'value': ENDPOINT}, 'operator_members': {'value': [OPERATOR]}},
+        'output_changes': {'deploy_settings': {'actions': ['update'], 'before': settings(False, 1, DIGEST_BEFORE),
+                                               'after': settings(True, 2, DIGEST_AFTER), 'after_unknown': False}},
         'resource_changes': [
             {'address': 'google_cloud_run_v2_service.app["api"]', 'mode': 'managed', 'type': 'google_cloud_run_v2_service',
              'change': {'actions': ['update'],
@@ -113,6 +128,13 @@ class ProviderErrors(unittest.TestCase):
             masked = {l.removeprefix('::add-mask::') for l in gd.output_masks(path)}
         self.assertEqual(masked, {'203.0.113.10', 'qsb-app-web', 'https://qsbvault.app'})
 
+    def test_shown_settings_stay_readable_and_identifying_digests_are_masked(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d, 'outputs.json')
+            path.write_text(json.dumps({'deploy_settings': {'value': settings(True, 1, DIGEST_AFTER)}}))
+            masked = {l.removeprefix('::add-mask::') for l in gd.output_masks(path)}
+        self.assertEqual(masked, {DIGEST_AFTER, 'c' * 64})
+
 
 class Summary(unittest.TestCase):
     def setUp(self):
@@ -124,12 +146,47 @@ class Summary(unittest.TestCase):
         self.assertIn('`template[0].containers[0].env[0].value`', self.out)
         self.assertIn('`update_time`', self.out)
 
-    def test_switches_are_shown_and_other_variables_are_not(self):
-        self.assertIn('| `mainnet_enabled` | `true` |', self.out)
-        self.assertIn('| `exact_submit_enabled` | `false` |', self.out)
-        self.assertNotIn('runpod_api_key_secret', self.out)
-        self.assertNotIn('runpod_endpoint_id', self.out)
-        self.assertNotIn('operator_members', self.out)
+    def test_every_setting_is_shown_as_applied_and_as_planned(self):
+        self.assertIn('| `mainnet_enabled` | `false` | `true` | **changed** |', self.out)
+        self.assertIn('| `exact_submit_enabled` | `false` | `false` |  |', self.out)
+        self.assertIn('| `owner_max_gpu_seconds` | `null` | `null` |  |', self.out)
+        self.assertIn('| `runpod_api_key_secret` | `"qsb-runpod"` | `"qsb-runpod"` |  |', self.out)
+
+    def test_identifying_settings_show_a_count_and_whether_they_changed_never_a_value_or_digest(self):
+        self.assertIn('| `operator_members` | 1 value | 2 values | **changed** |', self.out)
+        # The same count, another value: a swapped grinder image is still flagged.
+        self.assertIn('| `grinder_image` | 1 value | 1 value | **changed** |', self.out)
+        self.assertIn('| `runpod_endpoint_id` | 1 value | 1 value |  |', self.out)
+        for digest in (DIGEST_BEFORE, DIGEST_AFTER, 'c' * 64):
+            self.assertNotIn(digest, self.out)
+
+    def test_changed_settings_are_named_above_the_table(self):
+        self.assertIn('**Settings that change: `mainnet_enabled`, `grinder_image`, `operator_members`. '
+                      'Check each against the tfvars you meant to deploy before approving.**', self.out)
+        unchanged = plan()
+        unchanged['output_changes']['deploy_settings']['after'] = settings(False, 1, DIGEST_BEFORE)
+        self.assertNotIn('Settings that change', gd.summary(unchanged))
+
+    def test_a_setting_with_no_earlier_record_counts_as_changed(self):
+        first = plan()
+        first['output_changes']['deploy_settings']['before'] = None
+        out = gd.summary(first)
+        self.assertIn('| `mainnet_enabled` | not recorded | `true` | **changed** |', out)
+        self.assertIn('| `operator_members` | not recorded | 2 values | **changed** |', out)
+
+    def test_a_plan_without_the_settings_output_says_not_to_approve(self):
+        self.assertIn("**This plan records no settings: don't approve it.**", gd.summary({'resource_changes': []}))
+
+    def test_the_settings_output_covers_every_variable(self):
+        terraform = Path(__file__).resolve().parents[1]
+        variables = set(re.findall(r'^variable "([a-z_]+)"', (terraform / 'variables.tf').read_text(), re.M))
+        output = (terraform / 'outputs.tf').read_text().split('output "deploy_settings"')[1]
+        recorded = set(re.findall(r'^\s+([a-z_]+)\s+= ', output, re.M)) - {'value', 'shown', 'identifying'}
+        # Set by the deploy itself (shown as the commit and the pushed image) or only by tests.
+        self.assertEqual(variables - recorded, {'source_commit', 'app_image', 'build_manifest_path'})
+        self.assertLessEqual(recorded, variables)
+        for name in recorded:
+            self.assertIn(f'var.{name}', output)
 
     def test_label_only_updates_and_replacements(self):
         self.assertIn('Labels only: 1 × `google_firestore_database`.', self.out)
@@ -141,7 +198,7 @@ class Summary(unittest.TestCase):
         self.assertNotIn('google_iam_role', self.out)
 
     def test_no_changes(self):
-        self.assertIn('No changes.', gd.summary({'resource_changes': [], 'variables': {}}))
+        self.assertIn('No changes.', gd.summary({'resource_changes': []}))
 
 
 class Approval(unittest.TestCase):

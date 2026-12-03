@@ -39,9 +39,10 @@ PATTERNS = [
                 r'putting|setting|flattening|expanding|importing|finding|refreshing)\b[^()\n]{0,80}?)\([^)\s]{6,}\)', re.I),
      r'\1(<id>)'),
 ]
-# Values of these variables are shown in the summary; they're public (the app's /api/config serves them).
-SWITCHES = ['network', 'mainnet_enabled', 'exact_submit_enabled', 'api_keys_enabled',
-            'webhook_dispatcher_enabled']
+# The output that records every tfvars setting as last applied (terraform/outputs.tf). The summary compares the plan's
+# with it. Its `shown` values are public or name nothing; its `identifying` ones appear only as a count and a digest,
+# and the digest is never printed.
+SETTINGS = 'deploy_settings'
 MAX_ERROR_LINES = 60
 ENVIRONMENT = 'qsb-deploy'
 
@@ -98,8 +99,11 @@ def masks(tfvars_path):
 def output_masks(outputs_path):
     """Every string output: IDs such as the API's don't look identifying, so none are left to chance."""
     outputs = json.loads(Path(outputs_path).read_text())
-    return record(sorted({v for name, o in outputs.items() if name != 'source_commit'
-                          for v in strings(o.get('value')) if len(v) >= 6}))
+    values = {name: o.get('value') for name, o in outputs.items() if name != 'source_commit'}
+    # The settings the summary shows stay readable; the digests of the ones it doesn't are masked like the rest.
+    if isinstance(values.get(SETTINGS), dict):
+        values[SETTINGS] = values[SETTINGS].get('identifying')
+    return record(sorted({v for value in values.values() for v in strings(value) if len(v) >= 6}))
 
 
 def error_excerpt(output):
@@ -165,6 +169,40 @@ def action_name(actions):
     return actions[0] if len(actions) == 1 else '+'.join(actions)
 
 
+def settings_rows(change):
+    """The settings table's rows and the names that change, from the plan's change to the settings output: what the
+    last apply recorded against what this plan would. A setting with no earlier record counts as changed."""
+    change = change or {}
+    before, after = change.get('before') or {}, change.get('after') or {}
+    rows, changed = [], []
+
+    def row(name, was, now, differs):
+        rows.append(f'| `{name}` | {was} | {now} | {"**changed**" if differs else ""} |')
+        if differs:
+            changed.append(name)
+
+    def group(side, key):
+        return side.get(key) if isinstance(side.get(key), dict) else {}
+
+    shown_before, shown_after = group(before, 'shown'), group(after, 'shown')
+    for name in sorted(set(shown_before) | set(shown_after)):
+        was = f'`{json.dumps(shown_before[name])}`' if name in shown_before else 'not recorded'
+        now = f'`{json.dumps(shown_after[name])}`' if name in shown_after else 'removed'
+        row(name, was, now, name not in shown_before or name not in shown_after
+            or shown_before[name] != shown_after[name])
+    hidden_before, hidden_after = group(before, 'identifying'), group(after, 'identifying')
+
+    def count(entry):
+        n = entry.get('count')
+        return f'{n} value' + ('' if n == 1 else 's')
+
+    for name in sorted(set(hidden_before) | set(hidden_after)):
+        was = count(hidden_before[name]) if name in hidden_before else 'not recorded'
+        now = count(hidden_after[name]) if name in hidden_after else 'removed'
+        row(name, was, now, hidden_before.get(name) != hidden_after.get(name))
+    return rows, changed
+
+
 def summary(plan, commit='', plan_digest=''):
     rows, label_only, counts = [], Counter(), Counter()
     for rc in plan.get('resource_changes', []):
@@ -184,7 +222,7 @@ def summary(plan, commit='', plan_digest=''):
                 continue
         shown = ', '.join(f'`{p}`' for p in paths[:8]) + (f' and {len(paths) - 8} more' if len(paths) > 8 else '')
         rows.append(f'| `{rc["address"]}` | {action} | {shown} |')
-    variables = plan.get('variables', {})
+    settings, settings_changed = settings_rows((plan.get('output_changes') or {}).get(SETTINGS))
     out = ['## App stack plan', '']
     if commit:
         out.append(f'Commit `{commit}`' + (f', plan sha256 `{plan_digest}`' if plan_digest else '') + '.')
@@ -192,8 +230,13 @@ def summary(plan, commit='', plan_digest=''):
     out.append(', '.join(f'{n} {a}' for a, n in sorted(counts.items()) if a != 'no-op') or 'No changes.')
     if counts['delete'] or counts['replace']:
         out += ['', f'**{counts["delete"]} destroyed and {counts["replace"]} replaced: check these before approving.**']
-    out += ['', '| Setting | Value |', '| --- | --- |']
-    out += [f'| `{k}` | `{json.dumps(variables[k]["value"])}` |' for k in SWITCHES if k in variables]
+    if settings_changed:
+        out += ['', '**Settings that change: ' + ', '.join(f'`{n}`' for n in settings_changed) +
+                '. Check each against the tfvars you meant to deploy before approving.**']
+    if settings:
+        out += ['', '| Setting | Applied now | This plan | |', '| --- | --- | --- | --- |', *settings]
+    else:
+        out += ['', '**This plan records no settings: don\'t approve it.**']
     if rows:
         out += ['', '| Resource | Action | Changed attributes |', '| --- | --- | --- |', *rows]
     if label_only:
