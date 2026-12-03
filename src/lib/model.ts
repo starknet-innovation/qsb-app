@@ -230,7 +230,11 @@ export type Job = {
   gpuPriceReadAt?: string;
   /** That cap in GPU seconds, frozen with the price: every paid submission's reservation is checked against it. */
   gpuCapSeconds?: number;
-  /** The grinder image (`QSB_GRINDER_IMAGE`, by digest) of the first paid submission. Every later one needs the same. */
+  /**
+   * The grinder image (`QSB_GRINDER_IMAGE`, by digest) the withdrawal's paid work runs on. Recorded at the first
+   * paid submission, and changed only by an operator re-pin (server/repin-grinder-image.ts), whose `REPIN#` audit
+   * row keeps the old image. Every paid submission needs the deployment to serve it.
+   */
   grinderImage?: string;
   /** The grinder binary's sha256 the first completed unit reported. Every later unit must report the same. */
   grinderSha256?: string;
@@ -243,8 +247,9 @@ export type Job = {
    */
   reviewHeld?: true;
   /**
-   * Set with the pause when the endpoint's grinder image differs from `grinderImage`. Never cleared:
-   * a chunk drained after it is credited only on a binary `grinderSha256` recorded before.
+   * Set with the pause when the endpoint's grinder image differs from `grinderImage`. A chunk drained
+   * after it is credited only on a binary `grinderSha256` recorded before. The app never clears it; only
+   * an operator re-pin does, and only once no chunk is left on the job and no GPU result was recorded.
    */
   grinderImageChanged?: true;
   txid?: string;

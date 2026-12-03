@@ -205,6 +205,13 @@ describe("re-pinning a withdrawal whose old image produced nothing", () => {
     ["a chunk with a provider ID", { parallelSlots: [chunk({ runpodId: "provider-1" })] }, "SubmissionsInFlight"],
     ["a chunk held for review", { parallelSlots: [chunk({ runpodId: "provider-1", heldForReview: true })] }, "SubmissionsInFlight"],
     ["a chunk without a provider ID", { parallelSlots: [chunk()] }, "SubmissionsInFlight"],
+    // A single-submission row carries no request identity: it reads as retired provider work.
+    ["a single-submission provider ID", { parallelSlots: undefined, runpodId: "provider-1" }, "RetiredProviderWork"],
+    ["a single-submission AWS Batch identity", {
+      parallelSlots: undefined,
+      batchSubmission: { jobName: "j", inputSha256: "a".repeat(64), inputKey: "k", queue: "q", definition: "d" },
+    }, "SubmissionsInFlight"],
+    ["a single-submission provider ID beside an empty slot list", { runpodId: "provider-1" }, "SubmissionsInFlight"],
     ["another compute provider", { computeProvider: "aws-batch" }, "ComputeProviderMismatch"],
     ["no compute provider", { computeProvider: undefined }, "ComputeProviderMismatch"],
     ["a recorded grinder binary", { grinderSha256: "d".repeat(64) }, "GpuResultRecorded"],
@@ -336,7 +343,7 @@ describe("the CLI", () => {
     ["QSB_GRINDER_COMMIT", "GrinderCommitRequired"],
     ["QSB_GRINDER_IMAGE", "GrinderImageRequired"],
     ["QSB_NETWORK", "QsbNetworkRequired"],
-  ])("refuses without %s before any import or read", async (name, reason) => {
+  ])("refuses without %s, before reading or writing any record", async (name, reason) => {
     for (const [k, v] of Object.entries(env)) vi.stubEnv(k, k === name ? "" : v);
     await seed();
     const saved = rows();
