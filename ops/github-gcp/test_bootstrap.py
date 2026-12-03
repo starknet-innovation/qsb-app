@@ -86,6 +86,9 @@ class Bootstrap(unittest.TestCase):
                      f"'{REPO}/.github/workflows/gcp-auth.yml@refs/heads/main'"):
             self.assertIn(part, condition)
         self.assertEqual(condition.count('.github/workflows/'), 2)
+        # Direct (not reusable) workflows: GitHub's workflow_ref claim names their file.
+        self.assertIn('assertion.workflow_ref in [', condition)
+        self.assertNotIn('job_workflow_ref', condition)
         binding = next(c for c in plan('987654321012') if c[1:4] == ['iam', 'service-accounts', 'add-iam-policy-binding'])
         self.assertEqual(binding[4], SA)
         self.assertEqual(flag(binding, '--role'), 'roles/iam.workloadIdentityUser')

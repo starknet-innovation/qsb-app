@@ -89,10 +89,11 @@ def grantable(project):
 
 def attribute_condition(repository, repository_id):
     """GitHub's OIDC token for this repository's main branch and these workflows only. The numeric ID keeps a
-    repository later created under the same name out."""
+    repository later created under the same name out. workflow_ref names the workflow file the run started from;
+    GitHub documents job_workflow_ref only for jobs that call a reusable workflow, and these jobs don't."""
     refs = ', '.join(f"'{repository}/.github/workflows/{w}@refs/heads/main'" for w in WORKFLOWS)
     return (f"assertion.repository == '{repository}' && assertion.repository_id == '{repository_id}' && "
-            f"assertion.ref == 'refs/heads/main' && assertion.job_workflow_ref in [{refs}]")
+            f"assertion.ref == 'refs/heads/main' && assertion.workflow_ref in [{refs}]")
 
 
 # Stands for the file main() writes iam_condition() to: gcloud's --condition splits its value at commas.
@@ -163,6 +164,7 @@ def run(command, runner=subprocess.run, sleep=time.sleep):
         if attempt == ATTEMPTS or not PROPAGATION.search(result.stderr or ''):
             return result.stderr or f'exit status {result.returncode}'
         sleep(WAIT_SECONDS)
+    return None
 
 
 def main():
