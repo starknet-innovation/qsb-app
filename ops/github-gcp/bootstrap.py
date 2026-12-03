@@ -12,6 +12,7 @@ bucket already exists. It prints no secret and adds no secret version: an operat
 import argparse
 import json
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -98,7 +99,7 @@ PLAN_ROLE = {
 }
 
 
-def check(project, region, repository, repository_id, subject_prefix=None):
+def check(project, region, repository, repository_id, subject_prefix):
     if not re.fullmatch(r'[a-z][a-z0-9-]{4,28}[a-z0-9]', project):
         raise SystemExit('The project is a Google Cloud project ID.')
     if not re.fullmatch(r'[a-z]+-[a-z]+[0-9]', region):
@@ -107,12 +108,11 @@ def check(project, region, repository, repository_id, subject_prefix=None):
         raise SystemExit('The repository is owner/name.')
     if not re.fullmatch(r'[0-9]+', repository_id):
         raise SystemExit('The repository ID is GitHub\'s numeric ID (gh api repos/<owner>/<name> --jq .id).')
-    if subject_prefix is not None:
-        # repo:<owner>/<name>, or with GitHub's immutable IDs repo:<owner>@<owner-id>/<name>@<repository-id>.
-        owner, name = repository.split('/')
-        if not re.fullmatch(rf'repo:{re.escape(owner)}(@[0-9]+)?/{re.escape(name)}(@{repository_id})?', subject_prefix):
-            raise SystemExit('The subject prefix is this repository\'s sub_claim_prefix '
-                             '(gh api repos/<owner>/<name>/actions/oidc/customization/sub --jq .sub_claim_prefix).')
+    # repo:<owner>/<name>, or with GitHub's immutable IDs repo:<owner>@<owner-id>/<name>@<repository-id>.
+    owner, name = repository.split('/')
+    if not re.fullmatch(rf'repo:{re.escape(owner)}(@[0-9]+)?/{re.escape(name)}(@{repository_id})?', subject_prefix):
+        raise SystemExit('The subject prefix is this repository\'s sub_claim_prefix '
+                         '(gh api repos/<owner>/<name>/actions/oidc/customization/sub --jq .sub_claim_prefix).')
 
 
 def custom_roles():
@@ -253,7 +253,7 @@ def main():
         raise SystemExit('Commit and push the clean checkout before bootstrap')
     commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
     plan = commands(a.project, a.region, a.repository, a.repository_id, a.subject_prefix)
-    print(json.dumps({'commit': commit, 'commands': [' '.join(c) for c in plan],
+    print(json.dumps({'commit': commit, 'commands': [shlex.join(c) for c in plan],
                       'condition': iam_condition(a.project), 'apply': a.apply}, indent=2), flush=True)
     if not a.apply:
         return

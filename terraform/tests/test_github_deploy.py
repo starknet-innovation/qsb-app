@@ -164,40 +164,71 @@ class Subjects(unittest.TestCase):
     def policy(self, *members, role='roles/iam.workloadIdentityUser', **extra):
         return {'bindings': [{'role': role, 'members': list(members), **extra}], 'etag': 'x', 'version': 1}
 
+    PREFIX = 'repo:starknet-innovation@1/qsb-app@2'
+    MAIN, ENV = ':ref:refs/heads/main', ':environment:qsb-deploy'
+
+    def subject(self, suffix, prefix=PREFIX, pool=None):
+        return f'principal://{pool or self.POOL}/subject/{prefix}{suffix}'
+
     def test_one_subject_and_nothing_else_passes(self):
-        subject = f'principal://{self.POOL}/subject/repo:starknet-innovation@1/qsb-app@2:environment:qsb-deploy'
-        self.assertTrue(gd.single_subject(self.policy(subject)))
+        self.assertEqual(gd.single_subject(self.policy(self.subject(self.ENV)), self.ENV), self.PREFIX)
+        self.assertEqual(gd.single_subject(self.policy(self.subject(self.MAIN, 'repo:o/r')), self.MAIN), 'repo:o/r')
 
     def test_anything_wider_is_refused(self):
-        subject = f'principal://{self.POOL}/subject/repo:o/r:ref:refs/heads/main'
+        subject = self.subject(self.MAIN)
         repository = f'principalSet://{self.POOL}/attribute.repository/starknet-innovation/qsb-app'
         wider = {
             'a whole repository': self.policy(repository),
             'a whole pool': self.policy(f'principalSet://{self.POOL}/*'),
-            'a second subject': self.policy(subject, subject + '2'),
+            'a second subject': self.policy(subject, self.subject(self.MAIN, 'repo:o/r')),
             'a repository beside the subject': self.policy(subject, repository),
             'a user': self.policy('user:alice@example.org'),
             'another role': self.policy(subject, role='roles/iam.serviceAccountTokenCreator'),
             'a second binding': {'bindings': self.policy(subject)['bindings'] + self.policy(
                 'user:alice@example.org', role='roles/iam.serviceAccountTokenCreator')['bindings']},
             'a condition': self.policy(subject, condition={'expression': 'true'}),
+            'another pool': self.policy(self.subject(self.MAIN, pool=self.POOL + '2')),
+            'the environment\'s subject': self.policy(self.subject(self.ENV)),
+            'a longer subject': self.policy(subject + '2'),
+            'another branch': self.policy(self.subject(':ref:refs/heads/other:ref:refs/heads/main')),
             'no binding': {'etag': 'x'},
             'nothing': None,
         }
         for what, policy in wider.items():
             with self.subTest(what):
-                self.assertFalse(gd.single_subject(policy))
+                self.assertIsNone(gd.single_subject(policy, self.MAIN))
 
-    def test_the_command_fails_on_any_wider_policy_without_naming_it(self):
+    def test_each_account_takes_its_own_subject_of_one_repository(self):
+        plan, deploy = self.policy(self.subject(self.MAIN)), self.policy(self.subject(self.ENV))
+        self.assertTrue(gd.subjects_split(plan, deploy))
+        refused = {
+            'swapped': (deploy, plan),
+            'both the branch': (plan, plan),
+            'both the environment': (deploy, deploy),
+            'another repository\'s environment': (plan, self.policy(self.subject(self.ENV, 'repo:o/r'))),
+            'another environment': (plan, self.policy(self.subject(':environment:other'))),
+            'a wide deploy': (plan, self.policy(f'principalSet://{self.POOL}/*')),
+            'a wide plan': (self.policy(f'principalSet://{self.POOL}/*'), deploy),
+            'no policies': (None, None),
+        }
+        for what, (p, d) in refused.items():
+            with self.subTest(what):
+                self.assertFalse(gd.subjects_split(p, d))
+
+    def test_the_command_fails_without_naming_the_policy(self):
         with tempfile.TemporaryDirectory() as d:
-            good, bad = Path(d, 'good.json'), Path(d, 'bad.json')
-            good.write_text(json.dumps(self.policy(f'principal://{self.POOL}/subject/repo:o/r:ref:refs/heads/main')))
+            plan, deploy, bad = Path(d, 'plan.json'), Path(d, 'deploy.json'), Path(d, 'bad.json')
+            plan.write_text(json.dumps(self.policy(self.subject(self.MAIN))))
+            deploy.write_text(json.dumps(self.policy(self.subject(self.ENV))))
             bad.write_text(json.dumps(self.policy(f'principalSet://{self.POOL}/attribute.repository/o/r')))
-            self.assertEqual(gd.main(['single-subject', str(good)]), 0)
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                self.assertEqual(gd.main(['single-subject', str(good), str(bad)]), 1)
-            self.assertNotIn(NUMBER, out.getvalue())
+            self.assertEqual(gd.main(['single-subject', str(plan), str(deploy)]), 0)
+            for paths in ([plan, bad], [deploy, plan]):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(gd.main(['single-subject', *map(str, paths)]), 1)
+                self.assertNotIn(NUMBER, out.getvalue())
+            with self.assertRaises(SystemExit):
+                gd.main(['single-subject', str(plan)])
 
     def test_a_tokens_subject_is_read_from_its_payload(self):
         payload = base64.urlsafe_b64encode(json.dumps({'sub': 'repo:o@1/r@2:environment:qsb-deploy'}).encode())

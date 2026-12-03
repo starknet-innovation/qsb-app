@@ -1,5 +1,5 @@
 name: Deploy the app stack
-# Plans every push to main as qsb-plan, which can change nothing, then applies that exact plan as qsb-deploy once a
+# Plans every push to main as qsb-plan, which can change nothing in the stack, then applies that exact plan as qsb-deploy once a
 # reviewer approves the apply job on the qsb-deploy environment: only a job GitHub started for that environment can
 # use qsb-deploy (ops/github-gcp/bootstrap.py). See "Deploy from GitHub" in terraform/README.md. The repository is
 # public, so its logs and step summaries are too: raw Terraform and gcloud output never reaches them
@@ -164,8 +164,9 @@ jobs:
           [[ "$QSB_SERVICE_ACCOUNT" == qsb-plan@qsb-app.iam.gserviceaccount.com ]] || { echo "That isn't qsb-plan."; exit 1; }
           echo "Using qsb-plan."
       # The approval is an IAM boundary only while qsb-deploy takes the environment's subject alone and qsb-plan the
-      # branch's: a binding for the whole repository or pool would let this job, unapproved, use qsb-deploy.
-      - name: Check each service account admits one subject
+      # branch's: a binding for the whole repository or pool, or the branch's subject on qsb-deploy, would let this
+      # job, unapproved, use qsb-deploy. This reads the two accounts' own policies, not a grant on the whole project.
+      - name: Check each service account admits its one subject
         run: |
           d=terraform/scripts/github_deploy.py
           for sa in qsb-plan qsb-deploy; do

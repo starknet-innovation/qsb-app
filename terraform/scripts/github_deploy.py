@@ -12,7 +12,9 @@ state bucket.
   redact                           redact stdin to stdout
   require-approver                 fail unless the qsb-deploy environment requires a reviewer
   subject                          print the subject of this job's GitHub OIDC token, which names nothing private
-  single-subject POLICY_JSON...    fail unless each service account IAM policy admits one workload identity subject
+  single-subject PLAN_POLICY_JSON DEPLOY_POLICY_JSON
+                                   fail unless qsb-plan's IAM policy admits only the main branch's workload identity
+                                   subject and qsb-deploy's only the qsb-deploy environment's
 """
 import base64
 import json
@@ -243,15 +245,24 @@ def subject():
     return 0
 
 
-def single_subject(policy):
-    """Whether a service account's IAM policy lets exactly one federated subject impersonate it, and nothing else:
-    no set of principals (a whole repository or pool), no other member, no other role."""
+def single_subject(policy, suffix):
+    """The prefix of the one federated subject a service account's IAM policy lets impersonate it, or None unless
+    that is all the policy holds: one subject of the github pool ending in `suffix`, no set of principals (a whole
+    repository or pool), no other member, no other role."""
     bindings = (policy or {}).get('bindings') or []
     members = [m for b in bindings for m in b.get('members') or []]
-    return (len(bindings) == 1 and bindings[0].get('role') == 'roles/iam.workloadIdentityUser'
-            and 'condition' not in bindings[0] and len(members) == 1
-            and bool(re.fullmatch(r'principal://iam\.googleapis\.com/projects/\d+/locations/global/'
-                                  r'workloadIdentityPools/[^/]+/subject/.+', members[0])))
+    if (len(bindings) != 1 or bindings[0].get('role') != 'roles/iam.workloadIdentityUser'
+            or 'condition' in bindings[0] or len(members) != 1):
+        return None
+    match = re.fullmatch(r'principal://iam\.googleapis\.com/projects/\d+/locations/global/'
+                         r'workloadIdentityPools/github/subject/(repo:[^:]+)' + re.escape(suffix), members[0])
+    return match and match[1]
+
+
+def subjects_split(plan_policy, deploy_policy):
+    """Whether qsb-plan admits only this repository's main branch and qsb-deploy only its qsb-deploy environment."""
+    plan = single_subject(plan_policy, ':ref:refs/heads/main')
+    return bool(plan) and plan == single_subject(deploy_policy, f':environment:{ENVIRONMENT}')
 
 
 def main(argv):
@@ -277,11 +288,11 @@ def main(argv):
         return require_approver()
     if argv == ['subject']:
         return subject()
-    if argv[:1] == ['single-subject'] and len(argv) > 1:
-        if all(single_subject(json.loads(Path(path).read_text())) for path in argv[1:]):
+    if argv[:1] == ['single-subject'] and len(argv) == 3:
+        if subjects_split(*(json.loads(Path(path).read_text()) for path in argv[1:])):
             return 0
-        print('A deploy service account can be impersonated by more than its one workload identity subject. '
-              'See ops/github-gcp/README.md.')
+        print('qsb-plan must admit only the main branch\'s workload identity subject and qsb-deploy only the '
+              'qsb-deploy environment\'s. See ops/github-gcp/README.md.')
         return 1
     if argv == ['redact']:
         sys.stdout.write(redact(sys.stdin.read()))
