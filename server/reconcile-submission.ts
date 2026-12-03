@@ -23,7 +23,8 @@ export class ReconciliationError extends Error {
     this.name = "ReconciliationError";
   }
 }
-const evidence = z
+/** An operator identifier or public evidence reference, as audit rows record them. */
+export const auditText = z
   .string()
   .min(1)
   .max(500)
@@ -33,8 +34,8 @@ export const reconciliationDecisionSchema = z.discriminatedUnion("kind", [
     .object({
       kind: z.literal("provider-id"),
       providerId: z.string().regex(/^[a-zA-Z0-9_-]+$/),
-      operator: evidence,
-      evidence,
+      operator: auditText,
+      evidence: auditText,
     })
     .strict(),
   z
@@ -42,8 +43,8 @@ export const reconciliationDecisionSchema = z.discriminatedUnion("kind", [
       kind: z.literal("not-submitted"),
       reason: z.enum(["rejected-before-acceptance", "ttl-expired"]),
       httpStatus: z.number().int().min(400).max(499).optional(),
-      operator: evidence,
-      evidence,
+      operator: auditText,
+      evidence: auditText,
     })
     .strict()
     .superRefine((decision, ctx) => {

@@ -75,6 +75,8 @@ const MAX_RESPONSE_BYTES = 600_000;
 // server/grinder-identifiers.json is the one source of both patterns (Terraform and the plan check read it too).
 const ENDPOINT_ID = new RegExp(grinderIdentifiers.endpointIdPattern);
 const IMAGE = new RegExp(grinderIdentifiers.grinderImagePattern);
+/** Whether `image` is a grinder image reference by digest, as the deployment's QSB_GRINDER_IMAGE must be. */
+export const isGrinderImage = (image: string) => IMAGE.test(image);
 const JOB_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const API_KEY = /^[\x21-\x7e]{16,512}$/;
 const STATES = ["IN_QUEUE", "IN_PROGRESS", "COMPLETED", "FAILED", "CANCELLED", "TIMED_OUT"] as const;
@@ -158,7 +160,7 @@ export class RunpodServerless implements ComputeProvider {
     private fetcher: Fetch = fetch,
     private now: () => number = Date.now,
   ) {
-    if (!ENDPOINT_ID.test(endpointId) || !IMAGE.test(image))
+    if (!ENDPOINT_ID.test(endpointId) || !isGrinderImage(image))
       throw new Error("ComputeConfigurationRequired");
   }
 

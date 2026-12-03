@@ -148,7 +148,8 @@ export type WithdrawalEvent =
   | { type: "confirmed" }
   | { type: "demote_confirmed" }
   | { type: "reconcile_provider"; recorded: boolean; hold: boolean }
-  | { type: "reconcile_absent" };
+  | { type: "reconcile_absent" }
+  | { type: "grinder_repinned" };
 
 /** Re-read `status` after a transition. A local `===` check narrows it and hides later writes. */
 export function readStatus(job: { status: JobStatus }): JobStatus {
@@ -556,6 +557,23 @@ export function applyWithdrawal(job: WithdrawalRecord, event: WithdrawalEvent): 
         job.oneSubmissionAllowed = true;
         if (job.status === "paused") job.phase = phasePaused(job, legacyCause(job));
       }
+      break;
+    }
+    case "grinder_repinned": {
+      // An operator re-pinned a withdrawal whose old image produced nothing it relies on
+      // (server/repin-grinder-image.ts). The image hold goes; every other cause stays as it was.
+      const phase = withdrawalPhase(job);
+      if (phase.status !== "paused") break;
+      const { cause } = phase;
+      delete job.grinderImageChanged;
+      if (job.error?.includes(GRINDER_IMAGE_CHANGED))
+        job.error = job.error.replace(GRINDER_IMAGE_CHANGED, COMPUTE_INTERRUPTED);
+      job.phase = phasePaused(
+        job,
+        cause.kind === "grinder_image"
+          ? { kind: "compute_interrupted", unknownSubmission: false, operatorReview: false }
+          : cause,
+      );
       break;
     }
     default: {

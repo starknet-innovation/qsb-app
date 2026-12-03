@@ -7127,7 +7127,7 @@
             "maximum": 9007199254740991
           },
           "grinderImage": {
-            "description": "The grinder image, by digest, the withdrawal's first paid GPU submission ran on. Every later submission needs the deployment to serve the same image; otherwise the withdrawal pauses with nothing submitted.",
+            "description": "The grinder image, by digest, the withdrawal's paid GPU work runs on: recorded at its first paid submission, and changed only by an operator re-pin, whose audit record keeps the old image. Every paid submission needs the deployment to serve this image; otherwise the withdrawal pauses with nothing submitted.",
             "type": "string"
           },
           "grinderSha256": {

@@ -179,6 +179,45 @@ describe("withdrawal phase", () => {
     expect(absent.phase).toMatchObject({ cause: { unknownSubmission: true } });
   });
 
+  it("clears the image hold on an operator re-pin, leaving an ordinary resumable pause", () => {
+    const held = job({ status: "paused", error: GRINDER_IMAGE_CHANGED, grinderImageChanged: true });
+    expect(resumeRefusal(held)).toBe("operator_review_required");
+    applyWithdrawal(held, { type: "grinder_repinned" });
+    expect(held).toMatchObject({
+      status: "paused",
+      error: COMPUTE_INTERRUPTED,
+      phase: { status: "paused", cause: { kind: "compute_interrupted", unknownSubmission: false, operatorReview: false } },
+    });
+    expect(held.grinderImageChanged).toBeUndefined();
+    expect(resumeRefusal(held)).toBeUndefined();
+
+    // Another cause keeps its kind; only the image sentence is replaced.
+    const blocked = job({
+      status: "paused",
+      error: `${MAINNET_DISABLED} ${GRINDER_IMAGE_CHANGED}`,
+      grinderImageChanged: true,
+      phase: { status: "paused", cause: { kind: "deployment_blocked", which: "mainnet", unknownSubmission: false, operatorReview: true } },
+    });
+    applyWithdrawal(blocked, { type: "grinder_repinned" });
+    expect(blocked).toMatchObject({
+      error: `${MAINNET_DISABLED} ${COMPUTE_INTERRUPTED}`,
+      phase: { status: "paused", cause: { kind: "deployment_blocked", which: "mainnet", operatorReview: false } },
+    });
+
+    // A review or unknown submission still holds resume.
+    const reviewed = job({ status: "paused", error: REVIEW, reviewHeld: true, grinderImageChanged: true });
+    applyWithdrawal(reviewed, { type: "grinder_repinned" });
+    expect(resumeRefusal(reviewed)).toBe("operator_review_required");
+    const unknown = job({ status: "paused", error: UNKNOWN_SUBMISSION, grinderImageChanged: true });
+    applyWithdrawal(unknown, { type: "grinder_repinned" });
+    expect(resumeRefusal(unknown)).toBe("reconcile_required");
+
+    // Only a paused withdrawal changes.
+    const searching = job({ status: "searching", grinderImageChanged: true });
+    expect(applyWithdrawal(searching, { type: "grinder_repinned" })).toBe(false);
+    expect(searching.grinderImageChanged).toBe(true);
+  });
+
   it("pauses on an exhausted range with the operator sentence", () => {
     const exhausted = job({ status: "queued", stage: "round1" });
     applyWithdrawal(exhausted, { type: "range_exhausted" });
