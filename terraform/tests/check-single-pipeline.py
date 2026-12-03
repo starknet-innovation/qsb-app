@@ -373,6 +373,7 @@ def validate(rows, expanded):
     for key, field in GPU_ENV.items():
         require(coordinator.get(key) == str(GPU_SPEND[field]), f'{key} must be server/gpu-spend.json {field}')
     require(1 <= GPU_SPEND['workersMax'] <= 30 and GPU_SPEND['workersMin'] == 0 and 0 < GPU_SPEND['maxJobUsd'] <= 100
+            and GPU_SPEND['maxJobUsd'] <= GPU_SPEND['maxRaisedJobUsd'] <= 300
             and GPU_SPEND['minUsdPerGpuHour'] > 0, 'server/gpu-spend.json must keep the reviewed GPU spend limits')
     provider = {k for k in coordinator if k in PROVIDER_ENV or k.startswith('RUNPOD_')}
     require(provider in (set(), PROVIDER_ENV),

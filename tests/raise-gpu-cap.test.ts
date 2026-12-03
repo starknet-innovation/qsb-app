@@ -205,6 +205,9 @@ describe("raising a withdrawal's GPU cap", () => {
     }, "NotGpuCapPause"],
     ["an owner GPU budget refusal recorded as a cap pause, at the cap", { error: OWNER_GPU_BUDGET_REACHED }, "NotGpuCapPause"],
     ["a cap pause with reservations under the cap", { gpuBudgetReservedSeconds: CAP - UNIT }, "NotGpuCapPause"],
+    ["a cap pause that needs operator review", {
+      phase: { status: "paused", cause: { kind: "gpu_limit", unknownSubmission: false, operatorReview: true } },
+    }, "PauseNotResumable"],
     ["an owner's own pause", { error: undefined, phase: { status: "paused", cause: { kind: "owner", unknownSubmission: false, operatorReview: false } } }, "NotGpuCapPause"],
     ["a provider pause", {
       error: "Compute provider configuration or GPU price unconfirmed; nothing was submitted. Resume reads them again.",
