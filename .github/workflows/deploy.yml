@@ -1,8 +1,10 @@
 name: Deploy the app stack
-# Plans every push to main, then applies that exact plan once a reviewer approves the qsb-deploy environment.
-# See "Deploy from GitHub" in terraform/README.md. The repository is public, so its logs and step summaries are
-# too: raw Terraform and gcloud output never reaches them (terraform/scripts/github_deploy.py). The workload identity
-# provider and the deploy service account are secrets, so step headers show them masked.
+# Plans every push to main as qsb-plan, which can change nothing, then applies that exact plan as qsb-deploy once a
+# reviewer approves the apply job on the qsb-deploy environment: only a job GitHub started for that environment can
+# use qsb-deploy (ops/github-gcp/bootstrap.py). See "Deploy from GitHub" in terraform/README.md. The repository is
+# public, so its logs and step summaries are too: raw Terraform and gcloud output never reaches them
+# (terraform/scripts/github_deploy.py). The workload identity provider and the service accounts are secrets, so step
+# headers show them masked.
 on:
   push:
     branches:
@@ -97,6 +99,8 @@ jobs:
           overwrite: true
 
   plan:
+    # Runs before any approval, so as qsb-plan: it reads the stack, pushes the image and keeps the saved plan and its
+    # logs, and can change nothing else.
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -109,7 +113,7 @@ jobs:
       record: ${{ steps.plan.outputs.record }}
     env:
       QSB_WIF_PROVIDER: ${{ secrets.QSB_GCP_WORKLOAD_IDENTITY_PROVIDER }}
-      QSB_SERVICE_ACCOUNT: ${{ secrets.QSB_GCP_SERVICE_ACCOUNT }}
+      QSB_SERVICE_ACCOUNT: ${{ secrets.QSB_GCP_PLAN_SERVICE_ACCOUNT }}
       # Where this run keeps what's private: the saved plan and the raw logs, readable only through the state bucket.
       RECORD: qsb/github-deploy/${{ github.run_id }}-${{ github.run_attempt }}
     steps:
@@ -132,29 +136,29 @@ jobs:
           echo "LOGS=$RUNNER_TEMP/logs" >> "$GITHUB_ENV"
           echo "QSB_REDACT_FILE=$RUNNER_TEMP/redact.txt" >> "$GITHUB_ENV"
           for v in QSB_WIF_PROVIDER QSB_SERVICE_ACCOUNT; do
-            test -n "${!v}" || { echo "$v is empty: set its repository secret (see terraform/README.md)"; exit 1; }
+            test -n "${!v}" || { echo "$v is empty: set the workload identity provider and plan service account secrets (see terraform/README.md)"; exit 1; }
           done
           printf '%s\n' "$QSB_WIF_PROVIDER" "$QSB_SERVICE_ACCOUNT" > "$RUNNER_TEMP/redact.txt"
       - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
         with:
           terraform_version: 1.15.5
           terraform_wrapper: false
-      # Workload Identity Federation: GitHub's OIDC token for this repository's main branch, exchanged for the deploy
-      # service account. The credentials file refreshes itself, so it outlasts a long plan or apply.
+      # Workload Identity Federation: GitHub's OIDC token for this repository's main branch, exchanged for the plan
+      # service account. The credentials file refreshes itself, so it outlasts a long plan.
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
         with:
           workload_identity_provider: ${{ secrets.QSB_GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ secrets.QSB_GCP_SERVICE_ACCOUNT }}
+          service_account: ${{ secrets.QSB_GCP_PLAN_SERVICE_ACCOUNT }}
           create_credentials_file: true
           export_environment_variables: true
       - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db
-      - name: Check the deploy service account
+      - name: Check the plan service account
         run: |
           gcloud auth list --filter=status:ACTIVE --format='value(account)' > "$RUNNER_TEMP/caller" 2> "$LOGS/auth.log" \
             || { python3 terraform/scripts/github_deploy.py redact < "$LOGS/auth.log"; exit 1; }
-          test "$(cat "$RUNNER_TEMP/caller")" = "$QSB_SERVICE_ACCOUNT" || { echo "gcloud isn't using the deploy service account."; exit 1; }
-          [[ "$QSB_SERVICE_ACCOUNT" == qsb-deploy@qsb-app.iam.gserviceaccount.com ]] || { echo "That isn't qsb-deploy."; exit 1; }
-          echo "Using qsb-deploy."
+          test "$(cat "$RUNNER_TEMP/caller")" = "$QSB_SERVICE_ACCOUNT" || { echo "gcloud isn't using the plan service account."; exit 1; }
+          [[ "$QSB_SERVICE_ACCOUNT" == qsb-plan@qsb-app.iam.gserviceaccount.com ]] || { echo "That isn't qsb-plan."; exit 1; }
+          echo "Using qsb-plan."
       - name: Push the image by digest
         id: image
         env:
@@ -181,9 +185,11 @@ jobs:
           terraform -chdir=terraform output -no-color -json > "$RUNNER_TEMP/outputs.json" 2>> "$LOGS/init.log" \
             || { python3 $d redact < "$LOGS/init.log" | tail -20; exit 1; }
           python3 $d masks --outputs "$RUNNER_TEMP/outputs.json"
+          # qsb-plan can't write the state, so the plan takes no lock. The apply does, and Terraform refuses a saved
+          # plan whose state changed after it was made.
           set +e
           python3 $d run "$LOGS/plan.log" --ok 0,2 -- terraform -chdir=terraform plan -no-color -input=false \
-            -lock-timeout=5m -detailed-exitcode -var-file="$RUNNER_TEMP/app.tfvars.json" \
+            -lock=false -detailed-exitcode -var-file="$RUNNER_TEMP/app.tfvars.json" \
             -var="source_commit=$GITHUB_SHA" -var="app_image=$APP_IMAGE" -out="$RUNNER_TEMP/app.tfplan"
           code=$?
           set -e
@@ -209,24 +215,15 @@ jobs:
             && echo "Raw logs kept privately in the state bucket under $RECORD/plan/" \
             || echo "Could not keep the raw logs"
 
-  approve:
-    # The gate. It holds no credentials; the apply below runs only after a reviewer approves this job.
-    needs: plan
+  apply:
+    # The gate. GitHub starts this job only once a reviewer approves it on the qsb-deploy environment, and qsb-deploy
+    # accepts only a token GitHub issued for that environment, so nothing before the approval can change the stack.
+    # The approval covers the plan whose sha256 the plan job's summary shows. Re-running this job asks again.
+    needs: [build, plan]
     if: needs.plan.outputs.changes == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions: {}
-    environment: qsb-deploy
-    steps:
-      - env:
-          DIGEST: ${{ needs.plan.outputs.plan_digest }}
-        run: echo "Approved the plan with sha256 $DIGEST for $GITHUB_SHA."
-
-  apply:
-    # Re-running this job alone reuses the approval above, which is tied to the same plan digest.
-    needs: [build, plan, approve]
-    runs-on: ubuntu-24.04
     timeout-minutes: 60
+    environment: qsb-deploy
     permissions:
       contents: read
       actions: read
@@ -258,13 +255,14 @@ jobs:
           echo "LOGS=$RUNNER_TEMP/logs" >> "$GITHUB_ENV"
           echo "QSB_REDACT_FILE=$RUNNER_TEMP/redact.txt" >> "$GITHUB_ENV"
           for v in QSB_WIF_PROVIDER QSB_SERVICE_ACCOUNT; do
-            test -n "${!v}" || { echo "$v is empty: set its repository secret (see terraform/README.md)"; exit 1; }
+            test -n "${!v}" || { echo "$v is empty: set the workload identity provider and deploy service account secrets (see terraform/README.md)"; exit 1; }
           done
           printf '%s\n' "$QSB_WIF_PROVIDER" "$QSB_SERVICE_ACCOUNT" > "$RUNNER_TEMP/redact.txt"
       - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
         with:
           terraform_version: 1.15.5
           terraform_wrapper: false
+      # This job's OIDC token names the qsb-deploy environment; that is the only subject qsb-deploy accepts.
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
         with:
           workload_identity_provider: ${{ secrets.QSB_GCP_WORKLOAD_IDENTITY_PROVIDER }}
@@ -284,6 +282,7 @@ jobs:
           DIGEST: ${{ needs.plan.outputs.plan_digest }}
         run: |
           d=terraform/scripts/github_deploy.py
+          echo "Approved the plan with sha256 $DIGEST for $GITHUB_SHA."
           python3 $d run "$LOGS/fetch.log" -- \
             gcloud storage cp --no-user-output-enabled "gs://$STATE_BUCKET/qsb/main/app.tfvars.json" "$RUNNER_TEMP/app.tfvars.json"
           python3 $d masks "$RUNNER_TEMP/app.tfvars.json"

@@ -34,6 +34,7 @@ class ServiceFeeKey(unittest.TestCase):
         got = bindings(plan)
         self.assertEqual({m for m, r in got if r == 'roles/cloudkms.signer'}, {SIGNER, 'user:second@example.org'})
         self.assertEqual({r for m, r in got if m == DEPLOY}, set(DEPLOY_ROLES))
+        self.assertEqual({r for m, r in got if m == DEPLOY.replace('qsb-deploy', 'qsb-plan')}, set(DEPLOY_ROLES))
         self.assertNotIn('roles/cloudkms.signer', DEPLOY_ROLES)
         self.assertEqual({r for m, r in got if m == SIGNER}, set(SIGNER_ROLES))
         # No admin, owner or signerVerifier grant, and every binding is unconditional and on the key.

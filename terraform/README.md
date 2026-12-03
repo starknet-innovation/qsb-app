@@ -56,17 +56,16 @@ Artifacts must remain in `terraform/.build` through plan and apply. Terraform re
 
 ## Deploy from GitHub
 
-`.github/workflows/deploy.yml` plans and applies as `qsb-deploy`, through Workload Identity Federation ([bootstrap](../ops/github-gcp/README.md)). It runs on every push to `main` except docs-only ones, and on demand from the Actions tab, while the repository variable `QSB_GCP_DEPLOY_ENABLED` is `true`:
+`.github/workflows/deploy.yml` plans as `qsb-plan`, which can change nothing, and applies as `qsb-deploy`, which only a job approved on the `qsb-deploy` environment can use, both through Workload Identity Federation ([bootstrap](../ops/github-gcp/README.md)). It runs on every push to `main` except docs-only ones, and on demand from the Actions tab, while the repository variable `QSB_GCP_DEPLOY_ENABLED` is `true`:
 1. **build**, with no cloud credentials: the build above, and the runtime image as an OCI archive, from exactly the context the manifest lists.
-2. **plan**: pushes the image by digest, tagged `<commit>-<run>-<attempt>`, and checks the pushed digest is the built one. Then it fetches the tfvars, plans with `source_commit` and `app_image` set to the pushed commit and image, writes a summary to the run page, runs `check-single-pipeline.py --deploy` and keeps the saved plan in the state bucket.
-3. **approve**: waits for a reviewer on the `qsb-deploy` environment. Read the summary on the run page, then approve or reject.
-4. **apply**: applies that exact plan, checked by digest, with the build the plan used. Terraform refuses the plan if the state has changed since. Re-running a failed apply job reuses its approval and plan.
+2. **plan**, as `qsb-plan`: pushes the image by digest, tagged `<commit>-<run>-<attempt>`, and checks the pushed digest is the built one. Then it fetches the tfvars, plans with `source_commit` and `app_image` set to the pushed commit and image, writes a summary to the run page, runs `check-single-pipeline.py --deploy` and keeps the saved plan in the state bucket. It takes no state lock, since `qsb-plan` can't write the state.
+3. **apply**, as `qsb-deploy`, only when the plan has changes: waits for a reviewer on the `qsb-deploy` environment. Read the summary on the plan job's page, and what the commit changes under `.github/`, `terraform/` and `ops/`, then approve or reject: the job runs that commit's code with the deploy's access. Once approved it applies that exact plan, checked by digest, with the build the plan used. Terraform refuses the plan if the state has changed since. Re-running a failed apply job reuses its plan and asks for approval again.
 
 Runs are one at a time. A newer push waits for the current run, and replaces any older run that's still waiting to start. Don't cancel a run while it's applying: GitHub may kill Terraform before it saves its state. If that happens, check for a leftover lock and an `errored.tfstate` kept with the run's logs, push the state as a project owner (`terraform force-unlock` first if a lock remains, then `terraform state push errored.tfstate`), then plan again; never re-apply blind. The workflow never runs a first apply, because `--deploy` refuses an empty state. It doesn't touch the Runpod endpoint or any secret value.
 
 **The logs are public.** This repository is public, so its Actions logs, step summaries and artifacts are too.
 - Terraform and `gcloud` output goes to private log files, kept with the saved plan under `qsb/github-deploy/<run>-<attempt>/` in the state bucket.
-- The workload identity provider and the service account are repository secrets, so GitHub masks them; the tfvars' identifying values and every Terraform output are masked as soon as they're read.
+- The workload identity provider and the two service accounts are repository secrets, so GitHub masks them; the tfvars' identifying values and every Terraform output are masked as soon as they're read.
 - The run page shows only redacted errors, and a summary of which resources and attributes change, without their values, except the public switches (`terraform/scripts/github_deploy.py`).
 - The build artifact is public, because it holds only what the public source builds.
 
@@ -130,7 +129,7 @@ Only the coordinator gets the four Runpod settings and the secret grant; the API
 - the coordinator's service account, when it calls Runpod;
 - the operators, directly, for [reconciliation](../docs/OPERATIONAL-RUNBOOK.md#reconcile-an-unknown-gpu-submission);
 - project owners;
-- `qsb-deploy`, and so any workflow on `main` it federates: it can change the secret's IAM, and deploy code that runs as the coordinator.
+- `qsb-deploy`, and so any deploy a reviewer approves on the `qsb-deploy` environment: it can change the secret's IAM, and deploy code that runs as the coordinator.
 
 The key is whatever Runpod API key is stored, and it can do everything that key's Runpod permissions allow. Runpod also offers restricted API keys, scoped per endpoint to read-only or read/write; this stack doesn't use one. A separate read-only key for reconciliation, which only reads job status, endpoint health and the endpoint's settings, would keep an operator from submitting paid work; it isn't implemented. To back out, clear the four variables and deploy; the secret and the endpoint are left alone.
 
@@ -176,14 +175,14 @@ To stop offering it, set `service_fee_enabled = false` and deploy. The key and w
 | `operator_members` | `qsbOperatorRecords` (read, query, create, update and delete records), `roles/workflows.invoker`, `roles/logging.viewer`, `roles/serviceusage.serviceUsageConsumer` (to bill their own sign-in's API calls to the project); `qsb-runpod` access when a GPU provider is configured |
 | `service_fee_signers` | `roles/serviceusage.serviceUsageConsumer` on the project, only with `service_fee_enabled`; their signing grant is on the key ([ops/service-fee-key](../ops/service-fee-key/README.md)) |
 
-The custom roles are defined in [`policies/roles.json`](policies/roles.json); the bootstrap creates them and every plan refuses one whose permissions differ from the file. No runtime service account has a key or any Cloud KMS permission; `qsb-deploy` can only view the fee key and read its public key ([ops/service-fee-key](../ops/service-fee-key/README.md)). The API service accepts unauthenticated requests, since the load balancer carries no Google identity; its ingress setting admits them only through the load balancer.
+The custom roles are defined in [`policies/roles.json`](policies/roles.json); the bootstrap creates them and every plan refuses one whose permissions differ from the file. No runtime service account has a key or any Cloud KMS permission; `qsb-deploy` and `qsb-plan` can only view the fee key and read its public key ([ops/service-fee-key](../ops/service-fee-key/README.md)). The API service accepts unauthenticated requests, since the load balancer carries no Google identity; its ingress setting admits them only through the load balancer.
 
 These trade-offs are accepted:
 
 - **Firestore IAM is database-wide.** A records role applies to every document in the database; IAM can't limit it to some rows. So the rule that outpoint and script reservations (`OUTPOINT#` and `SCRIPT#` rows) are only ever created, never updated or deleted, is enforced by the store code, which refuses any other write to them (`ReservationImmutable` in `server/store.ts`), not by IAM. The API and operator roles include delete, and the coordinator and dispatcher roles update: code running as one of them, or an operator acting outside the reconcile tools, could change or delete any row, reservations included.
 - **Operator MFA is the organisation's.** Operators sign in with the Google organisation's 2-step verification; no IAM condition of the stack checks it.
 - **Operators can read `qsb-runpod`**, so that the reconcile CLI can read job status and endpoint health. With that key an operator could also run GPU work outside the spend cap.
-- **The deploy service account is broad.** `qsb-deploy` administers Cloud Run, storage, Firestore, service accounts, Workflows, the load balancer and DNS, and the IAM of the two secrets. Its project IAM grants are limited by condition to the roles `roles.json` lists ([bootstrap](../ops/github-gcp/README.md)).
+- **The deploy service account is broad.** `qsb-deploy` administers Cloud Run, storage, Firestore, service accounts, Workflows, the load balancer and DNS, and the IAM of the two secrets. Its project IAM grants are limited by condition to the roles `roles.json` lists, and only a job a reviewer approved on the `qsb-deploy` environment can use it; every other job of the deploy workflows gets the read-only `qsb-plan` ([bootstrap](../ops/github-gcp/README.md)).
 - **The fee key's signers are managed outside Terraform.** `ops/service-fee-key` sets the key's IAM; Terraform only checks it.
 
 ## State

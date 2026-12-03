@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Create what the GitHub deploy needs before Terraform can run: the state bucket, the image repository, the custom
-roles, the Runpod and Slipstream secrets (empty), and the qsb-deploy service account that GitHub's main branch
-impersonates through Workload Identity Federation.
+roles, the Runpod and Slipstream secrets (empty), and the two service accounts GitHub's main branch impersonates
+through Workload Identity Federation: qsb-plan, read-only, for any job of the deploy workflows, and qsb-deploy, which
+changes the stack, for a job a reviewer approved on the qsb-deploy environment.
 
 Run it as a project owner with gcloud, from a clean checkout whose commit is pushed. Plans by default; --apply runs
-the commands. Never changes an existing identity: it stops if the deploy service account, the pool or the state
+the commands. Never changes an existing identity: it stops if either service account, the pool or the state
 bucket already exists. It prints no secret and adds no secret version: an operator adds those with
 `gcloud secrets versions add` (see terraform/README.md).
 """
@@ -22,12 +23,17 @@ ROLES = ROOT / 'terraform' / 'policies' / 'roles.json'
 POOL = 'github'
 PROVIDER = 'qsb-app'
 DEPLOY = 'qsb-deploy'
+PLAN = 'qsb-plan'
+# The GitHub environment whose required reviewer approves an apply (terraform/scripts/github_deploy.py requires one).
+ENVIRONMENT = 'qsb-deploy'
+# Where the plan job keeps each run's saved plan and raw logs in the state bucket: the only place it can write.
+RECORDS_PREFIX = 'qsb/github-deploy/'
 REPOSITORY = 'qsb'
 STATE_BUCKET = 'qsb-app-tfstate'
 # The Secret Manager secrets' resource names (never a value), created empty.
 STORES = ['qsb-runpod', 'qsb-slipstream']
 ISSUER = 'https://token.actions.githubusercontent.com'
-# Only these workflows, on main, may deploy (deploy.yml) or check the identity (gcp-auth.yml).
+# Only these workflows, on main, may plan and deploy (deploy.yml) or check the plan identity (gcp-auth.yml).
 WORKFLOWS = ['deploy.yml', 'gcp-auth.yml']
 # APIs the bootstrap and a first plan need before Terraform can enable the rest (terraform/versions.tf): the
 # secrets created below, and the Cloud KMS fee key and Cloud DNS zone the plan reads.
@@ -61,6 +67,34 @@ DEPLOY_STORE_ROLE = {
                         'secretmanager.secrets.setIamPolicy'],
     },
 }
+# What a plan reads: the configuration and IAM policy of each resource Terraform manages or checks, the state and the
+# tfvars. It changes nothing, and reads no record, secret version or log.
+PLAN_ROLE = {
+    'qsbPlanRead': {
+        'title': 'QSB plan read',
+        'description': 'The plan job: read the configuration and IAM policy of the stack\'s resources, and stored '
+                       'objects. No write, no record, no secret version, no log.',
+        'permissions': [
+            'cloudscheduler.jobs.get',
+            'compute.backendBuckets.get', 'compute.backendServices.get', 'compute.globalAddresses.get',
+            'compute.globalForwardingRules.get', 'compute.regionNetworkEndpointGroups.get',
+            'compute.sslCertificates.get', 'compute.sslPolicies.get', 'compute.targetHttpsProxies.get',
+            'compute.urlMaps.get',
+            'datastore.databases.get', 'datastore.databases.getMetadata', 'datastore.indexes.get',
+            'datastore.indexes.list',
+            'dns.managedZones.get', 'dns.resourceRecordSets.get', 'dns.resourceRecordSets.list',
+            'iam.roles.get', 'iam.serviceAccounts.get', 'iam.serviceAccounts.getIamPolicy',
+            'logging.logMetrics.get',
+            'monitoring.alertPolicies.get',
+            'resourcemanager.projects.get', 'resourcemanager.projects.getIamPolicy',
+            'run.services.get', 'run.services.getIamPolicy',
+            'secretmanager.secrets.get', 'secretmanager.secrets.getIamPolicy',
+            'serviceusage.services.get', 'serviceusage.services.list',
+            'storage.buckets.get', 'storage.buckets.getIamPolicy', 'storage.objects.get', 'storage.objects.list',
+            'workflows.workflows.get',
+        ],
+    },
+}
 
 
 def check(project, region, repository, repository_id):
@@ -76,9 +110,9 @@ def check(project, region, repository, repository_id):
 
 def custom_roles():
     roles = json.loads(ROLES.read_text())['customRoles']
-    if set(roles) & set(DEPLOY_STORE_ROLE):
-        raise SystemExit('A records role shares the deploy role\'s name.')
-    return {**roles, **DEPLOY_STORE_ROLE}
+    if set(roles) & (set(DEPLOY_STORE_ROLE) | set(PLAN_ROLE)):
+        raise SystemExit('A records role shares a deploy role\'s name.')
+    return {**roles, **DEPLOY_STORE_ROLE, **PLAN_ROLE}
 
 
 def grantable(project):
@@ -100,6 +134,19 @@ def attribute_condition(repository, repository_id):
 CONDITION_FILE = '<condition-file>'
 
 
+def subjects(repository):
+    """The subject GitHub gives a job's OIDC token, by service account. A job that names an environment gets that
+    environment's subject, and GitHub starts it only once the environment's reviewer approves; any other job on main
+    gets the branch's. So qsb-deploy is reachable only from an approved job, and that job can't use qsb-plan."""
+    return {DEPLOY: f'repo:{repository}:environment:{ENVIRONMENT}', PLAN: f'repo:{repository}:ref:refs/heads/main'}
+
+
+def records_condition():
+    """Objects under the deploy records' prefix of the state bucket only: never the state or the tfvars."""
+    return (f"expression=resource.name.startsWith('projects/_/buckets/{STATE_BUCKET}/objects/{RECORDS_PREFIX}'),"
+            'title=qsb-plan-records')
+
+
 def iam_condition(project):
     roles = ', '.join(f"'{r}'" for r in grantable(project))
     return {'expression': f"api.getAttribute('iam.googleapis.com/modifiedGrantsByRole', []).hasOnly([{roles}])",
@@ -112,6 +159,8 @@ def commands(project, region, repository, repository_id, project_number='<projec
     p = ['--project', project]
     sa = f'{DEPLOY}@{project}.iam.gserviceaccount.com'
     member = f'serviceAccount:{sa}'
+    plan_sa = f'{PLAN}@{project}.iam.gserviceaccount.com'
+    plan_member = f'serviceAccount:{plan_sa}'
     out = [['gcloud', 'services', 'enable', *APIS, *p]]
     out.append(['gcloud', 'storage', 'buckets', 'create', f'gs://{STATE_BUCKET}', *p, '--location', region,
                 '--uniform-bucket-level-access', '--public-access-prevention', '--default-storage-class', 'STANDARD'])
@@ -126,24 +175,35 @@ def commands(project, region, repository, repository_id, project_number='<projec
         out.append(['gcloud', 'secrets', 'create', store, *p, '--replication-policy', 'user-managed',
                     '--locations', region, '--labels', 'application=qsb'])
     out.append(['gcloud', 'iam', 'service-accounts', 'create', DEPLOY, *p, '--display-name', 'QSB GitHub deploy',
-                '--description', 'GitHub main only, through Workload Identity Federation; no keys'])
+                '--description', 'An approved GitHub deploy only, through Workload Identity Federation; no keys'])
+    out.append(['gcloud', 'iam', 'service-accounts', 'create', PLAN, *p, '--display-name', 'QSB GitHub plan',
+                '--description', 'GitHub main only, through Workload Identity Federation; read-only; no keys'])
     for role in DEPLOY_ROLES + [f'projects/{project}/roles/qsbDeploySecrets']:
         out.append(['gcloud', 'projects', 'add-iam-policy-binding', project, '--member', member, '--role', role,
                     '--condition', 'None', '--quiet'])
     out.append(['gcloud', 'projects', 'add-iam-policy-binding', project, '--member', member,
                 '--role', 'roles/resourcemanager.projectIamAdmin', '--condition-from-file', CONDITION_FILE, '--quiet'])
-    out.append(['gcloud', 'artifacts', 'repositories', 'add-iam-policy-binding', REPOSITORY, *p, '--location', region,
-                '--member', member, '--role', 'roles/artifactregistry.writer', '--quiet'])
+    out.append(['gcloud', 'projects', 'add-iam-policy-binding', project, '--member', plan_member,
+                '--role', f'projects/{project}/roles/qsbPlanRead', '--condition', 'None', '--quiet'])
+    # The plan job pushes the image the plan names, and keeps the saved plan and its logs for the apply.
+    for m in (member, plan_member):
+        out.append(['gcloud', 'artifacts', 'repositories', 'add-iam-policy-binding', REPOSITORY, *p,
+                    '--location', region, '--member', m, '--role', 'roles/artifactregistry.writer', '--quiet'])
+    out.append(['gcloud', 'storage', 'buckets', 'add-iam-policy-binding', f'gs://{STATE_BUCKET}', *p,
+                '--member', plan_member, '--role', 'roles/storage.objectCreator',
+                '--condition', records_condition()])
     out.append(['gcloud', 'iam', 'workload-identity-pools', 'create', POOL, *p, '--location', 'global',
                 '--display-name', 'GitHub Actions'])
     out.append(['gcloud', 'iam', 'workload-identity-pools', 'providers', 'create-oidc', PROVIDER, *p,
                 '--location', 'global', '--workload-identity-pool', POOL, '--issuer-uri', ISSUER,
                 '--attribute-mapping', 'google.subject=assertion.sub,attribute.repository=assertion.repository',
                 '--attribute-condition', attribute_condition(repository, repository_id)])
-    principal = (f'principalSet://iam.googleapis.com/projects/{project_number}/locations/global/'
-                 f'workloadIdentityPools/{POOL}/attribute.repository/{repository}')
-    out.append(['gcloud', 'iam', 'service-accounts', 'add-iam-policy-binding', sa, *p, '--member', principal,
-                '--role', 'roles/iam.workloadIdentityUser', '--condition', 'None', '--quiet'])
+    for name, subject in sorted(subjects(repository).items()):
+        principal = (f'principal://iam.googleapis.com/projects/{project_number}/locations/global/'
+                     f'workloadIdentityPools/{POOL}/subject/{subject}')
+        out.append(['gcloud', 'iam', 'service-accounts', 'add-iam-policy-binding',
+                    f'{name}@{project}.iam.gserviceaccount.com', *p, '--member', principal,
+                    '--role', 'roles/iam.workloadIdentityUser', '--condition', 'None', '--quiet'])
     return out
 
 
@@ -191,6 +251,8 @@ def main():
     # Fail closed if a same-named identity or the state already exists; reconcile it separately.
     for what, args in [('The deploy service account', ['iam', 'service-accounts', 'describe',
                                                        f'{DEPLOY}@{a.project}.iam.gserviceaccount.com']),
+                       ('The plan service account', ['iam', 'service-accounts', 'describe',
+                                                     f'{PLAN}@{a.project}.iam.gserviceaccount.com']),
                        ('The workload identity pool', ['iam', 'workload-identity-pools', 'describe', POOL,
                                                        '--location', 'global']),
                        ('The state bucket', ['storage', 'buckets', 'describe', f'gs://{STATE_BUCKET}'])]:
@@ -209,10 +271,11 @@ def main():
                 sys.stderr.write(error.replace(number, '<project-number>'))
                 raise SystemExit(f'Step {step} of {len(plan)} failed; steps 1 to {step - 1} are applied. Fix the '
                                  f'cause, then run the plan\'s commands from step {step} on by hand: a re-run '
-                                 'refuses, since the deploy service account or the state bucket now exists.')
+                                 'refuses, since a service account or the state bucket now exists.')
     print('Done. Set the GitHub secrets QSB_GCP_WORKLOAD_IDENTITY_PROVIDER (the provider\'s full name, from '
           f'`gcloud iam workload-identity-pools providers describe {PROVIDER} --workload-identity-pool {POOL} '
-          '--location global --format "value(name)"`) and QSB_GCP_SERVICE_ACCOUNT, then run gcp-auth.yml.')
+          '--location global --format "value(name)"`), QSB_GCP_PLAN_SERVICE_ACCOUNT and QSB_GCP_SERVICE_ACCOUNT, '
+          'then run gcp-auth.yml.')
 
 
 if __name__ == '__main__':

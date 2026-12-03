@@ -56,8 +56,9 @@ def commands(project, region, signers, create_key_ring=True):
     out.append(['gcloud', 'kms', 'keys', 'create', KEY, '--keyring', KEY_RING, *where,
                 '--purpose', 'asymmetric-signing', '--default-algorithm', ALGORITHM, '--protection-level', 'hsm',
                 '--destroy-scheduled-duration', DESTROY_SCHEDULED, '--labels', 'application=qsb'])
-    deploy = f'serviceAccount:qsb-deploy@{project}.iam.gserviceaccount.com'
-    for member, roles in [*((m, SIGNER_ROLES) for m in members), (deploy, DEPLOY_ROLES)]:
+    # The deploy's two identities (ops/github-gcp/bootstrap.py): the plan reads the key, and so may the apply.
+    readers = [f'serviceAccount:{name}@{project}.iam.gserviceaccount.com' for name in ('qsb-deploy', 'qsb-plan')]
+    for member, roles in [*((m, SIGNER_ROLES) for m in members), *((r, DEPLOY_ROLES) for r in readers)]:
         for role in roles:
             out.append(['gcloud', 'kms', 'keys', 'add-iam-policy-binding', KEY, '--keyring', KEY_RING, *where,
                         '--member', member, '--role', role, '--condition', 'None', '--quiet'])
