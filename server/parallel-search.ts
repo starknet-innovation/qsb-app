@@ -108,6 +108,8 @@ function remove(slots: SearchSlot[], slot: SearchSlot) {
 
 /** The time a tick has left before its deadline, when the coordinator ends its process (server/cloud-run.ts). */
 export type TickClock = { remainingMs(): number };
+/** Whether a tick has started a paid POST (parallelTick). */
+export type TickPayments = { postStarted: boolean };
 /** What one conditional database write may take, with the store client's retries. */
 export const WRITE_ALLOWANCE_MS = 5_000;
 /** What a tick keeps for its end: its final save, then the coordinator's event settle and margin. */
@@ -227,9 +229,17 @@ async function cancelAfterPoll(failed: { error: unknown } | undefined, ids: stri
  * its own paid submission: its intent (slot) and GPU-time reservation are saved before
  * its POST, a slot without a provider ID is an unknown outcome for an operator to
  * reconcile, and nothing is ever resubmitted automatically. Only chunks of one stage run
- * side by side.
+ * side by side. `paid.postStarted` is set just before the tick's first paid POST is sent, and stays
+ * set whatever the POST's outcome.
  */
-export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cpu, clock: TickClock) {
+export async function parallelTick(
+  event: Event,
+  row: Row,
+  store: Store,
+  cpu: Cpu,
+  clock: TickClock,
+  paid: TickPayments = { postStarted: false },
+) {
   const job = row.job as Job;
   const pk = `OWNER#${event.owner}`;
   let version = row.version;
@@ -867,6 +877,7 @@ export async function parallelTick(event: Event, row: Row, store: Store, cpu: Cp
         console.error(JSON.stringify({ runpod: "submission_not_sent", requestToken: submit.identity.requestToken }));
         break;
       }
+      paid.postStarted = true;
       const result = await submit();
       slot.runpodId = result.id;
       await persist();

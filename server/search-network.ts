@@ -9,6 +9,8 @@ export type SearchEvent = {
   revision: number;
   polls?: number;
   chainReadFailures?: number;
+  /** Consecutive ticks that ended in a store Conflict before any paid POST (server/coordinator.ts). */
+  conflictRetries?: number;
 };
 
 /**

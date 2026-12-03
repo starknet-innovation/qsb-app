@@ -1,7 +1,7 @@
 import { createRequire } from "node:module";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Timestamp } from "@google-cloud/firestore";
-import { COMMIT_WITHOUT_RETRY, Conflict, FirestoreStore, WriteOutcomeUnknown, recordsSettings, ReservationImmutable, MemoryStore, recordDocumentId, type AtomicWrite, type Row, type Store } from "../server/store";
+import { COMMIT_WITHOUT_RETRY, Conflict, FirestoreStore, keyKinds, WriteOutcomeUnknown, recordsSettings, ReservationImmutable, MemoryStore, recordDocumentId, type AtomicWrite, type Row, type Store } from "../server/store";
 import { recordOwnerEvents } from "../server/owner-events";
 import { FakeDoc, FakeFirestore, grpcError } from "./firestore-fake";
 
@@ -79,6 +79,18 @@ describe.each([
     await store.put(job(1, { status: "queued" }), 0);
     await expect(store.put({ pk: "OWNER#a", sk: "JOB#missing", version: 1 }, 0)).rejects.toBeInstanceOf(Conflict);
     expect(await store.get("OWNER#a", "JOB#j")).toEqual(job(1, { status: "queued" }));
+  });
+
+  it("reports a failed version check with the row's kind and both versions, never its keys", async () => {
+    const { store } = make();
+    await store.put(job(4));
+    const refused = async (write: Promise<void>) => write.then(() => undefined, (error: Conflict) => error.details);
+    expect(await refused(store.put(job(3), 2))).toEqual({ check: "version", rows: ["OWNER/JOB"], expected: 2, stored: 4 });
+    expect(await refused(store.put({ pk: "OWNER#a", sk: "JOB#none", version: 1 }, 0)))
+      .toEqual({ check: "version", rows: ["OWNER/JOB"], expected: 0, stored: null });
+    expect(await refused(store.delete("OWNER#a", "JOB#j", 3))).toEqual({ check: "version", rows: ["OWNER/JOB"], expected: 3, stored: 4 });
+    expect(await refused(store.atomicPut([{ row: job(5), expected: 3 }])))
+      .toEqual({ check: "version", rows: ["OWNER/JOB"], expected: 3, stored: 4 });
   });
 
   it("deletes only at the expected version", async () => {
@@ -252,6 +264,28 @@ describe("FirestoreStore", () => {
     ).rejects.toBeInstanceOf(Conflict);
     expect(transaction).toHaveBeenCalledTimes(1);
     expect(doc(db, "OWNER#a", "JOB#1")).toBeUndefined();
+  });
+
+  it("reports a refused commit with its gRPC code and the kinds of the rows it wrote", async () => {
+    const { db, store } = firestore();
+    await store.put({ pk: "OWNER#bc1qowner", sk: "VAULT#v", version: 3 });
+    db.beforeCommit = () => {
+      db.beforeCommit = undefined;
+      db.write(COLLECTION, recordDocumentId("OWNER#bc1qowner", "VAULT#v"), { pk: "OWNER#bc1qowner", sk: "VAULT#v", version: 4, body: "{}" });
+    };
+    const error = await store.atomicPut([
+      { row: { pk: "OWNER#bc1qowner", sk: "JOB#1", version: 0 } },
+      { row: { pk: "OWNER#bc1qowner", sk: "VAULT#v", version: 3 }, expected: 3, conditionOnly: true },
+    ]).catch((e: Conflict) => e);
+    expect(error).toBeInstanceOf(Conflict);
+    expect((error as Conflict).details).toEqual({ check: "commit", rows: ["OWNER/JOB", "OWNER/VAULT"], grpcCode: 10 });
+    expect(JSON.stringify((error as Conflict).details)).not.toContain("bc1qowner");
+  });
+
+  it("names only a key's upper-case tag as its kind", () => {
+    expect(keyKinds("OWNER#bc1qowner", "JOB#job-1")).toBe("OWNER/JOB");
+    expect(keyKinds("SYSTEM#RUNPOD#endpoint", "ADMISSION")).toBe("SYSTEM/ADMISSION");
+    expect(keyKinds("bc1qowner", "job-1#x")).toBe("OTHER/OTHER");
   });
 
   it("turns a create that meets an existing row at commit into Conflict", async () => {

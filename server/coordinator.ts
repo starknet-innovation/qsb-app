@@ -1,10 +1,10 @@
 import { pqbReference } from "./pqb-reference";
 import { type SearchEvent } from "./search-network";
-import { store as records, type Store } from "./store";
+import { Conflict, store as records, type Store } from "./store";
 import { recordOwnerEvents } from "./owner-events";
 import { httpsTransport, systemResolver } from "./webhook-transport";
 import type { Job } from "../src/lib/model";
-import { parallelTick, type TickClock } from "./parallel-search";
+import { parallelTick, type TickClock, type TickPayments } from "./parallel-search";
 import handlerBudgets from "./handler-budgets.json";
 type Event = SearchEvent;
 /**
@@ -21,6 +21,16 @@ export const TIMEOUT_MARGIN_MS = 5000;
 /** Without a request clock (local runs, tests) a tick gets what a deployed tick gets: the coordinator's handler budget (server/handler-budgets.json, which terraform/compute.tf deploys as QSB_HANDLER_BUDGET_SECONDS). */
 export const LOCAL_TICK_MS = handlerBudgets.coordinator * 1000;
 /**
+ * A tick whose write the store refused (Conflict) before any paid POST answers with the workflow's
+ * state and a short wait, so the next tick starts again from the stored job. The refused write stored
+ * nothing (a tick writes no remove-only row, the one write a Conflict can't vouch for), what the tick
+ * saved before it is read back, and a tick with no paid POST has nothing an operator must reconcile:
+ * whatever it polled or CPU-checked, the next tick polls and checks again. After this many consecutive
+ * such ticks, or once a paid POST has started, a Conflict fails the tick for an operator.
+ */
+export const CONFLICT_RETRY_LIMIT = 3;
+const CONFLICT_WAIT_SECONDS = 5;
+/**
  * One coordinator request: one tick of the withdrawal workflow. `request` is the time left before
  * the handler's deadline, when the service ends its process (server/cloud-run.ts).
  */
@@ -34,8 +44,27 @@ export async function handler(event: Event, request?: TickClock) {
   const clock = {
     remainingMs: () => request?.remainingMs() ?? LOCAL_TICK_MS - (Date.now() - started),
   };
+  // A tick that completes drops the count: it counts consecutive Conflict ticks only.
+  const { conflictRetries = 0, ...state } = event;
+  const chainReadFailures = event.chainReadFailures ?? 0;
+  const paid: TickPayments = { postStarted: false };
   try {
-    return await coordinate({ ...event, chainReadFailures: event.chainReadFailures ?? 0 }, store, clock);
+    return await coordinate({ ...state, chainReadFailures }, store, clock, paid);
+  } catch (error) {
+    if (!(error instanceof Conflict)) throw error;
+    const retry = !paid.postStarted && conflictRetries < CONFLICT_RETRY_LIMIT;
+    logConflict(error, { postStarted: paid.postStarted, conflictRetries: conflictRetries + 1, retry });
+    if (!retry) throw error;
+    // The state the workflow sent, unchanged but for the count and a short wait: the next tick reads
+    // the job again from the store, and exits as any tick does if its revision has moved on.
+    return {
+      ...event,
+      chainReadFailures,
+      conflictRetries: conflictRetries + 1,
+      polls: (event.polls ?? 0) + 1,
+      done: false,
+      waitSeconds: CONFLICT_WAIT_SECONDS,
+    };
   } finally {
     const remaining = request?.remainingMs() ?? Infinity;
     await store.settle({
@@ -47,7 +76,7 @@ export async function handler(event: Event, request?: TickClock) {
     });
   }
 }
-async function coordinate(event: Event, store: Store, clock: TickClock) {
+async function coordinate(event: Event, store: Store, clock: TickClock, paid: TickPayments) {
   const pk = `OWNER#${event.owner}`,
     sk = `JOB#${event.jobId}`,
     row = await store.get(pk, sk);
@@ -55,5 +84,28 @@ async function coordinate(event: Event, store: Store, clock: TickClock) {
   const job = row.job as Job;
   if (event.revision !== job.revision) return { ...event, done: true };
   // Every hit and every exported problem comes from this process's own PQB reference.
-  return parallelTick(event, row, store, async (payload) => pqbReference(payload), clock);
+  return parallelTick(event, row, store, async (payload) => pqbReference(payload), clock, paid);
+}
+/**
+ * One line for a tick that ended in a store Conflict: which check refused (`version`: the store read
+ * a version other than the one expected; `commit`: Firestore refused the commit with `grpcCode` and
+ * the write hadn't landed; `unknown`: a Conflict without details), the kinds of the rows involved, the
+ * versions where known, whether a paid POST had started, the consecutive count, and whether the tick
+ * is retried or left for an operator. Identifiers and versions only: no owner, key or witness data.
+ */
+function logConflict(error: Conflict, tick: { postStarted: boolean; conflictRetries: number; retry: boolean }) {
+  const details = error.details;
+  console.error(
+    JSON.stringify({
+      coordinator: "store_conflict",
+      check: details?.check ?? "unknown",
+      rows: details?.rows ?? [],
+      ...(details?.expected !== undefined ? { expected: details.expected } : {}),
+      ...(details?.stored !== undefined ? { stored: details.stored } : {}),
+      ...(details?.grpcCode !== undefined ? { grpcCode: details.grpcCode } : {}),
+      paidPostStarted: tick.postStarted,
+      conflictRetries: tick.conflictRetries,
+      outcome: tick.retry ? "retried" : "operator",
+    }),
+  );
 }

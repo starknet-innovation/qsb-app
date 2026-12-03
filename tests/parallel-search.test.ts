@@ -64,9 +64,9 @@ vi.mock("../server/compute-provider", () => ({
 vi.mock("../server/pqb-reference", () => ({ pqbReference: (input: unknown) => mocks.cpu(input) }));
 import { fixtureVault, servedFixture } from "./solver-fixture";
 import { pinSolver } from "../src/lib/provenance";
-import { handler, LOCAL_TICK_MS, TICK_SETTLE_LIMIT_MS, TIMEOUT_MARGIN_MS } from "../server/coordinator";
+import { CONFLICT_RETRY_LIMIT, handler, LOCAL_TICK_MS, TICK_SETTLE_LIMIT_MS, TIMEOUT_MARGIN_MS } from "../server/coordinator";
 import handlerBudgets from "../server/handler-budgets.json";
-import { store, MemoryStore, Conflict } from "../server/store";
+import { store, MemoryStore, Conflict, WriteOutcomeUnknown } from "../server/store";
 import type { Job, ProviderSubmissionIdentity, SearchSlot } from "../src/lib/model";
 import { pqbWorkerStage, trialsPerNonce, workRange } from "../server/pqb-search";
 import { unrankSubset } from "../src/pqb-core/grind";
@@ -1655,8 +1655,139 @@ describe("chain checkpoint recovery", () => {
   });
 });
 
+describe("store conflict recovery", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  type Tick = import("../server/search-network").SearchEvent & { done?: boolean; waitSeconds?: number };
+  const tick = async (input: Tick) => (await handler(input)) as Tick;
+  /** Firestore refusing a commit (ABORTED) that the read-back found hadn't landed, as the store reports it. */
+  const aborted = () => new Conflict("Input reserved or concurrent update", { check: "commit", rows: ["OWNER/JOB"], grpcCode: 10 });
+  /** Refuses the job writes `refuse` picks, `times` times, with `aborted`; every other write goes through. */
+  const refuseJobWrites = (refuse: (job: Job) => boolean, times = Infinity) => {
+    const put = store.put.bind(store);
+    let left = times;
+    return vi.spyOn(store, "put").mockImplementation(async (row, expected, options) => {
+      if (left > 0 && row.sk === sk && refuse(row.job as Job)) {
+        left -= 1;
+        throw aborted();
+      }
+      return put(row, expected, options);
+    });
+  };
+  const conflictLines = (log: { mock: { calls: unknown[][] } }) =>
+    log.mock.calls.map(([line]) => JSON.parse(String(line))).filter((line) => line.coordinator === "store_conflict");
+
+  it("answers a refused save with no paid POST with the workflow's state, and the next tick credits the chunk after a new CPU check", async () => {
+    await seed({ status: "searching", parallelSlots: [slot(0), slot(1), slot(2), slot(3)] });
+    // Three slots fill the endpoint once chunk 2 has finished: nothing is sent.
+    mocks.parallelism = 3;
+    states.c2 = output("pinning", 2);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    refuseJobWrites((job) => (job.completedAttempts ?? []).includes(2), 1);
+    const waiting = await tick({ ...event, polls: 7 });
+    expect(waiting).toEqual({ ...event, polls: 8, chainReadFailures: 0, conflictRetries: 1, done: false, waitSeconds: 5 });
+    // One line, with the row's kind, the check, and the gRPC code: no owner, key or job ID.
+    const lines = conflictLines(log);
+    expect(lines).toEqual([{ coordinator: "store_conflict", check: "commit", rows: ["OWNER/JOB"], grpcCode: 10,
+      paidPostStarted: false, conflictRetries: 1, outcome: "retried" }]);
+    expect(JSON.stringify(lines)).not.toMatch(/test-job|OWNER#|JOB#/);
+    // The chunk's GPU time was saved before the refused write; its credit wasn't.
+    let job = await saved();
+    expect(job).toMatchObject({ attempt: 0, computeSeconds: 0, usage: { chunks: 1 } });
+    expect(job.completedAttempts ?? []).toEqual([]);
+    expect(mocks.cpu.mock.calls.filter(([input]) => input.action === "verify")).toHaveLength(1);
+
+    const next = await tick(waiting);
+    // A tick that completes drops the count.
+    expect(next).not.toHaveProperty("conflictRetries");
+    expect(next).toMatchObject({ done: false, polls: 9 });
+    job = await saved();
+    expect(job).toMatchObject({ attempt: 0, completedAttempts: [2], computeSeconds: 72, usage: { chunks: 1 } });
+    // The CPU checked the chunk's output again before crediting it.
+    expect(mocks.cpu.mock.calls.filter(([input]) => input.action === "verify")).toHaveLength(2);
+    expect(mocks.prepareRun).not.toHaveBeenCalled();
+    expect(mocks.run).not.toHaveBeenCalled();
+  });
+
+  it("fails the tick for an operator when the refused save follows a paid POST", async () => {
+    mocks.parallelism = 1;
+    await seed();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    // The save of the provider's ID, after the POST.
+    refuseJobWrites((job) => (job.parallelSlots ?? []).some((s) => s.runpodId));
+    await expect(tick(event)).rejects.toBeInstanceOf(Conflict);
+    expect(mocks.run).toHaveBeenCalledTimes(1);
+    expect(conflictLines(log)).toEqual([expect.objectContaining({ paidPostStarted: true, conflictRetries: 1, outcome: "operator" })]);
+    // The intent stays without its ID, fenced for the operator; the reservation stays.
+    const job = await saved();
+    expect(job.parallelSlots!.map((s) => s.runpodId ?? null)).toEqual([null]);
+    expect(job).toMatchObject({ status: "searching", gpuSubmissions: 1, gpuBudgetReservedSeconds: UNIT });
+  });
+
+  it("fails the tick for an operator when any write after the tick's first paid POST is refused", async () => {
+    mocks.parallelism = 1;
+    await seed();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    // The tick's last save, after the POST and the save of its ID.
+    let withId = 0;
+    refuseJobWrites((job) => (job.parallelSlots ?? []).some((s) => s.runpodId) && ++withId === 2);
+    await expect(tick(event)).rejects.toBeInstanceOf(Conflict);
+    expect(withId).toBe(2);
+    expect(mocks.run).toHaveBeenCalledTimes(1);
+    expect(conflictLines(log)).toEqual([expect.objectContaining({ paidPostStarted: true, outcome: "operator" })]);
+    expect((await saved()).parallelSlots!.map((s) => s.runpodId ?? null)).toEqual([expect.any(String)]);
+  });
+
+  it("leaves a conflict that persists for an operator after CONFLICT_RETRY_LIMIT retried ticks", async () => {
+    await seed({ status: "searching", parallelSlots: [slot(0)] });
+    mocks.parallelism = 1;
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    refuseJobWrites(() => true);
+    let state: Tick = event;
+    for (let n = 1; n <= CONFLICT_RETRY_LIMIT; n++) {
+      state = await tick(state);
+      expect(state).toMatchObject({ done: false, waitSeconds: 5, conflictRetries: n });
+    }
+    await expect(tick(state)).rejects.toBeInstanceOf(Conflict);
+    expect(conflictLines(log).map((line) => [line.conflictRetries, line.outcome])).toEqual([
+      ...Array.from({ length: CONFLICT_RETRY_LIMIT }, (_, i) => [i + 1, "retried"]),
+      [CONFLICT_RETRY_LIMIT + 1, "operator"],
+    ]);
+    expect(mocks.run).not.toHaveBeenCalled();
+  });
+
+  it("still ends the old execution when a newer revision was written after a retried tick", async () => {
+    await seed({ status: "searching", parallelSlots: [slot(0)] });
+    mocks.parallelism = 1;
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const refusal = refuseJobWrites(() => true, 1);
+    const waiting = await tick(event);
+    expect(waiting).toMatchObject({ done: false, conflictRetries: 1, revision: 0 });
+    refusal.mockRestore();
+    // An operator's reconciliation records a new polling revision for a new execution.
+    const row = (await store.get(pk, sk))!;
+    await store.put({ ...row, version: row.version + 1, job: { ...(row.job as Job), revision: 1 } }, row.version);
+    mocks.status.mockClear();
+    expect(await tick(waiting)).toMatchObject({ done: true, revision: 0 });
+    expect(mocks.status).not.toHaveBeenCalled();
+  });
+
+  it("leaves any other store error for an operator, without a conflict line", async () => {
+    await seed({ status: "searching", parallelSlots: [slot(0)] });
+    mocks.parallelism = 1;
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const put = store.put.bind(store);
+    vi.spyOn(store, "put").mockImplementation(async (row, expected, options) => {
+      if (row.sk === sk) throw new WriteOutcomeUnknown();
+      return put(row, expected, options);
+    });
+    await expect(tick(event)).rejects.toBeInstanceOf(WriteOutcomeUnknown);
+    expect(conflictLines(log)).toEqual([]);
+  });
+});
+
 describe("grinder image", () => {
-  const OTHER = `ghcr.io/starknet-innovation/qsb-app-grinder@sha256:${"f".repeat(64)}`;
+  const OTHER =`ghcr.io/starknet-innovation/qsb-app-grinder@sha256:${"f".repeat(64)}`;
 
   it("is recorded at the first paid submission, in the same write as its reservation and price", async () => {
     await seed({ grinderImage: undefined });
@@ -2084,7 +2215,7 @@ describe("a held GPU-candidate review", () => {
     expect(mocks.run).not.toHaveBeenCalled();
   });
 
-  it("saves the hold over a concurrent owner pause of the same paid slot", async () => {
+  it("saves the hold over a concurrent owner pause of the same paid slot, then ticks again from the stored job", async () => {
     await seed({ status: "searching", stage: "round2", solution, parallelSlots: [slot(0, "round2")] });
     states.c0 = output("round2", 0, [R1]);
     mocks.cpu.mockImplementationOnce(async () => {
@@ -2093,11 +2224,17 @@ describe("a held GPU-candidate review", () => {
         job: { ...current.job as Job, status: "paused", error: "Paused by owner." } }, current.version);
       return { valid: false };
     });
-    await expect(handler(event)).rejects.toBeInstanceOf(Conflict);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    // The refused save is a Conflict with no paid POST: the next tick reads the job again.
+    expect(await handler(event)).toMatchObject({ ...event, done: false, waitSeconds: 5, conflictRetries: 1 });
+    expect(log.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual(expect.objectContaining({
+      coordinator: "store_conflict", check: "version", rows: ["OWNER/JOB"], expected: 1, stored: 2, outcome: "retried" }));
+    log.mockRestore();
     const row = await store.get(pk, sk);
     expect(row?.job).toMatchObject({ status: "paused", reviewHeld: true, error: REVIEW,
       parallelSlots: [{ runpodId: "c0", heldForReview: true }] });
     expect(row?.gpuReviewEvidence).toMatchObject([{ candidates: [R1] }]);
+    expect(mocks.run).not.toHaveBeenCalled();
   });
 
   it("survives a hit that finishes the search on a later tick: never cleared, never polled, never authorized", async () => {
