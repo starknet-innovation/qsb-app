@@ -113,7 +113,7 @@ for (const scenario of ["success", "uncertain-submission", "miner-rejected", "se
         localStorage.setItem("qsb-funding:" + vault.id, scenario === "malformed-guard" ? "{" : JSON.stringify({txid: scenario === "unknown-guard" ? "" : "ab".repeat(32), amount:"50000"}));
       if (scenario === "local-guard-during-fetch") w.guardDuringFetch = true;
       if (scenario === "below-floor") w.minerFloor = 5;
-      // MARA's minimum is the higher of its floor and its current rate.
+      // MARA's minimum is its Slipstream rate; the lower market rate and floor are ignored.
       if (scenario === "below-current-rate") w.minerRates = { submit_fee_rate: 1, market_rate: 2.5, slipstream_rate: 5, effective_rate: 5 };
       if (scenario === "submit-disabled") w.exactSubmit = false;
       if (scenario === "unrecorded-failure") w.minerOutcomes = ["throw"];

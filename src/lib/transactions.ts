@@ -153,7 +153,7 @@ export function parseFeeRate(value: string): bigint {
 /**
  * The minimum rate, in sat/vB, for a transaction submitted through MARA Slipstream: its
  * `slipstream_rate` from /api/rates, the mempool priority rate times Slipstream's multiplier.
- * `market_rate` and `submit_fee_rate` are lower and aren't used. A quote without a positive
+ * `market_rate` and `submit_fee_rate` aren't used. A quote without a positive
  * `slipstream_rate` is refused, so no lower rate is ever accepted in its place.
  */
 export function minerMinimumRate(rates: { slipstream_rate?: number }): number {
