@@ -424,6 +424,7 @@ export default function TransactionDialog({
       const r = await decryptRecovery(file, pass);
       if (
         r.vault.id !== vault.id ||
+        r.vault.config !== vault.config ||
         r.vault.scriptHash !== vault.scriptHash ||
         (await validateRecovery(r.stateJson)) !== vault.scriptHash
       )
