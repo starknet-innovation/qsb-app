@@ -39,10 +39,10 @@ PATTERNS = [
                 r'putting|setting|flattening|expanding|importing|finding|refreshing)\b[^()\n]{0,80}?)\([^)\s]{6,}\)', re.I),
      r'\1(<id>)'),
 ]
-# The output that records every tfvars setting as last applied (terraform/outputs.tf). The summary compares the plan's
-# with it. Its `shown` values are public or name nothing; its `identifying` ones appear only as a count and a digest,
-# and the digest is never printed.
-SETTINGS = 'deploy_settings'
+# The resource whose input records every tfvars setting as last applied (terraform/data.tf). The summary compares the
+# plan's with it. Its `shown` values are public or name nothing; its `identifying` ones appear only as a count and a
+# digest, and the digest is never printed.
+SETTINGS = 'terraform_data.deploy_settings'
 MAX_ERROR_LINES = 60
 ENVIRONMENT = 'qsb-deploy'
 
@@ -99,11 +99,8 @@ def masks(tfvars_path):
 def output_masks(outputs_path):
     """Every string output: IDs such as the API's don't look identifying, so none are left to chance."""
     outputs = json.loads(Path(outputs_path).read_text())
-    values = {name: o.get('value') for name, o in outputs.items() if name != 'source_commit'}
-    # The settings the summary shows stay readable; the digests of the ones it doesn't are masked like the rest.
-    if isinstance(values.get(SETTINGS), dict):
-        values[SETTINGS] = values[SETTINGS].get('identifying')
-    return record(sorted({v for value in values.values() for v in strings(value) if len(v) >= 6}))
+    return record(sorted({v for name, o in outputs.items() if name != 'source_commit'
+                          for v in strings(o.get('value')) if len(v) >= 6}))
 
 
 def error_excerpt(output):
@@ -170,10 +167,11 @@ def action_name(actions):
 
 
 def settings_rows(change):
-    """The settings table's rows and the names that change, from the plan's change to the settings output: what the
-    last apply recorded against what this plan would. A setting with no earlier record counts as changed."""
+    """The settings table's rows and the names that change, from the plan's change to the settings record: what the
+    last apply that completed recorded against what this plan would. A setting with no earlier record counts as
+    changed."""
     change = change or {}
-    before, after = change.get('before') or {}, change.get('after') or {}
+    before, after = ((change.get(side) or {}).get('input') or {} for side in ('before', 'after'))
     rows, changed = [], []
 
     def row(name, was, now, differs):
@@ -221,8 +219,10 @@ def summary(plan, commit='', plan_digest=''):
                 label_only[rc['type']] += 1
                 continue
         shown = ', '.join(f'`{p}`' for p in paths[:8]) + (f' and {len(paths) - 8} more' if len(paths) > 8 else '')
-        rows.append(f'| `{rc["address"]}` | {action} | {shown} |')
-    settings, settings_changed = settings_rows((plan.get('output_changes') or {}).get(SETTINGS))
+        if rc['address'] != SETTINGS:
+            rows.append(f'| `{rc["address"]}` | {action} | {shown} |')
+    settings, settings_changed = settings_rows(next(
+        (rc['change'] for rc in plan.get('resource_changes', []) if rc.get('address') == SETTINGS), None))
     out = ['## App stack plan', '']
     if commit:
         out.append(f'Commit `{commit}`' + (f', plan sha256 `{plan_digest}`' if plan_digest else '') + '.')
@@ -234,14 +234,17 @@ def summary(plan, commit='', plan_digest=''):
         out += ['', '**Settings that change: ' + ', '.join(f'`{n}`' for n in settings_changed) +
                 '. Check each against the tfvars you meant to deploy before approving.**']
     if settings:
-        out += ['', '| Setting | Applied now | This plan | |', '| --- | --- | --- | --- |', *settings]
+        table = ['', '| Setting | Last completed apply | This plan | |', '| --- | --- | --- | --- |', *settings]
     else:
-        out += ['', '**This plan records no settings: don\'t approve it.**']
+        table = ['', '**This plan records no settings: don\'t approve it.**']
+    rest = []
     if rows:
-        out += ['', '| Resource | Action | Changed attributes |', '| --- | --- | --- |', *rows]
+        rest += ['', '| Resource | Action | Changed attributes |', '| --- | --- | --- |', *rows]
     if label_only:
-        out += ['', 'Labels only: ' + ', '.join(f'{n} × `{t}`' for t, n in sorted(label_only.items())) + '.']
-    return redact('\n'.join(out) + '\n')
+        rest += ['', 'Labels only: ' + ', '.join(f'{n} × `{t}`' for t, n in sorted(label_only.items())) + '.']
+    # The settings table holds only setting names, shown values and counts, none of them identifying. It isn't
+    # redacted: a limit of ten digits or more would otherwise read as a project number.
+    return redact('\n'.join(out)) + '\n' + '\n'.join(table) + '\n' + redact('\n'.join(rest) + '\n')
 
 
 def approvers(environment):
