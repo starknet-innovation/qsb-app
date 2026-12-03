@@ -23,14 +23,14 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 RUN curl -fsSL "https://github.com/astral-sh/python-build-standalone/releases/download/${PYTHON_RELEASE}/${PYTHON_TARBALL}" -o /tmp/python.tar.gz \
     && curl -fsSL "https://github.com/astral-sh/python-build-standalone/releases/download/${PYTHON_RELEASE}/SHA256SUMS" -o /tmp/SHA256SUMS \
-    && test "$$(grep -cF '  ${PYTHON_TARBALL}' /tmp/SHA256SUMS)" = 1 \
-    && hash="$$(grep -F '  ${PYTHON_TARBALL}' /tmp/SHA256SUMS | awk '{print $$1}')" \
-    && printf '%s' "$$hash" | grep -Eqx '[0-9a-f]{64}' \
-    && printf '%s  %s\n' "$$hash" /tmp/python.tar.gz > /tmp/python.sha256 \
+    && grep -F "  ${PYTHON_TARBALL}" /tmp/SHA256SUMS > /tmp/python.sumline \
+    && test "$(grep -c . /tmp/python.sumline)" = 1 \
+    && cut -d' ' -f1 /tmp/python.sumline | grep -Eqx '[0-9a-f]{64}' \
+    && printf '%s  /tmp/python.tar.gz\n' "$(cut -d' ' -f1 /tmp/python.sumline)" > /tmp/python.sha256 \
     && sha256sum -c /tmp/python.sha256 \
     && mkdir -p /opt/python \
     && tar -xzf /tmp/python.tar.gz -C /opt/python --strip-components=1 \
-    && rm /tmp/python.tar.gz /tmp/python.sha256 /tmp/SHA256SUMS \
+    && rm /tmp/python.tar.gz /tmp/python.sha256 /tmp/python.sumline /tmp/SHA256SUMS \
     && /opt/python/bin/python3 --version
 # Exactly the pinned commit: fetched by its SHA and checked after checkout.
 RUN printf '%s' "$PQB_COMMIT" | grep -Eqx '[0-9a-f]{40}' \
