@@ -14,19 +14,23 @@ FROM ${BUILD_BASE} AS build
 ARG PQB_COMMIT
 ARG RUNTIME_IMAGE
 # python-build-standalone, install_only_stripped. Ubuntu 22.04's python3 is 3.10; the patched
-# dependency set needs 3.12. The sha256 is the line for this file in that release's SHA256SUMS.
-ARG PYTHON_URL=https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.12.16+20261201-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz
-ARG PYTHON_SHA256=9c494efad4224aa6f6ed2e0083ff26abd2a743c6698451fd99758974b453a617
+# dependency set needs 3.12. The checksum is that release's SHA256SUMS line for this archive.
+ARG PYTHON_RELEASE=20261201
+ARG PYTHON_TARBALL=cpython-3.12.16+20261201-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz
 ENV DEBIAN_FRONTEND=noninteractive PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl git \
     && rm -rf /var/lib/apt/lists/*
-RUN curl -fsSL "$PYTHON_URL" -o /tmp/python.tar.gz \
-    && printf '%s  %s\n' "$PYTHON_SHA256" /tmp/python.tar.gz > /tmp/python.sha256 \
+RUN curl -fsSL "https://github.com/astral-sh/python-build-standalone/releases/download/${PYTHON_RELEASE}/${PYTHON_TARBALL}" -o /tmp/python.tar.gz \
+    && curl -fsSL "https://github.com/astral-sh/python-build-standalone/releases/download/${PYTHON_RELEASE}/SHA256SUMS" -o /tmp/SHA256SUMS \
+    && test "$$(grep -cF '  ${PYTHON_TARBALL}' /tmp/SHA256SUMS)" = 1 \
+    && hash="$$(grep -F '  ${PYTHON_TARBALL}' /tmp/SHA256SUMS | awk '{print $$1}')" \
+    && printf '%s' "$$hash" | grep -Eqx '[0-9a-f]{64}' \
+    && printf '%s  %s\n' "$$hash" /tmp/python.tar.gz > /tmp/python.sha256 \
     && sha256sum -c /tmp/python.sha256 \
     && mkdir -p /opt/python \
     && tar -xzf /tmp/python.tar.gz -C /opt/python --strip-components=1 \
-    && rm /tmp/python.tar.gz /tmp/python.sha256 \
+    && rm /tmp/python.tar.gz /tmp/python.sha256 /tmp/SHA256SUMS \
     && /opt/python/bin/python3 --version
 # Exactly the pinned commit: fetched by its SHA and checked after checkout.
 RUN printf '%s' "$PQB_COMMIT" | grep -Eqx '[0-9a-f]{40}' \

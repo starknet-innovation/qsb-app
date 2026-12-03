@@ -53,9 +53,9 @@ from those digests, and records them in the image's labels: the build stage's in
 
 The venv's interpreter is CPython 3.12.16 from
 [python-build-standalone](https://github.com/astral-sh/python-build-standalone) release `20261201`
-(`install_only_stripped`, linux x86_64), checked against the sha256 in the Dockerfile and copied
-into the runtime stage with the venv. Ubuntu 22.04's `python3` is 3.10, and the patched
-`dnspython` pin requires 3.11 or newer.
+(`install_only_stripped`, linux x86_64). The build checks the archive against that release's
+`SHA256SUMS` and copies the interpreter into the runtime stage with the venv. Ubuntu 22.04's
+`python3` is 3.10, and the patched `dnspython` pin requires 3.11 or newer.
 
 `.github/workflows/grinder-image.yml` builds for `linux/amd64`, pushes
 `ghcr.io/starknet-innovation/qsb-app-grinder` by digest, attests its build provenance, and prints
