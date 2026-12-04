@@ -6,9 +6,9 @@ Run it as a project administrator with gcloud. Plans by default; --apply creates
 and its IAM bindings. Never changes an existing key: it stops if service-fee already exists. The key material never
 leaves the HSM and can't be exported, so the fee address's funds exist only as long as the key version does.
 
-Only the named signers (user: members, who sign in with 2-step verification) get roles/cloudkms.signer. The deploy
-service account gets read access only (roles/cloudkms.viewer and roles/cloudkms.publicKeyViewer): Terraform reads the
-public key and checks the key's policy, and never signs.
+Only the named signers (user: members, who sign in with 2-step verification) get roles/cloudkms.signer. The deploy's
+two service accounts get read access only (roles/cloudkms.viewer and roles/cloudkms.publicKeyViewer): Terraform reads
+the public key and checks the key's policy, and never signs.
 """
 import argparse
 import json
@@ -56,8 +56,9 @@ def commands(project, region, signers, create_key_ring=True):
     out.append(['gcloud', 'kms', 'keys', 'create', KEY, '--keyring', KEY_RING, *where,
                 '--purpose', 'asymmetric-signing', '--default-algorithm', ALGORITHM, '--protection-level', 'hsm',
                 '--destroy-scheduled-duration', DESTROY_SCHEDULED, '--labels', 'application=qsb'])
-    deploy = f'serviceAccount:qsb-deploy@{project}.iam.gserviceaccount.com'
-    for member, roles in [*((m, SIGNER_ROLES) for m in members), (deploy, DEPLOY_ROLES)]:
+    # The deploy's two identities (ops/github-gcp/bootstrap.py): the plan reads the key, and so may the apply.
+    readers = [f'serviceAccount:{name}@{project}.iam.gserviceaccount.com' for name in ('qsb-deploy', 'qsb-plan')]
+    for member, roles in [*((m, SIGNER_ROLES) for m in members), *((r, DEPLOY_ROLES) for r in readers)]:
         for role in roles:
             out.append(['gcloud', 'kms', 'keys', 'add-iam-policy-binding', KEY, '--keyring', KEY_RING, *where,
                         '--member', member, '--role', role, '--condition', 'None', '--quiet'])

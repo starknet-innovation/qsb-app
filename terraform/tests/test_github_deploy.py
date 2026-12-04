@@ -1,5 +1,6 @@
 """Offline checks that the deploy workflow's helpers never let identifying values into the public Actions log, and
 that the build job's archive unpacks to files under .build only."""
+import base64
 import contextlib
 import io
 import json
@@ -233,6 +234,91 @@ class Approval(unittest.TestCase):
         self.assertEqual(gd.approvers({'protection_rules': [{'type': 'required_reviewers', 'reviewers': []}]}), 0)
         self.assertEqual(gd.approvers({'name': 'qsb-deploy'}), 0)
         self.assertEqual(gd.approvers(None), 0)
+
+
+class Subjects(unittest.TestCase):
+    POOL = f'iam.googleapis.com/projects/{NUMBER}/locations/global/workloadIdentityPools/github'
+
+    def policy(self, *members, role='roles/iam.workloadIdentityUser', **extra):
+        return {'bindings': [{'role': role, 'members': list(members), **extra}], 'etag': 'x', 'version': 1}
+
+    POOL_PATH = POOL.removeprefix('iam.googleapis.com/')
+    PROVIDER = f'{POOL_PATH}/providers/qsb-app'
+    PREFIX = 'repo:starknet-innovation@1/qsb-app@2'
+    MAIN, ENV = ':ref:refs/heads/main', ':environment:qsb-deploy'
+
+    def subject(self, suffix, prefix=PREFIX, pool=None):
+        return f'principal://{pool or self.POOL}/subject/{prefix}{suffix}'
+
+    def test_one_subject_and_nothing_else_passes(self):
+        self.assertEqual(gd.single_subject(self.policy(self.subject(self.ENV)), self.POOL_PATH, self.ENV), self.PREFIX)
+        self.assertEqual(gd.single_subject(self.policy(self.subject(self.MAIN, 'repo:o/r')), self.POOL_PATH, self.MAIN), 'repo:o/r')
+
+    def test_anything_wider_is_refused(self):
+        subject = self.subject(self.MAIN)
+        repository = f'principalSet://{self.POOL}/attribute.repository/starknet-innovation/qsb-app'
+        wider = {
+            'a whole repository': self.policy(repository),
+            'a whole pool': self.policy(f'principalSet://{self.POOL}/*'),
+            'a second subject': self.policy(subject, self.subject(self.MAIN, 'repo:o/r')),
+            'a repository beside the subject': self.policy(subject, repository),
+            'a user': self.policy('user:alice@example.org'),
+            'another role': self.policy(subject, role='roles/iam.serviceAccountTokenCreator'),
+            'a second binding': {'bindings': self.policy(subject)['bindings'] + self.policy(
+                'user:alice@example.org', role='roles/iam.serviceAccountTokenCreator')['bindings']},
+            'a condition': self.policy(subject, condition={'expression': 'true'}),
+            'another pool': self.policy(self.subject(self.MAIN, pool=self.POOL + '2')),
+            'the environment\'s subject': self.policy(self.subject(self.ENV)),
+            'a longer subject': self.policy(subject + '2'),
+            'another branch': self.policy(self.subject(':ref:refs/heads/other:ref:refs/heads/main')),
+            'no binding': {'etag': 'x'},
+            'nothing': None,
+        }
+        for what, policy in wider.items():
+            with self.subTest(what):
+                self.assertIsNone(gd.single_subject(policy, self.POOL_PATH, self.MAIN))
+
+    def test_each_account_takes_its_own_subject_of_one_repository(self):
+        plan, deploy = self.policy(self.subject(self.MAIN)), self.policy(self.subject(self.ENV))
+        self.assertTrue(gd.subjects_split(self.PROVIDER, plan, deploy))
+        for provider in (None, '', self.POOL_PATH, self.PROVIDER.replace(NUMBER, NUMBER[::-1]),
+                         self.PROVIDER.replace('/github/', '/other/')):
+            self.assertFalse(gd.subjects_split(provider, plan, deploy))
+        refused = {
+            'swapped': (deploy, plan),
+            'both the branch': (plan, plan),
+            'both the environment': (deploy, deploy),
+            'another repository\'s environment': (plan, self.policy(self.subject(self.ENV, 'repo:o/r'))),
+            'another environment': (plan, self.policy(self.subject(':environment:other'))),
+            'a wide deploy': (plan, self.policy(f'principalSet://{self.POOL}/*')),
+            'a wide plan': (self.policy(f'principalSet://{self.POOL}/*'), deploy),
+            'no policies': (None, None),
+        }
+        for what, (p, d) in refused.items():
+            with self.subTest(what):
+                self.assertFalse(gd.subjects_split(self.PROVIDER, p, d))
+
+    def test_the_command_fails_without_naming_the_policy(self):
+        with tempfile.TemporaryDirectory() as d:
+            plan, deploy, bad = Path(d, 'plan.json'), Path(d, 'deploy.json'), Path(d, 'bad.json')
+            plan.write_text(json.dumps(self.policy(self.subject(self.MAIN))))
+            deploy.write_text(json.dumps(self.policy(self.subject(self.ENV))))
+            bad.write_text(json.dumps(self.policy(f'principalSet://{self.POOL}/attribute.repository/o/r')))
+            os.environ['QSB_WIF_PROVIDER'] = self.PROVIDER
+            self.addCleanup(os.environ.pop, 'QSB_WIF_PROVIDER', None)
+            self.assertEqual(gd.main(['single-subject', str(plan), str(deploy)]), 0)
+            for paths in ([plan, bad], [deploy, plan]):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(gd.main(['single-subject', *map(str, paths)]), 1)
+                self.assertNotIn(NUMBER, out.getvalue())
+            with self.assertRaises(SystemExit):
+                gd.main(['single-subject', str(plan)])
+
+    def test_a_tokens_subject_is_read_from_its_payload(self):
+        payload = base64.urlsafe_b64encode(json.dumps({'sub': 'repo:o@1/r@2:environment:qsb-deploy'}).encode())
+        self.assertEqual(gd.token_subject(f'e30.{payload.decode().rstrip("=")}.sig'),
+                         'repo:o@1/r@2:environment:qsb-deploy')
 
 
 class Run(unittest.TestCase):

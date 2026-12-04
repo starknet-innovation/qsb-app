@@ -10,26 +10,32 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
-      QSB_SERVICE_ACCOUNT: ${{ secrets.QSB_GCP_SERVICE_ACCOUNT }}
+      QSB_SERVICE_ACCOUNT: ${{ secrets.QSB_GCP_PLAN_SERVICE_ACCOUNT }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      # Diagnostic only: the subject the service account must be bound to (ops/github-gcp/bootstrap.py). It names the
+      # repository and the branch; nothing private.
+      - name: Show this job's OIDC subject
+        run: python3 terraform/scripts/github_deploy.py subject || echo "Could not read this job's OIDC subject."
       # The repository is public: the provider, project number and caller identity stay out of the log.
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
         with:
           workload_identity_provider: ${{ secrets.QSB_GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ secrets.QSB_GCP_SERVICE_ACCOUNT }}
+          service_account: ${{ secrets.QSB_GCP_PLAN_SERVICE_ACCOUNT }}
           create_credentials_file: true
           export_environment_variables: true
       - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db
-      - name: Check that GitHub can use the deploy service account
+      # qsb-plan, the read-only identity any job of this workflow or the deploy's gets on main. qsb-deploy takes only
+      # a job a reviewer approved on the qsb-deploy environment, so the deploy's own apply job checks that one.
+      - name: Check that GitHub can use the plan service account
         run: |
           # Prints a token only into a file, then checks the identity it belongs to.
           gcloud auth print-access-token > "$RUNNER_TEMP/token" 2> "$RUNNER_TEMP/auth.log" \
             || { python3 terraform/scripts/github_deploy.py redact < "$RUNNER_TEMP/auth.log"; exit 1; }
           rm -f "$RUNNER_TEMP/token"
           test "$(gcloud auth list --filter=status:ACTIVE --format='value(account)')" = "$QSB_SERVICE_ACCOUNT" \
-            || { echo "gcloud isn't using the deploy service account."; exit 1; }
-          [[ "$QSB_SERVICE_ACCOUNT" == qsb-deploy@qsb-app.iam.gserviceaccount.com ]] || { echo "That isn't qsb-deploy."; exit 1; }
-          echo "Authenticated as qsb-deploy."
+            || { echo "gcloud isn't using the plan service account."; exit 1; }
+          [[ "$QSB_SERVICE_ACCOUNT" == qsb-plan@qsb-app.iam.gserviceaccount.com ]] || { echo "That isn't qsb-plan."; exit 1; }
+          echo "Authenticated as qsb-plan."

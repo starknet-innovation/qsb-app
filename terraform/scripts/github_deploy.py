@@ -14,8 +14,13 @@ identify nothing, and counts. The raw output goes to a private log file, which t
                                    for the step summary
   redact                           redact stdin to stdout
   require-approver                 fail unless the qsb-deploy environment requires a reviewer
+  subject                          print the subject of this job's GitHub OIDC token, which names nothing private
+  single-subject PLAN_POLICY_JSON DEPLOY_POLICY_JSON
+                                   fail unless qsb-plan's IAM policy admits only the main branch's workload identity
+                                   subject and qsb-deploy's only the qsb-deploy environment's, in QSB_WIF_PROVIDER's pool
   unpack BUILD_TAR DEST            extract the build job's archive into DEST: files and directories under .build only
 """
+import base64
 import json
 import os
 import re
@@ -277,6 +282,46 @@ def require_approver():
     return 0
 
 
+def token_subject(token):
+    """The sub claim of a JWT, unverified: only to show which subject a job would present."""
+    payload = token.split('.')[1]
+    return json.loads(base64.urlsafe_b64decode(payload + '=' * (-len(payload) % 4)))['sub']
+
+
+def subject():
+    # An audience no workload identity provider accepts: this token is only read for its subject, then dropped.
+    request = urllib.request.Request(
+        os.environ['ACTIONS_ID_TOKEN_REQUEST_URL'] + '&audience=qsb-subject-check',
+        headers={'Authorization': f'Bearer {os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]}'})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        print(f'This job\'s OIDC subject: {token_subject(json.load(response)["value"])}')
+    return 0
+
+
+def single_subject(policy, pool, suffix):
+    """The prefix of the one federated subject a service account's IAM policy lets impersonate it, or None unless
+    that is all the policy holds: one subject of `pool` ending in `suffix`, no set of principals (a whole repository
+    or pool), no other member, no other role."""
+    bindings = (policy or {}).get('bindings') or []
+    members = [m for b in bindings for m in b.get('members') or []]
+    if (len(bindings) != 1 or bindings[0].get('role') != 'roles/iam.workloadIdentityUser'
+            or 'condition' in bindings[0] or len(members) != 1):
+        return None
+    match = re.fullmatch(re.escape(f'principal://iam.googleapis.com/{pool}/subject/') + r'(repo:[^:]+)' +
+                         re.escape(suffix), members[0])
+    return match and match[1]
+
+
+def subjects_split(provider, plan_policy, deploy_policy):
+    """Whether qsb-plan admits only this repository's main branch and qsb-deploy only its qsb-deploy environment,
+    both through the pool of the workload identity provider the deploy uses."""
+    pool, _, name = (provider or '').partition('/providers/')
+    if not name or not re.fullmatch(r'projects/\d+/locations/global/workloadIdentityPools/[a-z0-9-]+', pool):
+        return False
+    plan = single_subject(plan_policy, pool, ':ref:refs/heads/main')
+    return bool(plan) and plan == single_subject(deploy_policy, pool, f':environment:{ENVIRONMENT}')
+
+
 BUILD_DIR = '.build'
 
 
@@ -335,6 +380,14 @@ def main(argv):
         return 0
     if argv == ['require-approver']:
         return require_approver()
+    if argv == ['subject']:
+        return subject()
+    if argv[:1] == ['single-subject'] and len(argv) == 3:
+        if subjects_split(os.environ.get('QSB_WIF_PROVIDER'), *(json.loads(Path(path).read_text()) for path in argv[1:])):
+            return 0
+        print('qsb-plan must admit only the main branch\'s workload identity subject and qsb-deploy only the '
+              'qsb-deploy environment\'s. See ops/github-gcp/README.md.')
+        return 1
     if argv[:1] == ['unpack'] and len(argv) == 3:
         return unpack(argv[1], argv[2])
     if argv == ['redact']:
