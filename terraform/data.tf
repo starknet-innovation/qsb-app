@@ -226,3 +226,85 @@ locals {
   # The key's public key as base64 DER SubjectPublicKeyInfo, the form the API reads (server/service-fee.ts).
   service_fee_public_key = var.service_fee_enabled ? replace(replace(data.google_kms_crypto_key_version.service_fee[0].public_key[0].pem, "/-----(BEGIN|END) PUBLIC KEY-----/", ""), "/\\s+/", "") : ""
 }
+
+# Every setting the tfvars carry, as last applied. The tfvars live outside Git, so this is what the deploy's summary
+# compares the plan with (terraform/scripts/github_deploy.py): a `shown` value is printed before and after; an
+# `identifying` one only as how many values it has and whether they changed. source_commit, app_image and
+# build_manifest_path aren't tfvars settings: the deploy sets the first two and the third is for tests. project and
+# region aren't recorded either: terraform_data.region_pin refuses a change to them. This record depends on
+# every other resource, so an apply that fails part-way leaves the earlier record and the next plan still shows the
+# settings as changing.
+resource "terraform_data" "deploy_settings" {
+  input = {
+    shown = {
+      network                    = var.network
+      mainnet_enabled            = var.mainnet_enabled
+      exact_submit_enabled       = var.exact_submit_enabled
+      api_keys_enabled           = var.api_keys_enabled
+      webhook_dispatcher_enabled = var.webhook_dispatcher_enabled
+      service_fee_enabled        = var.service_fee_enabled
+      max_instances              = var.max_instances
+      owner_max_active_jobs      = var.owner_max_active_jobs
+      owner_max_gpu_seconds      = var.owner_max_gpu_seconds
+      grinder_commit             = var.grinder_commit
+      runpod_api_key_secret      = var.runpod_api_key_secret
+      slipstream_secret          = var.slipstream_secret
+    }
+    identifying = {
+      for name, values in {
+        domain                      = [var.domain]
+        dns_zone                    = [var.dns_zone]
+        runpod_endpoint_id          = compact([var.runpod_endpoint_id])
+        grinder_image               = compact([var.grinder_image])
+        operator_members            = sort(tolist(var.operator_members))
+        service_fee_signers         = sort(tolist(var.service_fee_signers))
+        owner_allowlist             = sort(tolist(var.owner_allowlist))
+        alert_notification_channels = var.alert_notification_channels
+      } : name => { count = length(values), sha256 = sha256(jsonencode(values)) }
+    }
+  }
+  depends_on = [
+    google_service_account.runtime,
+    google_project_iam_member.records,
+    google_secret_manager_secret_iam_member.runpod_credential,
+    google_secret_manager_secret_iam_member.miner_credential,
+    google_project_iam_member.start,
+    google_cloud_run_v2_service.app,
+    terraform_data.release,
+    google_firestore_database.records,
+    google_firestore_field.expire_at,
+    google_firestore_field.body,
+    google_firestore_index.records,
+    google_project_iam_member.operator,
+    google_secret_manager_secret_iam_member.operator_runpod,
+    google_project_iam_member.fee_signer_quota,
+    terraform_data.region_pin,
+    google_project_service.required,
+    google_storage_bucket.web,
+    google_storage_bucket_iam_member.web_public,
+    google_storage_bucket_object.assets,
+    google_storage_bucket_object.static,
+    google_storage_bucket_object.index,
+    google_compute_backend_bucket.web,
+    google_compute_region_network_endpoint_group.api,
+    google_compute_backend_service.api,
+    google_compute_url_map.web,
+    google_compute_managed_ssl_certificate.web,
+    google_compute_ssl_policy.web,
+    google_compute_target_https_proxy.web,
+    google_compute_global_address.web,
+    google_compute_global_forwarding_rule.web,
+    google_dns_record_set.web,
+    google_service_account.scheduler,
+    google_cloud_run_v2_service_iam_member.webhooks_invoker,
+    google_cloud_scheduler_job.webhooks,
+    google_service_account.workflow,
+    google_cloud_run_v2_service_iam_member.coordinator_invoker,
+    google_project_iam_member.workflow_logs,
+    google_workflows_workflow.withdrawal,
+    google_monitoring_alert_policy.service_errors,
+    google_monitoring_alert_policy.workflow_failures,
+    google_logging_metric.stray_payments,
+    google_monitoring_alert_policy.stray_payments,
+  ]
+}

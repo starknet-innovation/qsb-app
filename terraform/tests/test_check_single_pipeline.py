@@ -367,6 +367,10 @@ class Source(unittest.TestCase):
                      'member    = google_service_account.runtime["api"].member', 'runpod_credential must grant')
         self.refused('operator.tf', 'member    = each.value', 'member    = "user:x@example.org"', 'operator_runpod must grant')
         self.refused('web.tf', 'locals {', 'locals {\n  leak = var.runpod_api_key_secret', 'may feed only')
+        self.refused('data.tf', 'resource "terraform_data" "deploy_settings" {',
+                     'resource "terraform_data" "deploy_settings" {\n  triggers_replace = var.runpod_api_key_secret', 'may feed only')
+        self.refused('data.tf', 'slipstream_secret          = var.slipstream_secret', 'slipstream_secret          = var.runpod_api_key_secret',
+                     'may feed only')
         self.refused('compute.tf', 'resource "google_project_iam_member" "records"',
                      'resource "google_secret_manager_secret_iam_member" "extra" {}\nresource "google_project_iam_member" "records"',
                      'not reviewed')

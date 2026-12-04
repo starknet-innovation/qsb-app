@@ -59,7 +59,7 @@ In this order. Every step is a project owner's; nothing in the repository runs t
    gcloud storage cp app.tfvars.json gs://qsb-app-tfstate/qsb/main/app.tfvars.json --project qsb-app
    ```
 
-   Leave out `source_commit` and `app_image`: the deploy passes both. Keep the file out of Git. To change a setting later, such as a mainnet switch or the Runpod settings, upload a new file and run the deploy.
+   Leave out `source_commit` and `app_image`: the deploy passes both. Keep the file out of Git. To change a setting later, such as a mainnet switch or the Runpod settings, upload a new file and run the deploy; its summary names every setting that differs from the last apply ([Deploy from GitHub](../../terraform/README.md#deploy-from-github)).
 6. **GitHub.** Set the three repository secrets from the bootstrap's output, piped so no value is printed:
 
    ```sh
