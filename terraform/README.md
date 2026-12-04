@@ -57,7 +57,7 @@ Artifacts must remain in `terraform/.build` through plan and apply. Terraform re
 ## Deploy from GitHub
 
 `.github/workflows/deploy.yml` plans and applies as `qsb-deploy`, through Workload Identity Federation ([bootstrap](../ops/github-gcp/README.md)). It runs on every push to `main` except docs-only ones, and on demand from the Actions tab, while the repository variable `QSB_GCP_DEPLOY_ENABLED` is `true`:
-1. **build**, with no cloud credentials: the build above, and the runtime image as an OCI archive, from exactly the context the manifest lists.
+1. **build**, with no cloud credentials: the build above, and the runtime image as an OCI archive, from exactly the context the manifest lists. The plan and apply jobs take its build as an archive, checked by digest, and unpack it with `github_deploy.py unpack`, which refuses anything but regular files and directories under `terraform/.build`: the build job runs npm and bundlers, so its archive can't replace a script or add a Terraform file to the checkout the credentialed jobs run.
 2. **plan**: pushes the image by digest, tagged `<commit>-<run>-<attempt>`, and checks the pushed digest is the built one. Then it fetches the tfvars, plans with `source_commit` and `app_image` set to the pushed commit and image, writes a summary to the run page, runs `check-single-pipeline.py --deploy` and keeps the saved plan in the state bucket.
 3. **approve**: waits for a reviewer on the `qsb-deploy` environment. Read the summary on the run page, then approve or reject.
 4. **apply**: applies that exact plan, checked by digest, with the build the plan used. Terraform refuses the plan if the state has changed since. Re-running a failed apply job reuses its approval and plan.
