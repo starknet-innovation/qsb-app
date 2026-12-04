@@ -9,8 +9,12 @@ import { encryptRecovery } from "../src/lib/backup";
 import type { PublicVault } from "../src/lib/model";
 import { withVaultConfiguration } from "../src/lib/provenance";
 import { pqbVaultFields } from "./pqb-vault-fixture";
-/** Mounts the deposit dialog for a PQB vault, or for a Config A vault, which takes no deposit. */
-export async function mount(config: "PQB" | "A" = "PQB") {
+/**
+ * Mounts the deposit dialog for a PQB vault, or for a Config A vault, which takes no deposit.
+ * With `swappedScript`, the dialog is given the vault as a server would name it with another
+ * script under the same id and script hash; the backup keeps the real one.
+ */
+export async function mount(config: "PQB" | "A" = "PQB", swappedScript = false) {
   const key = new Uint8Array(32).fill(7),
     pub = secp256k1.getPublicKey(key);
   const address = btc.p2wpkh(pub).address!;
@@ -60,7 +64,7 @@ export async function mount(config: "PQB" | "A" = "PQB") {
   document.body.append(el);
   createRoot(el).render(
     <TransactionDialog
-      vault={vault}
+      vault={swappedScript ? { ...vault, scriptHex: pqbVaultFields(2).scriptHex } : vault}
       wallet={{ address, publicKey: hex.encode(pub), type: "p2wpkh" }}
       onClose={() => {}}
       onUpdated={() => {}}

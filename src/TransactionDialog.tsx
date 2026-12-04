@@ -359,7 +359,7 @@ export default function TransactionDialog({
       return fundingFeeForRate(
         selected.map((p) => BigInt(p.value)),
         nestedPaymentAddress(wallet.address),
-        vault.scriptHex.length / 2,
+        (unlocked?.vault ?? vault).scriptHex.length / 2,
         parseBtc(amount),
         parseFeeRate(feeRate),
         serviceFeeChoice?.output.amount,
@@ -424,10 +424,15 @@ export default function TransactionDialog({
       const r = await decryptRecovery(file, pass);
       if (
         r.vault.id !== vault.id ||
+        r.vault.config !== vault.config ||
         r.vault.scriptHash !== vault.scriptHash ||
         (await validateRecovery(r.stateJson)) !== vault.scriptHash
       )
         throw Error("This backup belongs to a different vault.");
+      // The server names the script too. Only the backup's own, which decryptRecovery bound to the
+      // vault's configuration, is ever paid or spent; a server that names another is refused here.
+      if (r.vault.scriptHex.toLowerCase() !== vault.scriptHex.toLowerCase())
+        throw Error("The server's script for this vault isn't the one in this backup. Nothing was signed. Contact the service operator.");
       // The web app only authorizes withdrawals it started, which always have a helper.
       if (job && !job.manifest.helper)
         throw Error("This withdrawal has no helper input. Authorize it with the custody that holds its vault.");
@@ -588,7 +593,7 @@ export default function TransactionDialog({
         const quote = fundingFeeForRate(
             inputs.map((i) => i.value),
             nestedPaymentAddress(wallet.address),
-            vault.scriptHex.length / 2,
+            unlocked.vault.scriptHex.length / 2,
             amountSats,
             rate,
             serviceFee?.output.amount,
@@ -596,7 +601,7 @@ export default function TransactionDialog({
           feeSats = quote.fee;
         const expected = fundingPsbt(
           inputs,
-          vault.scriptHex,
+          unlocked.vault.scriptHex,
           amountSats,
           feeSats,
           wallet.address,
@@ -791,7 +796,7 @@ export default function TransactionDialog({
           stateJson: unlocked.stateJson,
           helper,
           fundingPreviousTxHex: previousTxHex,
-          vaultScriptHex: vault.scriptHex,
+          vaultScriptHex: unlocked.vault.scriptHex,
           assemble: assembleQsb,
         }) : undefined;
         const raw = local ? local.raw : await assembleQsb(
@@ -829,7 +834,7 @@ export default function TransactionDialog({
           ? local.transaction
           : helperPsbt(raw, helper, previousTxHex, {
               value: job.manifest.funding.value,
-              scriptHex: vault.scriptHex,
+              scriptHex: unlocked.vault.scriptHex,
             });
         check();
         if (!local) await assertOperations();
