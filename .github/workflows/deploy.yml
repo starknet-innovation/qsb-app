@@ -131,7 +131,7 @@ jobs:
         run: |
           echo "$DIGEST  $RUNNER_TEMP/build.tar" | sha256sum --check --quiet
           echo "$IMAGE_ARCHIVE  $RUNNER_TEMP/image.tar" | sha256sum --check --quiet
-          tar -C terraform -xf "$RUNNER_TEMP/build.tar"
+          python3 terraform/scripts/github_deploy.py unpack "$RUNNER_TEMP/build.tar" terraform
           mkdir -p "$RUNNER_TEMP/logs"
           echo "LOGS=$RUNNER_TEMP/logs" >> "$GITHUB_ENV"
           echo "QSB_REDACT_FILE=$RUNNER_TEMP/redact.txt" >> "$GITHUB_ENV"
@@ -266,7 +266,7 @@ jobs:
           DIGEST: ${{ needs.build.outputs.digest }}
         run: |
           echo "$DIGEST  $RUNNER_TEMP/build.tar" | sha256sum --check --quiet
-          tar -C terraform -xf "$RUNNER_TEMP/build.tar"
+          python3 terraform/scripts/github_deploy.py unpack "$RUNNER_TEMP/build.tar" terraform
           mkdir -p "$RUNNER_TEMP/logs"
           echo "LOGS=$RUNNER_TEMP/logs" >> "$GITHUB_ENV"
           echo "QSB_REDACT_FILE=$RUNNER_TEMP/redact.txt" >> "$GITHUB_ENV"

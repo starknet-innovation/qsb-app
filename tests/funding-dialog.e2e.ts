@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-for (const scenario of ["success", "uncertain-submission", "miner-rejected", "server-submitted", "server-confirmed", "server-funding", "server-missing", "server-read-failure", "local-guard", "local-guard-during-fetch", "unknown-guard", "malformed-guard", "below-floor", "below-current-rate", "submit-disabled", "unrecorded-failure", "miner-unavailable", "disabled-after-sign", "different-bytes", "no-deposit", "held-at-submit", "held-at-record", "config-a", "server-config-a"]) {
+for (const scenario of ["success", "uncertain-submission", "miner-rejected", "server-submitted", "server-confirmed", "server-funding", "server-missing", "server-read-failure", "local-guard", "local-guard-during-fetch", "unknown-guard", "malformed-guard", "below-floor", "below-current-rate", "submit-disabled", "unrecorded-failure", "miner-unavailable", "disabled-after-sign", "different-bytes", "no-deposit", "held-at-submit", "held-at-record", "config-a", "server-config-a", "swapped-script"]) {
   const uncertain = scenario === "uncertain-submission";
   test(`deposit dialog preserves one-deposit guard (${scenario})`, async ({
     page,
@@ -66,10 +66,10 @@ for (const scenario of ["success", "uncertain-submission", "miner-rejected", "se
     // A fractional minimum is suggested as is, not rounded up to a whole sat/vB.
     if (scenario === "success") await page.evaluate(() => { (window as any).minerRates = { submit_fee_rate: 1, slipstream_rate: 1.5 }; });
     // This server serves PQB vaults only: a Config A vault takes no deposit.
-    const data = await page.evaluate(async (config) => {
+    const data = await page.evaluate(async ([config, swappedScript]) => {
       const p = "/tests/funding-dialog-harness.tsx";
-      return (await import(p)).mount(config);
-    }, scenario === "config-a" ? "A" : "PQB");
+      return (await import(p)).mount(config, swappedScript);
+    }, [scenario === "config-a" ? "A" : "PQB", scenario === "swapped-script"] as const);
     const dialog = page.getByRole("dialog");
     await dialog
       .getByLabel("Recovery backup", { exact: true })
@@ -80,6 +80,15 @@ for (const scenario of ["success", "uncertain-submission", "miner-rejected", "se
       });
     await dialog.getByLabel("Backup passphrase").fill(data.password);
     await dialog.getByRole("button", { name: "Verify backup locally" }).click();
+    if (scenario === "swapped-script") {
+      // The server named another script under this vault's id and hash: the backup doesn't unlock
+      // a deposit to it, and nothing reaches the wallet.
+      await expect(dialog).toContainText("The server's script for this vault isn't the one in this backup. Nothing was signed.");
+      await expect(dialog).not.toContainText("Recovery backup verified");
+      expect(await page.evaluate(() => (window as any).walletCalls)).toBe(0);
+      expect(await page.evaluate(() => (window as any).submitCalls ?? 0)).toBe(0);
+      return;
+    }
     await expect(dialog).toContainText("Recovery backup verified");
     if (scenario === "success") await expect(dialog.getByLabel("Miner fee rate (sat/vB)")).toHaveValue("1.5");
     await dialog.locator("fieldset").getByRole("checkbox").check();

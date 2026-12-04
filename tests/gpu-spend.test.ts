@@ -19,7 +19,7 @@ const fresh = {
 it("bundles the reviewed limits: 30 GPUs, 420-second chunks, 5-second idle and 120-second start-up, 100 USD a withdrawal and a 0.5 USD hourly price floor", () => {
   expect(raw).toEqual({
     workersMax: 30, workersMin: 0, executionTimeoutMs: 420000, maxIdleSeconds: 5, maxInitSeconds: 120,
-    maxJobUsd: 100, minUsdPerGpuHour: 0.5,
+    maxJobUsd: 100, maxRaisedJobUsd: 300, minUsdPerGpuHour: 0.5,
   });
   expect(gpuSpendLimits).toEqual(raw);
   expect(gpuSpendLimits).not.toHaveProperty("maxJobGpuSeconds");
@@ -112,6 +112,26 @@ it("freezes a withdrawal's cap with its price, and accepts no frozen cap some re
   for (const gpuCapSeconds of [268657, -1, 1.5, NaN, Number.MAX_SAFE_INTEGER])
     expect(() => frozenGpuSecondsCap({ gpuUsdPerHour: 1.34, gpuCapSeconds })).toThrow(/accounting/);
   expect(() => frozenGpuSecondsCap({ gpuUsdPerHour: 0.1, gpuCapSeconds: 1 })).toThrow("GpuPriceUnconfirmed");
+});
+it("accepts a raised cap only up to what its recorded raised USD buys, within the reviewed raise ceiling", () => {
+  const raised = Math.floor((300 / 1.34) * 3600);
+  expect(frozenGpuSecondsCap({ gpuUsdPerHour: 1.34, gpuCapSeconds: raised, gpuCapRaisedUsd: 300 })).toBe(raised);
+  expect(frozenGpuSecondsCap({ gpuUsdPerHour: 1.34, gpuCapSeconds: 268657, gpuCapRaisedUsd: 150 })).toBe(268657);
+  // Without a recorded raise, the 100 USD ceiling still holds.
+  expect(() => frozenGpuSecondsCap({ gpuUsdPerHour: 1.34, gpuCapSeconds: raised })).toThrow(/accounting/);
+  expect(() => frozenGpuSecondsCap({ gpuUsdPerHour: 1.34, gpuCapSeconds: raised + 1, gpuCapRaisedUsd: 300 })).toThrow(/accounting/);
+  // A raised USD that buys less than the cap, or one outside the ceiling, is invalid.
+  expect(() => frozenGpuSecondsCap({ gpuUsdPerHour: 1.34, gpuCapSeconds: 268656, gpuCapRaisedUsd: 50 })).toThrow(/accounting/);
+  for (const gpuCapRaisedUsd of [0, -1, 300.01, Infinity, NaN, "300" as unknown as number, null as unknown as number])
+    expect(() => frozenGpuSecondsCap({ gpuUsdPerHour: 1.34, gpuCapSeconds: 1, gpuCapRaisedUsd })).toThrow(/accounting/);
+});
+it("bounds maxRaisedJobUsd by its reviewed ceiling and keeps it at least maxJobUsd", () => {
+  expect(gpuSpendSchema.parse({ ...gpuSpendLimits, maxRaisedJobUsd: 100 }).maxRaisedJobUsd).toBe(100);
+  for (const maxRaisedJobUsd of [null, 0, -1, 99.99, 300.01, 1000, Infinity, NaN, "300"])
+    expect(() => gpuSpendSchema.parse({ ...gpuSpendLimits, maxRaisedJobUsd })).toThrow();
+  expect(gpuSpendSchema.parse({ ...gpuSpendLimits, maxJobUsd: 25, maxRaisedJobUsd: 25 }).maxRaisedJobUsd).toBe(25);
+  const { maxRaisedJobUsd: _, ...without } = gpuSpendLimits;
+  expect(() => gpuSpendSchema.parse(without)).toThrow();
 });
 it("fails closed on missing historical or invalid accounting", () => {
   for (const extra of [

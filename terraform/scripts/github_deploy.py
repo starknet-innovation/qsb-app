@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Helpers for .github/workflows/deploy.yml. The repository is public, so its Actions logs and step summaries are too.
 
+The build job's archive is unpacked here too, since the jobs that unpack it hold credentials (unpack).
+
 Plans, applies and gcloud output carry project numbers, service account emails and resource IDs. Nothing from them
 reaches the log except through redact(): the raw output goes to a private log file, which the workflow keeps in the
 state bucket.
@@ -15,14 +17,17 @@ state bucket.
   single-subject PLAN_POLICY_JSON DEPLOY_POLICY_JSON
                                    fail unless qsb-plan's IAM policy admits only the main branch's workload identity
                                    subject and qsb-deploy's only the qsb-deploy environment's, in QSB_WIF_PROVIDER's pool
+  unpack BUILD_TAR DEST            extract the build job's archive into DEST: files and directories under .build only
 """
 import base64
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
+import tarfile
 import urllib.error
 import urllib.request
 from collections import Counter
@@ -269,6 +274,43 @@ def subjects_split(provider, plan_policy, deploy_policy):
     return bool(plan) and plan == single_subject(deploy_policy, pool, f':environment:{ENVIRONMENT}')
 
 
+BUILD_DIR = '.build'
+
+
+def unpack(archive, dest):
+    """Extract the build job's archive into dest. That job runs npm and bundlers without credentials; the jobs that
+    unpack its archive hold the deploy's. So the archive may add nothing but regular files and directories under
+    .build, each named once and no file used as a directory: a member anywhere else could replace a script or add a
+    Terraform file those jobs then run."""
+    dest = Path(dest)
+    if (dest / BUILD_DIR).exists() or (dest / BUILD_DIR).is_symlink():
+        print(f'{BUILD_DIR} already exists in the destination.')
+        return 1
+    try:
+        with tarfile.open(archive, 'r:') as tar:
+            members = tar.getmembers()
+            files = {m.name for m in members if m.isreg()}
+            for member in members:
+                parts = member.name.split('/')
+                if (parts[0] != BUILD_DIR or any(p in ('', '.', '..') for p in parts[1:]) or '\x00' in member.name
+                        or not (member.isreg() or member.isdir())
+                        or any('/'.join(parts[:i]) in files for i in range(1, len(parts)))):
+                    print(f'The build archive holds something other than a file or directory under {BUILD_DIR}.')
+                    return 1
+            if len({m.name for m in members}) != len(members):
+                print('The build archive names something twice.')
+                return 1
+            if not any(m.name == BUILD_DIR and m.isdir() for m in members):
+                print(f'The build archive has no {BUILD_DIR} directory.')
+                return 1
+            tar.extractall(dest, members=members, filter='data')
+    except (tarfile.TarError, OSError, ValueError):
+        shutil.rmtree(dest / BUILD_DIR, ignore_errors=True)
+        print('The build archive is not an uncompressed tar of a build, or could not be extracted.')
+        return 1
+    return 0
+
+
 def main(argv):
     if argv[:1] == ['run'] and '--' in argv:
         head, cmd = argv[1:argv.index('--')], argv[argv.index('--') + 1:]
@@ -298,6 +340,8 @@ def main(argv):
         print('qsb-plan must admit only the main branch\'s workload identity subject and qsb-deploy only the '
               'qsb-deploy environment\'s. See ops/github-gcp/README.md.')
         return 1
+    if argv[:1] == ['unpack'] and len(argv) == 3:
+        return unpack(argv[1], argv[2])
     if argv == ['redact']:
         sys.stdout.write(redact(sys.stdin.read()))
         return 0
