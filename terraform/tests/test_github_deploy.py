@@ -24,12 +24,31 @@ SERVICE_URL = 'https://qsb-coordinator-abcdefghij-nw.a.run.app'
 LEAKS = [NUMBER, DEPLOY, 'alice@example.org', SERVICE_URL, 'github-pool']
 
 
+DIGEST_BEFORE, DIGEST_AFTER = 'a' * 64, 'b' * 64
+
+
+def settings(mainnet, operators, digest):
+    """terraform_data.deploy_settings (terraform/data.tf) on one side of a plan."""
+    return {'input': {'shown': {'network': 'mainnet', 'mainnet_enabled': mainnet, 'exact_submit_enabled': False,
+                                'owner_max_gpu_seconds': 12345678901, 'runpod_api_key_secret': 'qsb-runpod'},
+                      'identifying': {'operator_members': {'count': operators, 'sha256': digest},
+                                      'runpod_endpoint_id': {'count': 1, 'sha256': 'c' * 64},
+                                      'grinder_image': {'count': 1, 'sha256': digest}}}}
+
+
+def settings_change(p):
+    return next(rc['change'] for rc in p['resource_changes'] if rc['address'] == gd.SETTINGS)
+
+
 def plan():
     return {
         'variables': {'mainnet_enabled': {'value': True}, 'exact_submit_enabled': {'value': False},
                       'network': {'value': 'mainnet'}, 'runpod_api_key_secret': {'value': 'qsb-runpod'},
                       'runpod_endpoint_id': {'value': ENDPOINT}, 'operator_members': {'value': [OPERATOR]}},
         'resource_changes': [
+            {'address': 'terraform_data.deploy_settings', 'mode': 'managed', 'type': 'terraform_data',
+             'change': {'actions': ['update'], 'before': settings(False, 1, DIGEST_BEFORE),
+                        'after': settings(True, 2, DIGEST_AFTER), 'after_unknown': {}}},
             {'address': 'google_cloud_run_v2_service.app["api"]', 'mode': 'managed', 'type': 'google_cloud_run_v2_service',
              'change': {'actions': ['update'],
                         'before': {'template': [{'containers': [{'env': [{'name': 'QSB_MAINNET_ENABLED', 'value': 'false'}]}]}],
@@ -129,24 +148,80 @@ class Summary(unittest.TestCase):
         self.assertIn('`template[0].containers[0].env[0].value`', self.out)
         self.assertIn('`update_time`', self.out)
 
-    def test_switches_are_shown_and_other_variables_are_not(self):
-        self.assertIn('| `mainnet_enabled` | `true` |', self.out)
-        self.assertIn('| `exact_submit_enabled` | `false` |', self.out)
-        self.assertNotIn('runpod_api_key_secret', self.out)
-        self.assertNotIn('runpod_endpoint_id', self.out)
-        self.assertNotIn('operator_members', self.out)
+    def test_every_setting_is_shown_as_applied_and_as_planned(self):
+        self.assertIn('| `mainnet_enabled` | `false` | `true` | **changed** |', self.out)
+        self.assertIn('| `exact_submit_enabled` | `false` | `false` |  |', self.out)
+        # A limit of ten digits or more isn't taken for a project number.
+        self.assertIn('| `owner_max_gpu_seconds` | `12345678901` | `12345678901` |  |', self.out)
+        # The record itself isn't listed among the resources: the table above is its content.
+        self.assertNotIn('`terraform_data.deploy_settings`', self.out)
+        self.assertIn('| `runpod_api_key_secret` | `"qsb-runpod"` | `"qsb-runpod"` |  |', self.out)
+
+    def test_identifying_settings_show_a_count_and_whether_they_changed_never_a_value_or_digest(self):
+        self.assertIn('| `operator_members` | 1 value | 2 values | **changed** |', self.out)
+        # The same count, another value: a swapped grinder image is still flagged.
+        self.assertIn('| `grinder_image` | 1 value | 1 value | **changed** |', self.out)
+        self.assertIn('| `runpod_endpoint_id` | 1 value | 1 value |  |', self.out)
+        for digest in (DIGEST_BEFORE, DIGEST_AFTER, 'c' * 64):
+            self.assertNotIn(digest, self.out)
+
+    def test_changed_settings_are_named_above_the_table(self):
+        self.assertIn('**Settings that change: `mainnet_enabled`, `grinder_image`, `operator_members`. '
+                      'Check each against the tfvars you meant to deploy before approving.**', self.out)
+        unchanged = plan()
+        settings_change(unchanged)['after'] = settings(False, 1, DIGEST_BEFORE)
+        self.assertNotIn('Settings that change', gd.summary(unchanged))
+
+    def test_a_setting_with_no_earlier_record_counts_as_changed(self):
+        first = plan()
+        settings_change(first)['before'] = None
+        out = gd.summary(first)
+        self.assertIn('| `mainnet_enabled` | not recorded | `true` | **changed** |', out)
+        self.assertIn('| `operator_members` | not recorded | 2 values | **changed** |', out)
+
+    def test_a_plan_without_the_settings_record_says_not_to_approve(self):
+        self.assertIn("**This plan records no settings: don't approve it.**", gd.summary({'resource_changes': []}))
+
+    def test_the_settings_output_covers_every_variable(self):
+        terraform = Path(__file__).resolve().parents[1]
+        variables = set(re.findall(r'^variable "([a-z_]+)"', (terraform / 'variables.tf').read_text(), re.M))
+        record = re.search(r'^resource "terraform_data" "deploy_settings" \{\n(.*?)^\}', (terraform / 'data.tf').read_text(),
+                           re.M | re.S).group(1)
+        # Each recorded setting is read from the variable of its own name.
+        recorded = {name for name, value in re.findall(r'^ {6,8}([a-z_]+) += (.+)$', record, re.M)
+                    if re.search(r'\bvar\.%s\b' % name, value)}
+        self.assertEqual(recorded, set(re.findall(r'\bvar\.([a-z_]+)', record)))
+        # The summary prints a shown value as it is, so only these are: switches, limits, the network's name, the
+        # public pqb commit and the two secrets' fixed names. Anything else is recorded as a count.
+        shown = record.split('shown = {')[1].split('}')[0]
+        self.assertEqual(set(re.findall(r'^\s+([a-z_]+) += ', shown, re.M)), {
+            'network', 'mainnet_enabled', 'exact_submit_enabled', 'api_keys_enabled', 'webhook_dispatcher_enabled',
+            'service_fee_enabled', 'max_instances', 'owner_max_active_jobs', 'owner_max_gpu_seconds', 'grinder_commit',
+            'runpod_api_key_secret', 'slipstream_secret'})
+        # Set by the deploy itself (shown as the commit and the pushed image), only by tests, or pinned by
+        # terraform_data.region_pin.
+        self.assertEqual(variables - recorded, {'source_commit', 'app_image', 'build_manifest_path', 'project', 'region'})
+
+    def test_the_settings_record_is_written_after_every_other_resource(self):
+        terraform = Path(__file__).resolve().parents[1]
+        resources = {f'{kind}.{name}' for path in terraform.glob('*.tf')
+                     for kind, name in re.findall(r'^resource "([a-z0-9_]+)" "([a-z0-9_]+)"', path.read_text(), re.M)}
+        record = re.search(r'^resource "terraform_data" "deploy_settings" \{\n(.*?)^\}', (terraform / 'data.tf').read_text(),
+                           re.M | re.S).group(1)
+        after = set(re.findall(r'^\s+([a-z0-9_]+\.[a-z0-9_]+),$', record.split('depends_on = [')[1], re.M))
+        self.assertEqual(after, resources - {'terraform_data.deploy_settings'})
 
     def test_label_only_updates_and_replacements(self):
         self.assertIn('Labels only: 1 × `google_firestore_database`.', self.out)
         self.assertNotIn('google_firestore_database.records', self.out)
         self.assertIn('**0 destroyed and 1 replaced: check these before approving.**', self.out)
         self.assertIn('google_project_iam_member.operator["records user:<email>"]', self.out)
-        self.assertIn('1 replace, 2 update', self.out)
+        self.assertIn('1 replace, 3 update, counting the record of settings.', self.out)
         self.assertNotIn('google_compute_url_map.web', self.out)
         self.assertNotIn('google_iam_role', self.out)
 
     def test_no_changes(self):
-        self.assertIn('No changes.', gd.summary({'resource_changes': [], 'variables': {}}))
+        self.assertIn('No changes.', gd.summary({'resource_changes': []}))
 
 
 class Approval(unittest.TestCase):

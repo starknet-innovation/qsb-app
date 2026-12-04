@@ -4,13 +4,14 @@
 The build job's archive is unpacked here too, since the jobs that unpack it hold credentials (unpack).
 
 Plans, applies and gcloud output carry project numbers, service account emails and resource IDs. Nothing from them
-reaches the log except through redact(): the raw output goes to a private log file, which the workflow keeps in the
-state bucket.
+reaches the log except through redact(), but the summary's settings table: setting names, the values of settings that
+identify nothing, and counts. The raw output goes to a private log file, which the workflow keeps in the state bucket.
 
   run LOG [--ok CODES] -- CMD...   run CMD with its output in LOG; on failure print only its redacted errors
   masks TFVARS                     print ::add-mask:: for the tfvars' identifying values, and record them for redact()
   masks --outputs OUTPUTS_JSON     the same for every value `terraform output -json` returns, except source_commit
-  summary PLAN_JSON                a redacted Markdown summary of a saved plan's changes, for the step summary
+  summary PLAN_JSON                a Markdown summary of a saved plan's changes, redacted but for its settings table,
+                                   for the step summary
   redact                           redact stdin to stdout
   require-approver                 fail unless the qsb-deploy environment requires a reviewer
   unpack BUILD_TAR DEST            extract the build job's archive into DEST: files and directories under .build only
@@ -44,9 +45,10 @@ PATTERNS = [
                 r'putting|setting|flattening|expanding|importing|finding|refreshing)\b[^()\n]{0,80}?)\([^)\s]{6,}\)', re.I),
      r'\1(<id>)'),
 ]
-# Values of these variables are shown in the summary; they're public (the app's /api/config serves them).
-SWITCHES = ['network', 'mainnet_enabled', 'exact_submit_enabled', 'api_keys_enabled',
-            'webhook_dispatcher_enabled']
+# The resource whose input records every tfvars setting as last applied (terraform/data.tf). The summary compares the
+# plan's with it. Its `shown` values are public or name nothing; its `identifying` ones appear only as a count and a
+# digest, and the digest is never printed.
+SETTINGS = 'terraform_data.deploy_settings'
 MAX_ERROR_LINES = 60
 ENVIRONMENT = 'qsb-deploy'
 
@@ -170,6 +172,41 @@ def action_name(actions):
     return actions[0] if len(actions) == 1 else '+'.join(actions)
 
 
+def settings_rows(change):
+    """The settings table's rows and the names that change, from the plan's change to the settings record: what the
+    last apply that completed recorded against what this plan would. A setting with no earlier record counts as
+    changed."""
+    change = change or {}
+    before, after = ((change.get(side) or {}).get('input') or {} for side in ('before', 'after'))
+    rows, changed = [], []
+
+    def row(name, was, now, differs):
+        rows.append(f'| `{name}` | {was} | {now} | {"**changed**" if differs else ""} |')
+        if differs:
+            changed.append(name)
+
+    def group(side, key):
+        return side.get(key) if isinstance(side.get(key), dict) else {}
+
+    shown_before, shown_after = group(before, 'shown'), group(after, 'shown')
+    for name in sorted(set(shown_before) | set(shown_after)):
+        was = f'`{json.dumps(shown_before[name])}`' if name in shown_before else 'not recorded'
+        now = f'`{json.dumps(shown_after[name])}`' if name in shown_after else 'removed'
+        row(name, was, now, name not in shown_before or name not in shown_after
+            or shown_before[name] != shown_after[name])
+    hidden_before, hidden_after = group(before, 'identifying'), group(after, 'identifying')
+
+    def count(entry):
+        n = entry.get('count')
+        return f'{n} value' + ('' if n == 1 else 's')
+
+    for name in sorted(set(hidden_before) | set(hidden_after)):
+        was = count(hidden_before[name]) if name in hidden_before else 'not recorded'
+        now = count(hidden_after[name]) if name in hidden_after else 'removed'
+        row(name, was, now, hidden_before.get(name) != hidden_after.get(name))
+    return rows, changed
+
+
 def summary(plan, commit='', plan_digest=''):
     rows, label_only, counts = [], Counter(), Counter()
     for rc in plan.get('resource_changes', []):
@@ -188,22 +225,33 @@ def summary(plan, commit='', plan_digest=''):
                 label_only[rc['type']] += 1
                 continue
         shown = ', '.join(f'`{p}`' for p in paths[:8]) + (f' and {len(paths) - 8} more' if len(paths) > 8 else '')
-        rows.append(f'| `{rc["address"]}` | {action} | {shown} |')
-    variables = plan.get('variables', {})
+        if rc['address'] != SETTINGS:
+            rows.append(f'| `{rc["address"]}` | {action} | {shown} |')
+    settings, settings_changed = settings_rows(next(
+        (rc['change'] for rc in plan.get('resource_changes', []) if rc.get('address') == SETTINGS), None))
     out = ['## App stack plan', '']
     if commit:
         out.append(f'Commit `{commit}`' + (f', plan sha256 `{plan_digest}`' if plan_digest else '') + '.')
         out.append('')
-    out.append(', '.join(f'{n} {a}' for a, n in sorted(counts.items()) if a != 'no-op') or 'No changes.')
+    out.append((', '.join(f'{n} {a}' for a, n in sorted(counts.items()) if a != 'no-op') or 'No changes.') +
+               (', counting the record of settings.' if settings_changed else ''))
     if counts['delete'] or counts['replace']:
         out += ['', f'**{counts["delete"]} destroyed and {counts["replace"]} replaced: check these before approving.**']
-    out += ['', '| Setting | Value |', '| --- | --- |']
-    out += [f'| `{k}` | `{json.dumps(variables[k]["value"])}` |' for k in SWITCHES if k in variables]
+    if settings_changed:
+        out += ['', '**Settings that change: ' + ', '.join(f'`{n}`' for n in settings_changed) +
+                '. Check each against the tfvars you meant to deploy before approving.**']
+    if settings:
+        table = ['', '| Setting | Last completed apply | This plan | |', '| --- | --- | --- | --- |', *settings]
+    else:
+        table = ['', '**This plan records no settings: don\'t approve it.**']
+    rest = []
     if rows:
-        out += ['', '| Resource | Action | Changed attributes |', '| --- | --- | --- |', *rows]
+        rest += ['', '| Resource | Action | Changed attributes |', '| --- | --- | --- |', *rows]
     if label_only:
-        out += ['', 'Labels only: ' + ', '.join(f'{n} × `{t}`' for t, n in sorted(label_only.items())) + '.']
-    return redact('\n'.join(out) + '\n')
+        rest += ['', 'Labels only: ' + ', '.join(f'{n} × `{t}`' for t, n in sorted(label_only.items())) + '.']
+    # The settings table holds only setting names, shown values and counts, none of them identifying. It isn't
+    # redacted: a limit of ten digits or more would otherwise read as a project number.
+    return redact('\n'.join(out)) + '\n' + '\n'.join(table) + '\n' + redact('\n'.join(rest) + '\n')
 
 
 def approvers(environment):
