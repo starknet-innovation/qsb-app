@@ -83,13 +83,15 @@ export class FakeChain {
         }
       return json({ chain_stats: { funded_txo_count: funded.chain }, mempool_stats: { funded_txo_count: funded.mempool } });
     }
-    if ((m = /^\/address\/([^/]+)\/utxo$/.exec(path))) {
-      const script = hex.encode(outputScript(decodeURIComponent(m[1])));
+    if ((m = /^\/(address|scripthash)\/([^/]+)\/utxo$/.exec(path))) {
+      const byHash = m[1] === "scripthash";
+      const script = byHash ? m[2] : hex.encode(outputScript(decodeURIComponent(m[2])));
+      const match = (bytes: Uint8Array) => byHash ? createHash("sha256").update(bytes).digest("hex") : hex.encode(bytes);
       const rows = [];
       for (const [txid, { tx, height }] of this.txs)
         for (let vout = 0; vout < tx.outputsLength; vout++) {
           const out = tx.getOutput(vout);
-          if (out.script && hex.encode(out.script) === script && !this.spender(txid, vout))
+          if (out.script && match(out.script) === script && !this.spender(txid, vout))
             rows.push({ txid, vout, value: Number(out.amount), status: status(height) });
         }
       return json(rows);

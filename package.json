@@ -15,7 +15,8 @@
     "service-fee": "QSB_NETWORK=mainnet tsx scripts/service-fee.ts",
     "prebuild": "node scripts/generate-solver-registry.mjs",
     "pretest": "node scripts/generate-solver-registry.mjs",
-    "pretypecheck": "node scripts/generate-solver-registry.mjs"
+    "pretypecheck": "node scripts/generate-solver-registry.mjs",
+    "demo:sdk": "npm run build -w @starknet-innovation/qsb-sdk && tsc -p examples/sdk && QSB_NETWORK=mainnet node --import tsx examples/sdk/demo.ts && vitest run --reporter=verbose --config examples/sdk/vitest.config.ts"
   },
   "dependencies": {
     "@google-cloud/firestore": "^9.4.1",
