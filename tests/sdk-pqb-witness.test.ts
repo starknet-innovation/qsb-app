@@ -75,3 +75,23 @@ it("replays the archived public synthetic PQB solution and verifies its full ret
   const changed = raw.slice(0, -10) + (raw.slice(-10, -8) === "00" ? "01" : "00") + raw.slice(-8);
   await expect(runtime.verify(vault, solved.manifest, solved.solution, changed)).rejects.toThrow();
 });
+
+it("verifies two ordered native co-signatures and checks both SIGHASH_ALL bytes", () => {
+  const { tx, raw } = signedFixture();
+  const keys = [1, 2, 3].map(n => new Uint8Array(32).fill(n));
+  const script = concat([0x52], ...keys.map(k => pushData(secp256k1.getPublicKey(k))), [0x53, 0xaf, 0x51]);
+  const digest = legacySighashAll(tx, 1, script);
+  const [a, b, c] = keys.map(k => concat(secp256k1.sign(digest, k, { prehash: false, format: "der" }), [1]));
+  const verify = (left: Uint8Array, right: Uint8Array) => {
+    tx.vin[1].scriptSig = concat([0], pushData(left), pushData(right));
+    verifyPqbWitness(raw(), hex.encode(script), 1);
+  };
+  verify(a, b); verify(a, c); verify(b, c);
+  expect(() => verify(c, a)).toThrow("multisignature");
+  expect(() => verify(a, a)).toThrow("multisignature");
+  for (const sig of [a, c]) {
+    sig[sig.length - 1] = 0x81;
+    expect(() => verify(a, c)).toThrow("SIGHASH_ALL");
+    sig[sig.length - 1] = 1;
+  }
+});

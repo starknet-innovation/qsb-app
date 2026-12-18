@@ -19,7 +19,7 @@ import reference from "./fixtures/pqb-reference.json";
 import { adoptPqb, pqbPacket, pqbProblem, pqbStart, pqbTransaction, PQB_MAX_SCRIPTSIG } from "../src/lib/pqb";
 import { withdrawalSchema, type Job, type PublicVault, type Withdrawal } from "../src/lib/model";
 import { pinSolver, withVaultConfiguration } from "../src/lib/provenance";
-import { transactionVsize, verifyWithdrawalCommitment, withdrawalVsize } from "../src/lib/transactions";
+import { withdrawalFeeForRate, transactionVsize, verifyWithdrawalCommitment, withdrawalVsize } from "../src/lib/transactions";
 import { buildLock } from "../src/pqb-core/lock";
 import { assemble, pinFields } from "../src/pqb-core/spend";
 import { problemFromPacket } from "../src/pqb-core/grind";
@@ -180,6 +180,42 @@ describe("one-input exact-spend binding", () => {
     expect(() => verifyWithdrawalCommitment(oneInputRaw(), oneInput, solvedJob().solution!)).not.toThrow();
     expect(() => verifyWithdrawalCommitment(oneInputRaw({ extra: "input" }), oneInput, solvedJob().solution!))
       .toThrow("approved intent");
+  });
+
+  it("binds both native hash types, the dummy and the registered layout before Core verification", () => {
+    const keys = [1, 2, 3].map(n => hex.encode(secp256k1.getPublicKey(new Uint8Array(32).fill(n)))).sort();
+    function registered(policy: unknown) {
+      const g = adoptPqb(JSON.stringify({ config: "PQB", seed: reference.seed, version: "v1", policy }));
+      return { ...fixtureVault, config: "PQB", scriptHex: g.scriptHex, publicStateJson: g.publicStateJson } as PublicVault;
+    }
+    const native = registered({ kind: "native", keys }), mpc = registered({ kind: "mpc", groupKey: keys[0] });
+    // Placeholder pushes exercise the local layout and hash-type checks only.
+    const sig = "0930" + "aa".repeat(7), both = "00" + sig + "01" + sig + "01";
+    const check = (scriptSig: string, vault?: PublicVault) =>
+      () => assertWithdrawalSpendAgainstJob(solvedJob(), oneInputRaw({ scriptSig }), vault);
+    expect(check(both)).not.toThrow();
+    expect(check(both, native)).not.toThrow();
+    expect(check(sig + "0121" + keys[0], mpc)).not.toThrow();
+    expect(check(sig + "0121" + keys[1], mpc)).toThrow("ExactSpendMismatch");
+    expect(check(both, mpc)).toThrow("ExactSpendMismatch");
+    for (const bad of [cosigned(), "51" + both.slice(2), "00" + sig + "02" + sig + "01",
+      both.slice(0, -2) + "81", "61" + both, "00" + sig + "01"])
+      expect(check(bad, native)).toThrow("ExactSpendMismatch");
+    // A wallet helper signing ALL does not excuse either native signature.
+    const withHelper = (scriptSig: string) => {
+      const tx = btc.Transaction.fromRaw(hex.decode(oneInputRaw({
+        scriptSig, extra: "input", amount: BigInt(twoInput.outputValue),
+      })), { allowUnknownInputs: true, allowUnknownOutputs: true });
+      tx.updateInput(0, { finalScriptWitness: [Uint8Array.of(1)] }, true);
+      return () => assertWithdrawalSpendAgainstJob(solvedJob(twoInput), hex.encode(tx.toBytes(true, true)), native);
+    };
+    expect(withHelper(both)).not.toThrow();
+    expect(withHelper(both.slice(0, -2) + "02")).toThrow("ExactSpendMismatch");
+    for (const helper of [null, true, false]) {
+      const quote = (v: PublicVault) => withdrawalFeeForRate(helper, 22, 1000n, "PQB", v.publicStateJson);
+      expect(quote(native).fee - quote(mpc).fee).toBe(41n);
+      expect(quote(mpc).vsize).toBe(withdrawalVsize(helper, 22, PQB_MAX_SCRIPTSIG));
+    }
   });
 
   it("stores a spend record without a helper", () => {

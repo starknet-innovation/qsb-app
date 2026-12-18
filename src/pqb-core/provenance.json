@@ -18,7 +18,10 @@
     "THIRD_PARTY_NOTICES.md"
   ],
   "adaptations": {
-    "spend.ts": "Allow the caller to supply the exact transaction and its vault input index. All witness and signature construction stays upstream.",
+    "l1gen.ts": "QSB external policies replace the v1 seed-derived ECDSA gate with a group key or native 2-of-3 gate. Default outputs stay upstream-compatible.",
+    "lock.ts": "Carry the optional QSB policy through v1 lock generation.",
+    "policy.ts": "QSB addition validating the policy prefix and external co-signatures.",
+    "spend.ts": "Accept the caller's exact transaction and vault input index. For QSB external policies, verify and assemble externally supplied ECDSA signatures.",
     "configs.json": "Add construction v0: the PQB parameters of commit eccdd09772edf14ab37fc63992b0626ad7ff2221, whose vaults this generator still builds byte for byte. Upstream v1 is unchanged and stays the latest."
   },
   "constructions": {

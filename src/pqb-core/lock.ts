@@ -1,5 +1,7 @@
 // A vault's locking script: construction version + 32-byte seed -> script bytes, real puzzles
 // always. Versions mirror pqb.versions: configs.json is generated from it (tools/js_vectors.py).
+import type { PqbPolicy } from '../lib/pqb-policy';
+import { assertPolicyScript } from './policy.js';
 import configs from './configs.json' with { type: 'json' };
 import { build, L1Params, L1Result } from './l1gen.js';
 import { Bytes, hex, sha256 } from './primitives.js';
@@ -30,6 +32,7 @@ export function versionLabel(version: string): string {
 }
 
 export interface Lock {
+  policy?: PqbPolicy;
   config: ConfigTag;
   /** The construction version it was built with: record it, and rebuild with it. */
   version: VersionId;
@@ -50,17 +53,20 @@ export interface Lock {
  *  `seed === null` uses the frozen research seed, whose secrets are public: for checking only,
  *  never for funding. */
 export function buildLock(config: ConfigTag, seed: Bytes | null,
-  opts: { allowPublicSeed?: boolean; version?: string } = {}): Lock {
+  opts: { policy?: PqbPolicy; allowPublicSeed?: boolean; version?: string } = {}): Lock {
   if (config !== configs.tag) throw new Error(`configuration ${config} is not available in @pqb/core (it ships ${configs.tag})`);
   const version = (opts.version ?? LATEST_VERSION) as VersionId;
   const kw = versionParams(version);
   if (seed === null && !opts.allowPublicSeed)
     throw new Error('a null seed builds the published artefact, whose preimages are public');
   if (seed !== null && seed.length !== 32) throw new Error('a vault seed is 32 bytes');
-  const detail = build({ ...kw, seed, real_puzzles: true });
+  const policy = opts.policy;
+  if (policy && version !== 'v1') throw new Error('External PQB co-signing requires v1');
+  const detail = build({ ...kw, seed, real_puzzles: true, policy });
   const script = detail.script;
+  assertPolicyScript(script, policy);
   return {
-    config, version, realPuzzles: true, script, sha256: hex(sha256(script)),
+    config, version, policy, realPuzzles: true, script, sha256: hex(sha256(script)),
     descriptor: descriptor(script), electrumScripthash: electrumScripthash(script),
     esploraScripthash: esploraScripthash(script), detail,
   };

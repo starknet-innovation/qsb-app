@@ -128,9 +128,9 @@
 <header>
   <div>
     <h1>QSB vault: who holds which secret</h1>
-    <p class="sub">How keys, passphrases and credentials move through vault creation, deposit and withdrawal. Wallet keys, passphrases and unrevealed HORS secrets stay on the user's side. Sign-in proofs, bearer credentials and signed transactions cross the boundary; withdrawals disclose selected HORS preimages and, for PQB, menu signatures and an ECDSA co-signature/public key. PQB seeds and private co-signature keys stay local.</p>
+    <p class="sub">How keys, passphrases and credentials move through vault creation, deposit and withdrawal. Wallet keys, passphrases and unrevealed HORS secrets stay on the user's side. Sign-in proofs, bearer credentials and signed transactions cross the boundary; withdrawals disclose selected HORS preimages and, for PQB, menu signatures and one ECDSA signature/public key or two native signatures. PQB seeds and private co-signature keys stay local.</p>
   </div>
-  <div class="keymsg">The <b>web app</b> requires a backup, passphrase and original wallet. <b>SDK/CLI:</b> caller-owned external custody, credential provider and shared durable authorization journal; no seed, private key, passphrase or backup enters QSB. That wallet is not bound into the vault script: decrypted recovery state can enable a spend with another controlled helper outside the service. The service holds no key that can spend a vault, and registers and searches PQB vaults only. An optional service fee key in Cloud KMS spends only the fee address.</div>
+  <div class="keymsg">The <b>web app</b> requires a backup, passphrase and original wallet. <b>SDK/CLI:</b> caller-owned external custody, credential provider and shared durable authorization journal; no seed, private key, passphrase or backup enters QSB. That wallet is not bound into the vault script: complete recovery material can enable a spend with another controlled helper outside the service. The service holds no key that can spend a vault, and registers and searches PQB vaults only. An optional service fee key in Cloud KMS spends only the fee address.</div>
 </header>
 
 <div class="legend">
@@ -164,7 +164,7 @@
     <div class="step">Controls the helper UTXO selected for the withdrawal; signs helper input 0 later. The service supplies the available public outpoints. A PQB withdrawal may have no helper; the wallet then signs nothing for it.</div>
   </div>
   <div class="cell wallet lane-end">
-    <div class="step">Signs helper input 0 with <b>SIGHASH_ALL</b>, which fixes the destination, amount and fee. Without a helper (one-input PQB), the vault's co-signature fixes them instead.</div>
+    <div class="step">Signs helper input 0 with <b>SIGHASH_ALL</b>, which fixes the destination, amount and fee. Without a helper (one-input PQB), the vault’s ECDSA signatures fix them instead.</div>
   </div>
 
   <!-- wallet <-> browser -->
@@ -177,14 +177,14 @@
   <!-- BROWSER LANE -->
   <div class="lane-label browser">
     <h2>User's browser <span style="font-weight:500;color:var(--muted)">or SDK / CLI</span></h2>
-    <p><b>Browser:</b> PQB TypeScript, or Config A Pyodide for an existing Config A backup, in a local Web Worker; decrypted state stays in local memory. <b>SDK/CLI:</b> public planning and validation only. An external manager holds all seeds, keys, recovery material and credentials. JSON-over-pipes connects the CLI to a caller-owned agent. Bearer credentials are transient; no CLI cache.</p>
+    <p><b>Browser:</b> PQB TypeScript, or Config A Pyodide for an existing Config A backup, in a local Web Worker; decrypted state stays in local memory. <b>SDK/CLI:</b> public planning and validation only. An external manager handles recovery and credentials. External signers retain their own keys or shares. JSON-over-pipes connects the CLI to a caller-owned agent. Bearer credentials are transient; no CLI cache.</p>
     <div class="holds">
       <span class="chip secret">browser / external manager only</span>
       <span class="chip pub">SDK: public data + signed witness</span>
     </div>
   </div>
   <div class="cell browser">
-    <div class="step">PQB: a <b>32-byte seed</b> derives the shared 109-entry HORS table, menu signatures and ECDSA co-signature key. Builds the real-puzzle script locally. <b>SDK/CLI:</b> external manager generates and backs up the material, then supplies a public descriptor. PQB seeds and private co-signature keys never enter QSB.<br><span class="chip secret">HORS secrets</span></div>
+    <div class="step">PQB: a <b>32-byte seed</b> derives the shared 109-entry HORS table, menu signatures and default ECDSA key. Builds the real-puzzle script locally. <b>SDK/CLI:</b> manager backs up seed and policy. External keys or MPC shares stay with signers.<br><span class="chip secret">HORS secrets</span></div>
     <div class="step"><b>Browser:</b> encrypts them with your passphrase (PBKDF2-SHA256, 600k rounds, then AES-256-GCM). Use a strong, unique passphrase: the 14-character minimum does not measure strength, and copied backups allow offline guessing.<br><span class="chip secret">passphrase, 14+ characters</span></div>
     <div class="step"><b>Web app:</b> download and reopen the saved file before registration, then shut down the worker. <b>SDK:</b> external manager independently confirms durable recoverability of this exact public descriptor before registration. Recovery format/storage belong to the manager.<br><span class="chip enc">qsb-recovery-&lt;id&gt;.json</span></div>
   </div>
@@ -197,7 +197,7 @@
     <div class="step">Saves a <b>-withdrawal</b> backup that binds that backup copy to this intent. The web app uses device-local localStorage reminders. <b>SDK:</b> required shared durable journal atomically binds the exact public intent before paid work. All devices must share it; never expire or roll back claims. Browser reminders do not bind earlier unbound backup copies.<br><span class="chip enc">-withdrawal backup</span></div>
   </div>
   <div class="cell browser lane-end">
-    <div class="step"><b>Browser:</b> unlocks and assembles locally. <b>SDK:</b> external manager independently approves exact previous outputs, transaction, fee and solution; durably binds one assembly before release, revealing PQB's <b>17 HORS preimages and three menu signatures</b> (vault input 1, or input 0 when the vault is the only input). PQB's ECDSA SIGHASH_ALL co-signature is made by the browser or external manager; its private key never enters SDK/CLI.</div>
+    <div class="step"><b>Browser:</b> unlocks and assembles locally. <b>SDK:</b> external manager independently approves exact previous outputs, transaction, fee and solution; durably binds one assembly before release, revealing PQB's <b>17 HORS preimages and three menu signatures</b> (vault input 1, or input 0 when the vault is the only input). ECDSA SIGHASH_ALL requires the default key, two of three native signers or one group signature under an external MPC quorum.</div>
     <div class="step"><b>Browser:</b> saves a <b>-signing</b> backup binding the solution and assembled withdrawal hash <b>before</b> wallet signing. Final signed bytes are a separate signed-result download.<br><span class="chip enc">-signing backup</span></div>
     <div class="step">Browser only: HORS state remains in memory through signed-transaction review until dialog effect cleanup calls lockQsb(). <b>SDK/CLI:</b> verifies every public hit, exact spend and returned witness before helper signing, or before accepting a complete one-input PQB transaction; records template/solution before disclosure and returned bytes before helper signing. Core remains the service consensus oracle. Locking drops runtime references, not a guarantee of memory zeroization. Never reuse the one-time keys.</div>
   </div>
@@ -224,7 +224,7 @@
   </div>
   <div class="cell service">
     <div class="step">Verifies the BIP-322 signature and issues a random session token. It stores only the token's SHA-256.<br><span class="chip cred">session token</span></div>
-    <div class="step">Stores the public vault record. At creation it receives public commitments and, for PQB, a dummy-signature table, curve-point menus and a construction label. No seed, scalar, private key or HORS preimage.<br><span class="chip pub">public vault</span></div>
+    <div class="step">Stores the public vault record. At creation it receives public commitments and, for PQB, a dummy-signature table, curve-point menus and a construction label plus any external policy (three native keys or one MPC group key). No seed, scalar, private key or HORS preimage.<br><span class="chip pub">public vault</span></div>
   </div>
   <div class="cell service">
     <div class="step">Checks output 0 pays the vault script, records the exact bytes and submits them to MARA. It doesn't check the optional service fee.</div>
@@ -272,8 +272,8 @@
       <tr><th>Item</th><th>Created by</th><th>Held by</th><th>What the service stores</th></tr>
       <tr><td><span class="chip secret">Wallet private key</span></td><td>User's wallet</td><td>The wallet only</td><td>Nothing; the public key and address only</td></tr>
       <tr><td><span class="chip secret">Config A HORS secrets</span><br>2 rounds × 150, existing vaults</td><td>Browser runtime or external manager</td><td>Browser/worker memory and encrypted backups, or external manager storage. SDK/CLI receives only disclosed witness material</td><td>Before withdrawal: hash commitments only. At submission: also the 15 disclosed preimages within the stored signed transaction (input 1 scriptSig); these become public by design</td></tr>
-      <tr><td><span class="chip secret">PQB seed</span><br>32 bytes</td><td>Browser TypeScript runtime or external manager</td><td>Browser memory/backups or external manager storage; never SDK/CLI</td><td>Nothing. Derives the HORS table, menu scalars and ECDSA co-signature private key locally</td></tr>
-      <tr><td><span class="chip secret">PQB witness material</span></td><td>Derived locally from the seed</td><td>User's device until signing</td><td>Before signing: script, dummy table and curve-point menus. At submission: 17 selected HORS preimages, three menu signatures, ECDSA co-signature/public key; no seed, private key or unrevealed material</td></tr>
+      <tr><td><span class="chip secret">PQB seed</span><br>32 bytes</td><td>Browser TypeScript runtime or external manager</td><td>Browser memory/backups or external manager storage; never SDK/CLI</td><td>Nothing. Derives the HORS table, menu scalars and default ECDSA key locally</td></tr>
+      <tr><td><span class="chip secret">PQB witness material</span></td><td>PQB from seed, ECDSA from seed or external signers</td><td>User's device until signing</td><td>Registration includes the script, dummy table, curve-point menus and any external policy (three native keys or one MPC group key). At submission: 17 selected HORS preimages, three menu signatures, ECDSA signature/public key or two native signatures; no seed, private key or unrevealed material</td></tr>
       <tr><td><span class="chip secret">Recovery passphrase</span></td><td>User</td><td>User</td><td>Nothing</td></tr>
       <tr><td><span class="chip enc">Backup files</span><br>vault, -withdrawal, -signing</td><td>Browser locally, or external manager in its own format</td><td>User's own storage</td><td>Nothing</td></tr>
       <tr><td><span class="chip cred">Session token / API key</span><br>1 h / scoped, up to 90 days</td><td>API, after a BIP-322 sign-in</td><td>Browser or external credential provider; SDK/CLI uses transiently</td><td>SHA-256 hash at rest; receives bearer credentials on authenticated requests</td></tr>
@@ -287,7 +287,7 @@
   <div class="panel">
     <h3>Who can do what</h3>
     <div class="who">
-      <div><b>User</b><span>Web app: backup, passphrase and original wallet. SDK/CLI: external manager, durable journal and original wallet. The script does not bind that wallet; decrypted recovery state can enable an outside-service spend with another controlled helper, or for PQB none.</span></div>
+      <div><b>User</b><span>Web app: backup, passphrase and original wallet. SDK/CLI: external manager, durable journal and original wallet. The script does not bind that wallet; complete recovery material can enable an outside-service spend with another controlled helper, or for PQB none.</span></div>
       <div><b>QSB service</b><span>Can refuse or delay a withdrawal, but not redirect it: the destination is fixed by signatures made on the user's machine.</span></div>
       <div><b>Runpod and the GPU worker</b><span>Untrusted compute on public data. Runpod sees every search input, including the unsigned transaction template, and every output. Only independently CPU-verified hits can be used as solutions, and the CPU checks every returned hit.</span></div>
       <div><b>Operator</b><span>The named operators, signing in with the organisation's 2-step verification. They reconcile records after an unknown outcome, re-pin a withdrawal whose grinder image produced nothing to the deployment's image, and write missing script reservations. They can't sign, and their tools never resubmit.</span></div>

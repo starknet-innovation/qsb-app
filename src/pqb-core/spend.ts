@@ -6,9 +6,10 @@
 // executing the emitted script (sim.ts). Nothing here checks consensus: test the result against a
 // node (testmempoolaccept) or MARA Slipstream's /api/mempool/tests before broadcasting.
 import { L1Result, pushData, scriptnumBytes } from './l1gen.js';
+import { assertPolicyScript, verifyPolicySignatures } from './policy.js';
 import { Lock } from './lock.js';
 import {
-  Bytes, N, Point, PointT, concat, equal, fromInt, hash160, hex, liftX, powmod, signDer, toInt,
+  Bytes, N, Point, PointT, concat, equal, fromHex, fromInt, hash160, hex, liftX, powmod, signDer, toInt,
 } from './primitives.js';
 import { Item, ScriptError, Sim, makeResolver, makeRollResolver } from './sim.js';
 import { Tx, findAndDelete, legacySighashAll, parseScript, serializeTx, txid } from './tx.js';
@@ -92,6 +93,8 @@ export interface Funding { txid: string; vout: number; amount: number }
 export interface SpendOptions {
   /** qsb-app: exact caller-approved transaction, with the vault at inputIndex. */
   transaction?: Tx;
+  /** External low-S DER signatures with SIGHASH_ALL byte, hex in script key order. */
+  signatures?: readonly string[];
   inputIndex?: number;
   selection?: number[][];
   /** menu entry per gated stage: 'pin' and round numbers */
@@ -158,11 +161,25 @@ export function assemble(lock: Lock, funding: Funding, outputs: [number | bigint
   // ---- the ECDSA co-signature, over the whole script. Check the derived key against the lock
   // first: a key that does not match it can never spend it.
   const zCosig = toInt(legacySighashAll(tx, nIn, script));
-  if (!equal(hash160(res.cosig.pk), cosigHashInScript(script)))
-    throw new Error('the co-signature key does not match this lock');
   const vals = new Map<string, Bytes>();
-  vals.set('cosig_pk', res.cosig.pk);
-  vals.set('cosig_sig', cosigSign(res.cosig.d, zCosig));
+  if (lock.policy) {
+    assertPolicyScript(script, lock.policy);
+    const signatures = o.signatures ?? [];
+    verifyPolicySignatures(lock.policy, fromInt(zCosig, 32), signatures);
+    if (lock.policy.kind === 'native') {
+      vals.set('cosig_dummy', new Uint8Array());
+      vals.set('cosig_first', fromHex(signatures[0]));
+      vals.set('cosig_second', fromHex(signatures[1]));
+    } else {
+      vals.set('cosig_pk', fromHex(lock.policy.groupKey));
+      vals.set('cosig_sig', fromHex(signatures[0]));
+    }
+  } else {
+    if (o.signatures || !res.cosig || !equal(hash160(res.cosig.pk), cosigHashInScript(script)))
+      throw new Error('the co-signature key does not match this lock');
+    vals.set('cosig_pk', res.cosig.pk);
+    vals.set('cosig_sig', cosigSign(res.cosig.d, zCosig));
+  }
 
   // ---- key recovery at the POST-DELETION sighash
   const mp = o.menuPick ?? {};
@@ -209,7 +226,10 @@ export function assemble(lock: Lock, funding: Funding, outputs: [number | bigint
   try { m.run(); } catch (e) { if (e instanceof ScriptError) simError = e.message; else throw e; }
   const indices: Record<string, number> = {};
   for (const [k, v] of m.resolved) { indices[k] = v; vals.set(k, scriptnumBytes(v)); }
-  for (const [k, v] of Object.entries(o.puzzleKeys ?? {})) vals.set(k, v);
+  for (const [k, v] of Object.entries(o.puzzleKeys ?? {})) {
+    if (k.startsWith('cosig_')) throw new Error('cannot override PQB co-signature');
+    vals.set(k, v);
+  }
 
   // ---- scriptSig
   const scriptSig = concat(...res.slots.map((s) => pushData(mustGet(vals, s))));

@@ -7,6 +7,7 @@
 // The output must be BYTE-identical to the Python: test/vectors.json (tools/js_vectors.py) pins
 // every script's sha256, the published artefacts included. The emitter keeps the same live stack
 // model as the Python, because every OP_ROLL depth in the script is read off it.
+import type { PqbPolicy } from '../lib/pqb-policy';
 import { parseScript } from './tx.js';
 import {
   Bytes, N, P, concat, fromHex, fromInt, hash160, hex, liftX, minimalBE, pubkeyOf, ripemd160, sha1,
@@ -346,6 +347,7 @@ export interface L1Params {
   sharing: string; gadget: string; depth_guard: boolean; gates: number; round_gates: number;
   hsel?: [string, number][] | null; der_only: boolean | boolean[]; sha1_chain: boolean;
   der_pk33: boolean; menu_hash?: string; wpad?: number; real_puzzles?: boolean;
+  policy?: PqbPolicy;
   seed?: Bytes | null; cosig?: string | null; pin_keep_false?: boolean; pin_gate_last?: boolean;
   hors_secret_bytes?: number; pin_r1?: boolean; tail_cms?: boolean; no_msent?: boolean;
   /** Test hook only: replaces rungApply when deriving the table commitments. */
@@ -359,7 +361,7 @@ export interface L1Result {
   ladCU: Bytes[][][]; tl: number[]; ml: number[]; Kl: number[]; hs: [string, number][];
   preds: string[]; derOnly: boolean[]; realPuzzles: boolean;
   /** Holds the co-signature's private scalar: never log or serialise it. */
-  cosig: Cosig;
+  cosig: Cosig | null;
   /** pick2 only (the Python manifest's der_screen): the screen ran and found nothing. */
   derScreen: { pushes20: number; under_table: string[]; hits: 0 } | null;
 }
@@ -418,8 +420,8 @@ export function build(p: L1Params): L1Result {
 
   const sigNonce = Array.from({ length: R }, (_, r) => bigSig('round' + r));
   const pinSig = bigSig('pin');
-  const ck = cosigKey(secret(seed, 'cosig-key'));
-  const cosig: Cosig = { form: 'p2pkh', d: ck.d, pk: ck.pk, h160: hash160(ck.pk), hashtype: 1 };
+  const ck = p.policy ? null : cosigKey(secret(seed, 'cosig-key'));
+  const cosig: Cosig | null = ck && { form: 'p2pkh', d: ck.d, pk: ck.pk, h160: hash160(ck.pk), hashtype: 1 };
   const rg = p.round_gates;
   if (!(rg >= 0 && rg <= R)) throw new Error('round_gates must be <= R');
   if (p.pin_r1 && ![2, 6].includes(ml[0]))
@@ -450,7 +452,8 @@ export function build(p: L1Params): L1Result {
     }
   }
   slots.push('knpin');
-  slots.push('cosig_sig', 'cosig_pk');                    // the public key on top
+  if (p.policy?.kind === 'native') slots.push('cosig_dummy', 'cosig_first', 'cosig_second');
+  else slots.push('cosig_sig', 'cosig_pk');                    // the public key on top
 
   const e = new Emit(slots);
   const W = slots.length;
@@ -461,13 +464,20 @@ export function build(p: L1Params): L1Result {
   e.pushConst(W);
   e.op(OP.EQUALVERIFY); e.drop(2);
 
-  // ---- the co-signature: P2PKH on the top two items, ANDed with everything below. Its sighash
-  // is the whole script with nothing deleted.
-  e.op(OP.DUP); e.dup();
-  e.op(OP.HASH160); e.st[e.st.length - 1] = '#cosig_hash';
-  e.push('#cosig_h160', cosig.h160);
-  e.op(OP.EQUALVERIFY); e.drop(2);
-  e.op(OP.CHECKSIGVERIFY); e.drop(2);
+  // The native gate consumes the extra empty CHECKMULTISIG dummy. Both
+  // gates charge four operations and leave the same PQB stack underneath.
+  if (p.policy?.kind === 'native') {
+    e.pushConst(2);
+    p.policy.keys.forEach((key, i) => e.push('#cosig_key' + i, fromHex(key)));
+    e.pushConst(3);
+    e.op(OP.CHECKMULTISIGVERIFY, 3); e.drop(8);
+  } else {
+    e.op(OP.DUP); e.dup();
+    e.op(OP.HASH160); e.st[e.st.length - 1] = '#cosig_hash';
+    e.push('#cosig_h160', p.policy ? hash160(fromHex(p.policy.groupKey)) : cosig!.h160);
+    e.op(OP.EQUALVERIFY); e.drop(2);
+    e.op(OP.CHECKSIGVERIFY); e.drop(2);
+  }
 
   // ---- stage 0: pinning (gated, DER-only): check the pair, run the puzzle on knpin, then open
   // the gate on the menu entry

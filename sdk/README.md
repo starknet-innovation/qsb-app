@@ -2,7 +2,7 @@
 
 Research software; the npm workspace `@starknet-innovation/qsb-sdk` is private. The deployment's mainnet switches govern operations. QSB deploys on mainnet only.
 
-The SDK plans and validates public transactions and calls the service API. **All vault key material, wallet keys, recovery backups, passphrases, credential storage and durable one-time authorization live in caller-owned components outside qsb-app.** PQB seeds never enter the SDK or CLI. A signed withdrawal intentionally contains its selected HORS preimages, menu signatures and ECDSA co-signature/public key.
+The SDK plans and validates public transactions and calls the service API. **All vault key material, wallet keys, recovery backups, passphrases, credential storage and durable one-time authorization live in caller-owned components outside qsb-app.** PQB seeds never enter the SDK or CLI. A signed withdrawal intentionally contains its selected HORS preimages, menu signatures and either one ECDSA co-signature and public key or two native co-signatures.
 
 ## External providers
 
@@ -47,6 +47,21 @@ Set `QSB_NETWORK=mainnet` before importing the SDK. `basePath` defaults to `/v1`
 ## PQB external custody
 
 A `VaultDescriptor` contains exactly `config`, `scriptHex`, `scriptHash` and `publicStateJson`. For PQB, its public state contains the dummy-signature table and curve-point menus, and `"version": "v1"` for a construction-v1 vault such as the PQB Ledger app's (none for v0); no seed, scalar or private co-signature key is accepted. The SDK checks the schema, script hash, configuration and public-state/script binding, including the ordered dummy-signature table extracted from the locking script. Reordered or mutated table entries are refused before registration or paid search. `custody.confirmVault(vault)` must independently establish that the exact descriptor can be recovered from durably stored material. It runs before registration and deposit preparation. A public descriptor alone cannot prove recoverability. The external manager must also prevent one-time material reuse across wallets and deployments; the SDK's additional overlap check covers the current owner's registered vaults only.
+
+### External ECDSA options
+
+For a new PQB v1 vault, the external manager can include a public `policy` in `publicStateJson`. The SDK exports the `PqbPolicy` type. Omit the field for standard seed-derived signing.
+
+| Policy | What the manager verifies and supplies |
+| --- | --- |
+| `{ kind: "native", keys: [a, b, c] }` | Three distinct compressed public keys in ascending lowercase hex order. Confirm each participant controls its key and that the keys are independently held. Collect two low-S DER signatures with trailing `01` in script key order. |
+| `{ kind: "mpc", groupKey }` | One compressed group public key in lowercase hex. The external provider manages the threshold, participant authentication, key shares and recovery. Obtain one low-S DER signature with trailing `01`. Bitcoin and the SDK cannot attest to the provider's quorum. |
+
+The manager must verify recovery of the PQB material **and** the external quorum. The SDK pins `configuration.publicStateHash` under `qsb-policy:mainnet:<scriptHash>` in the shared authorization store after custody confirms the descriptor at registration or deposit preparation. Preserve that record through recovery. The script commits to the ECDSA keys. Changing them requires a new vault.
+
+For either policy, `WithdrawalSigningRequest.pqbCosign` contains the policy and `sighashAll`, the lowercase hex legacy Bitcoin digest for the vault input. Independently rebuild it before signing, including the complete vault script. Obtain approvals and collect signatures in the external manager. Assemble there and return only the completed vault authorization through the usual callback. Persist completed bytes for retries even if the signer uses randomized nonces. No share or partial signing transcript goes to the SDK or service. The PQB material still has its own custody and one-time disclosure requirements.
+
+### Authorizing a withdrawal
 
 Before authorization, the SDK verifies every PQB hit with the canonical public reference, including the pinning nonce, both selections and FindAndDelete-based problems. It checks the previous transactions and their output values/scripts, and the helper's ownership, if there is one. `WithdrawalSigningRequest` includes the public vault, solved result, unsigned transaction, the previous transactions, the helper identity (absent without a helper) and ordered selections. For PQB it also has `pqbStart`: `sequence`, `locktime`, the 8 round-0 and 9 round-1 table indices in ascending order and the three menu picks, which a device builds the transaction from. The external manager must independently verify these inputs and approve the exact destination, amount and fee, rather than trust supplied labels or hashes.
 
