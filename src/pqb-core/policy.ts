@@ -5,9 +5,12 @@ import type { PqbPolicy } from '../lib/pqb-policy';
 import { OP, pushData, pushNum } from './l1gen.js';
 import { type Bytes, concat, equal, fromHex, hash160 } from './primitives.js';
 
+// The local key is internal and never a public policy option.
+type SigningGate = PqbPolicy | { kind: 'single'; groupKey: string };
+
 /** The policy is parsed at the custody/service boundary. Check the actual
  *  script prefix too, including the depth guard (60 PQB items plus the gate). */
-export function assertPolicyScript(script: Bytes, policy?: PqbPolicy): void {
+export function assertPolicyScript(script: Bytes, policy?: SigningGate): void {
   const native = policy?.kind === 'native';
   const gate = native
     ? concat(pushNum(2), ...policy.keys.map(key => pushData(fromHex(key))), pushNum(3), [OP.CHECKMULTISIGVERIFY])
@@ -18,7 +21,7 @@ export function assertPolicyScript(script: Bytes, policy?: PqbPolicy): void {
 }
 
 /** Match signatures in script key order, consuming a different key for each. */
-export function verifyPolicySignatures(policy: PqbPolicy, digest: Bytes, signatures: readonly string[]): void {
+export function verifyPolicySignatures(policy: SigningGate, digest: Bytes, signatures: readonly string[]): void {
   const keys = policy.kind === 'native' ? policy.keys : [policy.groupKey];
   if (signatures.length !== (policy.kind === 'native' ? 2 : 1)) throw new Error('Wrong PQB co-signature count');
   let i = 0;

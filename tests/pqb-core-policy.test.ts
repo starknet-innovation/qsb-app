@@ -13,7 +13,7 @@ const mpc = pqbPolicySchema.parse({ kind: "mpc", groupKey: keys[0] });
 const seed = new Uint8Array(32);
 
 // Synthetic gate and stack tests only. These puzzle keys have not been ground.
-function setup(policy: PqbPolicy) {
+function setup(policy?: PqbPolicy) {
   const lock = buildLock("PQB", seed, { policy });
   const funding = { txid: "11".repeat(32), vout: 1, amount: 20000 };
   const transaction = { version: 2, locktime: 0,
@@ -26,6 +26,19 @@ function setup(policy: PqbPolicy) {
 }
 
 describe("PQB v1 external gates", () => {
+  it("checks the signing key and script even when no external policy is supplied", () => {
+    const { lock, spend } = setup();
+    expect(() => spend([])).toThrow("conflicting");
+    const local = lock.detail.cosig!;
+    local.d = 1n;
+    const sign = () => assemble(lock, { txid: "11".repeat(32), vout: 1, amount: 20000 }, []);
+    expect(() => sign()).toThrow("Invalid or out-of-order");
+    local.pk = pubkeyOf(1n);
+    expect(() => sign()).toThrow("locking script");
+    lock.detail.cosig = null;
+    expect(() => sign()).toThrow("missing PQB co-signer");
+  });
+
   it("uses the external group key without deriving a local signing scalar", () => {
     const { lock, sign, spend } = setup(mpc);
     expect(lock.detail.cosig).toBeNull();

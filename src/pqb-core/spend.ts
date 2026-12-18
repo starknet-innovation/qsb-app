@@ -9,7 +9,7 @@ import { L1Result, pushData, scriptnumBytes } from './l1gen.js';
 import { assertPolicyScript, verifyPolicySignatures } from './policy.js';
 import { Lock } from './lock.js';
 import {
-  Bytes, N, Point, PointT, concat, equal, fromHex, fromInt, hash160, hex, liftX, powmod, signDer, toInt,
+  Bytes, N, Point, PointT, concat, fromHex, fromInt, hex, liftX, powmod, signDer, toInt,
 } from './primitives.js';
 import { Item, ScriptError, Sim, makeResolver, makeRollResolver } from './sim.js';
 import { Tx, findAndDelete, legacySighashAll, parseScript, serializeTx, txid } from './tx.js';
@@ -59,14 +59,6 @@ export const COSIG_HASHTYPE = 0x01;
 export function cosigSign(d: bigint, z: bigint, hashtype: number = COSIG_HASHTYPE): Bytes {
   if (hashtype !== COSIG_HASHTYPE) throw new Error('a co-signature is SIGHASH_ALL (0x01) only');
   return concat(signDer(fromInt(z, 32), d), [COSIG_HASHTYPE]);
-}
-
-/** The co-signature's HASH160 as the lock carries it, read off the script bytes: bytes 4..6 are
- *  OP_DUP OP_HASH160 PUSH20, right after the 4-byte depth guard. */
-export function cosigHashInScript(script: Bytes): Bytes {
-  if (!(script[4] === 0x76 && script[5] === 0xa9 && script[6] === 0x14 && script[27] === 0x88 &&
-    script[28] === 0xad)) throw new Error('the script does not carry the co-signature where PQB puts it');
-  return script.slice(7, 27);
 }
 
 /** t distinct indices per round, pairwise disjoint on a shared table (l1run.default_subsets). */
@@ -158,27 +150,26 @@ export function assemble(lock: Lock, funding: Funding, outputs: [number | bigint
     z.push(toInt(legacySighashAll(tx, nIn, code)));
   }
 
-  // ---- the ECDSA co-signature, over the whole script. Check the derived key against the lock
-  // first: a key that does not match it can never spend it.
-  const zCosig = toInt(legacySighashAll(tx, nIn, script));
+  // Every signer must pass the same script and signature checks. A local
+  // key and a threshold group key both spend the single-key script layout.
+  const digest = legacySighashAll(tx, nIn, script);
+  const zCosig = toInt(digest);
+  const local = res.cosig;
+  if (local && (lock.policy || o.signatures)) throw new Error('conflicting PQB co-signers');
+  const gate = local ? { kind: 'single' as const, groupKey: hex(local.pk) } : lock.policy;
+  if (!gate) throw new Error('missing PQB co-signer');
+  assertPolicyScript(script, gate);
+  const signatures = local ? [hex(cosigSign(local.d, zCosig))] : o.signatures ?? [];
+  verifyPolicySignatures(gate, digest, signatures);
+
   const vals = new Map<string, Bytes>();
-  if (lock.policy) {
-    assertPolicyScript(script, lock.policy);
-    const signatures = o.signatures ?? [];
-    verifyPolicySignatures(lock.policy, fromInt(zCosig, 32), signatures);
-    if (lock.policy.kind === 'native') {
-      vals.set('cosig_dummy', new Uint8Array());
-      vals.set('cosig_first', fromHex(signatures[0]));
-      vals.set('cosig_second', fromHex(signatures[1]));
-    } else {
-      vals.set('cosig_pk', fromHex(lock.policy.groupKey));
-      vals.set('cosig_sig', fromHex(signatures[0]));
-    }
+  if (gate.kind === 'native') {
+    vals.set('cosig_dummy', new Uint8Array());
+    vals.set('cosig_first', fromHex(signatures[0]));
+    vals.set('cosig_second', fromHex(signatures[1]));
   } else {
-    if (o.signatures || !res.cosig || !equal(hash160(res.cosig.pk), cosigHashInScript(script)))
-      throw new Error('the co-signature key does not match this lock');
-    vals.set('cosig_pk', res.cosig.pk);
-    vals.set('cosig_sig', cosigSign(res.cosig.d, zCosig));
+    vals.set('cosig_pk', fromHex(gate.groupKey));
+    vals.set('cosig_sig', fromHex(signatures[0]));
   }
 
   // ---- key recovery at the POST-DELETION sighash
