@@ -14,6 +14,9 @@ import type { PublicVault } from "../src/lib/model";
 import { withVaultConfiguration } from "../src/lib/provenance";
 import { ApiRequestError } from "../src/lib/session";
 import { depositRefusal, registrationError } from "../src/lib/vault-registration";
+import { generatePqb } from "../src/lib/pqb";
+import { pqbPolicySchema } from "../src/lib/pqb-policy";
+import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { pqbVaultFields } from "./pqb-vault-fixture";
 
 // One script, one vault, on the whole deployment. A fake chain API behind the real Esplora
@@ -124,6 +127,31 @@ const registered = {
 };
 
 describe("POST /api/vaults registers each script once on the deployment", () => {
+  it("checks external co-signers against the script before any lookup or write", async () => {
+    const f = await fixture();
+    const keys = [1, 2, 3].map(n => hex.encode(secp256k1.getPublicKey(new Uint8Array(32).fill(n)))).sort();
+    const native = pqbPolicySchema.parse({ kind: "native", keys });
+    const mpc = pqbPolicySchema.parse({ kind: "mpc", groupKey: keys[0] });
+    for (const policy of [native, mpc]) {
+      const generated = generatePqb(policy);
+      const fields = { ...generated, config: "PQB" as const };
+      const state = JSON.parse(fields.publicStateJson);
+      const invalid = policy.kind === "native"
+        ? [undefined, mpc, { kind: "native", keys: [...keys].reverse() }]
+        : [native, { kind: "mpc", groupKey: keys[1] }];
+      const before = f.rows(), lookups = f.lookups.length;
+      for (const replacement of invalid) {
+        const vault = vaultFor(owners[0], { ...fields,
+          publicStateJson: JSON.stringify({ ...state, policy: replacement }) });
+        expect(await f.register(vault)).toMatchObject({ status: 400, body: { code: "vault_invalid" } });
+      }
+      expect(f.rows()).toEqual(before);
+      expect(f.lookups).toHaveLength(lookups);
+      const vault = vaultFor(owners[0], fields);
+      expect(await f.register(vault)).toEqual({ status: 201, body: { vault } });
+    }
+  });
+
   it("reserves the script with the vault row", async () => {
     const f = await fixture();
     const vault = vaultFor(owners[0], script());

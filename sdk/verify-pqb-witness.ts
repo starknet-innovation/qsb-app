@@ -88,9 +88,10 @@ export function verifyPqbWitness(rawHex: string, scriptHex: string, inputIndex: 
         let k = 0;
         signatureResult = true;
         for (const sig of sigs) {
-          while (k < keys.length && !check(sig, keys[k], code)) k++;
+          while (k < keys.length && !check(sig, keys[k], code, firstSignature)) k++;
           if (k++ >= keys.length) { signatureResult = false; break; }
         }
+        firstSignature = false;
         if (op === 0xaf && !signatureResult) throw new Error("Invalid PQB multisignature.");
       }
     }

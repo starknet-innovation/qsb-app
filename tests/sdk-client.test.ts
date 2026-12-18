@@ -8,7 +8,10 @@ import { transactionVsize } from "../src/lib/transactions";
 import { withVaultConfiguration } from "../src/lib/provenance";
 import type { Job, PublicVault } from "../src/lib/model";
 import { QsbClient, publicApi, type WithdrawalReview } from "../sdk/index";
-import { API, createdVault, fundedVault, solvedWithdrawal as solved } from "./sdk-fixture";
+import { generatePqb } from "../src/lib/pqb";
+import type { PqbPolicy } from "../sdk/index";
+import { concat, hash256, u32le } from "../src/pqb-core/primitives";
+import { API, createdVault, fundedVault, managedProviders, solve, solvedWithdrawal as solved, wallet, world } from "./sdk-fixture";
 vi.mock("../sdk/public-runtime", async importOriginal => {
   const actual = await importOriginal<typeof import("../sdk/public-runtime")>();
   const { publicPlannerDouble } = await import("./sdk-planner-double");
@@ -227,7 +230,7 @@ describe("Config A vaults", () => {
     await expect(s.client.withdrawals.create({ vaultId: vault.id, helper, destination, feeRate: "3", costAccepted: true }))
       .rejects.toThrow("The deployment serves a different vault protocol. Nothing was created.");
     expect(s.rows).toEqual(journal);
-    expect(s.rows.size).toBe(0);
+    expect(s.rows.has(`qsb-policy:mainnet:${vault.scriptHash}`)).toBe(false);
     expect(s.rows.has(`qsb-intent:mainnet:${vault.scriptHash}`)).toBe(false);
     expect(posts(s, "/jobs")).toHaveLength(0);
     // The server refuses the same withdrawal from a caller that skips the SDK's check.
@@ -286,4 +289,54 @@ describe("Config A vaults", () => {
     expect(listed.vaults.map(v => v.config).sort()).toEqual(["A", "PQB"]);
     expect(await s.client.withdrawals.list()).toEqual([job]);
   }, 60000);
+});
+
+it.each(["native", "mpc"] as const)("pins the %s policy and sends custody the exact legacy co-signing digest", async kind => {
+  const keys = [1, 2, 3].map(n => hex.encode(secp256k1.getPublicKey(new Uint8Array(32).fill(n)))).sort();
+  const policy: PqbPolicy = kind === "native" ? { kind, keys: [keys[0], keys[1], keys[2]] } : { kind, groupKey: keys[0] };
+  const w = world(), owner = wallet(w.chain), manager = await managedProviders(w, owner);
+  const { stateJson, ...descriptor } = generatePqb(policy);
+  manager.state.set(descriptor.scriptHash, stateJson);
+  const client = new QsbClient({ baseUrl: API, fetch: w.fetch, ...manager.providers });
+  const { vault } = await client.vaults.create({ name: kind, descriptor: { config: "PQB", ...descriptor } });
+  const pin = `qsb-policy:mainnet:${vault.scriptHash}`;
+  expect(manager.rows.get(pin)).toBe(vault.configuration.publicStateHash);
+  const prepared = await client.deposits.prepare(vault.id, {
+    amount: 200000n, feeRate: "2", utxos: [{ txid: owner.fundingTxid, vout: 0 }],
+  });
+  const signed = await manager.signer.signPsbt(owner.address, prepared.psbt, prepared.signInputs);
+  const deposit = await client.deposits.submit(prepared, signed, { costAccepted: true });
+  w.chain.mine(deposit.txid);
+  const input = { vaultId: vault.id, destination: owner.address, feeRate: "3", costAccepted: true as const,
+    ...(kind === "native" ? { helper: { txid: owner.fundingTxid, vout: 1 } } : {}) };
+  manager.rows.set(pin, "corrupt");
+  await expect(client.withdrawals.create(input)).rejects.toThrow("co-signing descriptor");
+  manager.rows.delete(pin);
+  const confirm = vi.spyOn(manager.providers.custody, "confirmVault").mockImplementation(async candidate => {
+    if (candidate.publicStateJson !== descriptor.publicStateJson) throw new Error("Recovery descriptor mismatch");
+  });
+  if (kind === "mpc") {
+    // A service can strip policy and recompute the configuration without changing the script.
+    const state = JSON.parse(descriptor.publicStateJson);
+    delete state.policy;
+    const stripped = withVaultConfiguration({ ...vault, publicStateJson: JSON.stringify(state) });
+    vi.spyOn(client.vaults, "list").mockResolvedValueOnce({ vaults: [stripped] });
+    await expect(client.withdrawals.create(input)).rejects.toThrow("Recovery descriptor mismatch");
+    expect(confirm).toHaveBeenCalledWith(stripped);
+    expect(manager.rows.size).toBe(0);
+    expect(w.requests.some(r => r.method === "POST" && r.url.endsWith("/jobs"))).toBe(false);
+  }
+  confirm.mockClear();
+  const { job } = await client.withdrawals.create(input);
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(manager.rows.get(pin)).toBe(vault.configuration.publicStateHash);
+  await solve(w.store, owner.address, job.id);
+  const authorize = vi.spyOn(manager.providers.custody, "authorizeWithdrawal").mockRejectedValue(new Error("quorum pending"));
+  await expect(client.withdrawals.assemble(job.id)).rejects.toThrow("quorum pending");
+  const [request] = authorize.mock.calls[0];
+  const tx = btc.Transaction.fromRaw(hex.decode(request.transaction), opts);
+  tx.updateInput(input.helper ? 1 : 0, { finalScriptSig: hex.decode(vault.scriptHex) }, true);
+  expect(request.pqbCosign).toEqual({ policy, sighashAll: hex.encode(hash256(concat(tx.toBytes(true, false), u32le(1)))) });
+  expect(manager.rows.has(`qsb-assembly:mainnet:${vault.scriptHash}`)).toBe(true);
+  for (const r of w.requests) expect(r.body).not.toContain(JSON.parse(stateJson).seed);
 });

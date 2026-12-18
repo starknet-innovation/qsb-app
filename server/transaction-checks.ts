@@ -8,6 +8,7 @@ import {
   type PublicVault,
   type Job,
 } from "../src/lib/model";
+import { validatePqbPublicState } from "../src/lib/pqb";
 import { outputScript } from "../src/lib/transactions";
 import { awaitingAuthorization } from "../src/lib/withdrawal-machine";
 import { ChainError, type Esplora } from "./chain";
@@ -69,27 +70,39 @@ export function matchVaultFunding(
 }
 
 /**
- * Without a helper, the PQB co-signature alone fixes the outputs and fee. It is the last
- * signature pushed (under its public key), and the script doesn't constrain its hashtype,
- * so require SIGHASH_ALL here, as the SDK verifier does.
+ * The preflight check runs before the vault read. Recognize both tails there, then
+ * require the registered layout in checkWithdrawal. A scriptSig with executable
+ * opcodes could leave different items on top than the last pushes. Bitcoin Core
+ * checks the actual signatures against the previous output before submission.
  */
 function vaultCosignatureSighashAll(
   input: ReturnType<btc.Transaction["getInput"]>,
+  vault?: PublicVault,
 ): void {
   let pushes: unknown[];
+  let native: boolean | undefined;
+  let groupKey: string | undefined;
   try {
     pushes = btc.Script.decode(input.finalScriptSig!);
+    if (vault?.config === "PQB") {
+      const state = validatePqbPublicState(vault.publicStateJson);
+      if (state.full_script_hex !== vault.scriptHex) throw new Error("Vault script mismatch");
+      native = state.policy?.kind === "native";
+      if (state.policy?.kind === "mpc") groupKey = state.policy.groupKey;
+    }
   } catch {
     throw new ChainError("Withdrawal authorization missing.");
   }
-  const signature = pushes.at(-2),
-    key = pushes.at(-1);
+  const all = (sig: unknown) => sig instanceof Uint8Array && sig.length >= 9 &&
+    sig.length <= 73 && sig.at(-1) === 1;
+  const last = pushes.at(-1);
+  const single = last instanceof Uint8Array && last.length === 33 && (last[0] === 2 || last[0] === 3) &&
+    (!groupKey || hex.encode(last) === groupKey);
+  const multi = pushes.at(-3) === 0 && last instanceof Uint8Array && last[0] === 0x30 && all(last);
   if (
-    !(signature instanceof Uint8Array) ||
-    !(key instanceof Uint8Array) ||
-    key.length !== 33 ||
-    signature.length < 9 ||
-    signature[signature.length - 1] !== 0x01
+    pushes.some(item => typeof item === "string") ||
+    !all(pushes.at(-2)) ||
+    !((native !== true && single) || (native !== false && multi))
   )
     throw new ChainError("Withdrawal authorization missing.");
 }
@@ -105,7 +118,7 @@ function helperSighashAll(
 }
 
 /** Local withdrawal spend check shared by the submit route and checkWithdrawal. */
-export function assertWithdrawalSpendAgainstJob(job: Job, raw: string): void {
+export function assertWithdrawalSpendAgainstJob(job: Job, raw: string, registeredVault?: PublicVault): void {
   const parsed = withdrawalSchema.safeParse(job.manifest);
   if (!parsed.success) throw new MinerInclusionError("ExactSpendMismatch");
   const m = parsed.data;
@@ -145,7 +158,8 @@ export function assertWithdrawalSpendAgainstJob(job: Job, raw: string): void {
         "Withdrawal authorization or wallet signature missing.",
       );
     if (m.helper) helperSighashAll(tx.getInput(0));
-    else vaultCosignatureSighashAll(tx.getInput(vault));
+    if (!m.helper || registeredVault?.config === "PQB")
+      vaultCosignatureSighashAll(tx.getInput(vault), registeredVault);
     assertOutput(tx, 0, BigInt(m.outputValue), m.outputScript);
     let outputTotal = 0n;
     for (let index = 0; index < tx.outputsLength; index += 1) {
@@ -219,7 +233,7 @@ export async function checkWithdrawal(
       "Withdrawal is not ready for authorization.",
       "job_state_invalid",
     );
-  assertWithdrawalSpendAgainstJob(job, raw);
+  assertWithdrawalSpendAgainstJob(job, raw, vault);
   const m = withdrawalSchema.parse(job.manifest);
   await Promise.all([
     chain.unspent(m.funding, vault.scriptHex),

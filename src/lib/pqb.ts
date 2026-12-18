@@ -2,6 +2,8 @@ import configs from "../pqb-core/configs.json" with { type: "json" };
 import { z } from "zod";
 import { buildLock, LATEST_VERSION, VERSIONS, versionParams, type Lock } from "../pqb-core/lock";
 import { pqbConstructionOf, PQB_LEGACY_CONSTRUCTION, type PqbConstruction } from "./pqb-identity";
+import { pqbPolicySchema, type PqbPolicy } from "./pqb-policy";
+import { assertPolicyScript } from "../pqb-core/policy";
 import { assemble } from "../pqb-core/spend";
 import {
   stagesFromLock, problemFromPacket, problemTxt, evaluate, solves, parseHit,
@@ -27,6 +29,7 @@ const laterConstruction = z.enum(VERSIONS as [PqbConstruction, ...PqbConstructio
 export const pqbPublicStateSchema = z.object({
   config: z.literal("PQB"),
   version: laterConstruction.optional(),
+  policy: pqbPolicySchema.optional(),
   full_script_hex: hexBytes.max(20000),
   round_table: z.array(z.string().regex(/^[0-9a-f]{18}$/)).length(109),
   stages: z.tuple([publicStage, publicStage, publicStage]),
@@ -51,6 +54,8 @@ export function validatePqbPublicState(text: string) {
 /** The validated state and the HORS commitment the script pushes after each table entry. */
 function boundTable(text: string) {
   const state = pqbPublicStateSchema.parse(JSON.parse(text));
+  if (state.policy && state.version !== "v1") throw new Error("External signing requires PQB v1");
+  assertPolicyScript(fromHex(state.full_script_hex), state.policy);
   const stride3 = versionParams(pqbConstructionOf(state)).gadget === "stride3", step = stride3 ? 3 : 2;
   const tokens = parseScript(fromHex(state.full_script_hex));
   const one = (i: number) => tokens[i]?.[1] === 0x51 ||
@@ -82,17 +87,18 @@ export function pqbSharesSecrets(a: string, b: string): boolean {
 }
 
 const recovery = z.object({ config: z.literal("PQB"), seed: z.string().regex(/^[0-9a-f]{64}$/),
-  version: laterConstruction.optional() }).strict();
+  version: laterConstruction.optional(), policy: pqbPolicySchema.optional() }).strict()
+  .refine(s => !s.policy || s.version === "v1", "External signing requires PQB v1");
 /** The vault's lock, built with the construction its recovery state names (v0 when none). */
 const recoveryLock = (state: z.infer<typeof recovery>) =>
-  buildLock("PQB", fromHex(state.seed), { version: state.version ?? PQB_LEGACY_CONSTRUCTION });
+  buildLock("PQB", fromHex(state.seed), { version: state.version ?? PQB_LEGACY_CONSTRUCTION, policy: state.policy });
 const hit = z.string().min(1).max(200);
 export const pqbHitsSchema = z.object({ pinning: hit, round0: hit.optional(), round1: hit.optional() }).strict();
 export type PqbHits = z.infer<typeof pqbHitsSchema>;
 
 function publicState(lock: Lock): string {
   return JSON.stringify(pqbPublicStateSchema.parse({
-    config: "PQB", ...(lock.version === PQB_LEGACY_CONSTRUCTION ? {} : { version: lock.version }), full_script_hex: hex(lock.script), round_table: lock.detail.dsig.map(hex),
+    config: "PQB", ...(lock.policy && { policy: lock.policy }), ...(lock.version === PQB_LEGACY_CONSTRUCTION ? {} : { version: lock.version }), full_script_hex: hex(lock.script), round_table: lock.detail.dsig.map(hex),
     stages: stagesFromLock(lock).map(st => ({ menu: {
       r_inv: st.menuR!.r_inv.toString(),
       variants: st.menuR!.variants.map(v => ({ add_n: v.add_n, odd: v.odd, points: v.points })),
@@ -110,8 +116,8 @@ export function adoptPqb(stateJson: string) {
 }
 
 /** A new vault uses the latest construction. */
-export function generatePqb() {
-  return adoptPqb(JSON.stringify({ config: "PQB", seed: hex(crypto.getRandomValues(new Uint8Array(32))),
+export function generatePqb(policy?: PqbPolicy) {
+  return adoptPqb(JSON.stringify({ config: "PQB", policy, seed: hex(crypto.getRandomValues(new Uint8Array(32))),
     ...(LATEST_VERSION === PQB_LEGACY_CONSTRUCTION ? {} : { version: LATEST_VERSION }) }));
 }
 
@@ -187,7 +193,8 @@ export function pqbStart(publicStateJson: string, m: Withdrawal, solution: NonNu
 }
 
 /** Recheck all three public solutions locally before producing any witness or co-signature. */
-export function assemblePqb(stateJson: string, m: Withdrawal, solution: NonNullable<Job["solution"]>): string {
+export function assemblePqb(stateJson: string, m: Withdrawal, solution: NonNullable<Job["solution"]>,
+  signatures?: readonly string[]): string {
   const state = recovery.parse(JSON.parse(stateJson));
   const lock = recoveryLock(state);
   const pub = publicState(lock), hits = pqbHitsSchema.parse(solution.pqb);
@@ -205,7 +212,7 @@ export function assemblePqb(stateJson: string, m: Withdrawal, solution: NonNulla
     throw new Error("PQB solution changed");
   const tx = pqbTransaction(m, seq, lt);
   const out = assemble(lock, { txid: m.funding.txid, vout: m.funding.vout, amount: Number(m.funding.value) },
-    [], { ...plan, pinNonce: plan.pinNonce!, transaction: tx, inputIndex: vaultInputIndex(m) });
+    [], { ...plan, signatures, pinNonce: plan.pinNonce!, transaction: tx, inputIndex: vaultInputIndex(m) });
   if (out.simError) throw new Error("PQB witness construction failed: " + out.simError);
   return out.hex;
 }
@@ -225,3 +232,6 @@ function maxScriptSig(c: (typeof configs.versions)[PqbConstruction]["params"]) {
 }
 /** The largest bound over every construction: a fee quote doesn't depend on the vault's. */
 export const PQB_MAX_SCRIPTSIG = Math.max(...VERSIONS.map(v => maxScriptSig(configs.versions[v].params)));
+
+// Native spends replace one signature and a compressed key with NULLDUMMY and two signatures.
+export const PQB_NATIVE_MAX_SCRIPTSIG = PQB_MAX_SCRIPTSIG - (74 + 34) + (1 + 2 * 74);

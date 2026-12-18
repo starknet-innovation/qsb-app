@@ -219,6 +219,11 @@ export default function TransactionDialog({
     });
   }
   const deposit = vault.status === "unfunded";
+  const externalCustody = (() => {
+    if (vault.config !== "PQB") return false;
+    try { return JSON.parse(vault.publicStateJson).policy !== undefined; }
+    catch { return true; }
+  })();
   const fundingKey = `qsb-funding:${vault.id}`;
   function rememberFunding(next?: { txid: string; amount: string; rawTxHex?: string }) {
     setConfirmedRaw(undefined);
@@ -257,6 +262,7 @@ export default function TransactionDialog({
   useEffect(() => {
     generation.current++;
     dialog.current?.showModal();
+    if (externalCustody) return;
     setPendingFunding(readFundingGuard());
     if (!job && !deposit) {
       const active = generation.current;
@@ -290,7 +296,7 @@ export default function TransactionDialog({
       generation.current++;
       lockQsb();
     };
-  }, [fundingKey]);
+  }, [fundingKey, externalCustody]);
   // Start from a rate MARA accepts: its current minimum for a deposit, and half as much again
   // for a withdrawal, whose search can take hours. Typing a rate replaces it. The rate is
   // rounded up the way belowMinerFloor rounds the floor.
@@ -397,7 +403,7 @@ export default function TransactionDialog({
       return "Enter a valid destination address to see the miner fee.";
     }
     try {
-      return withdrawalFeeForRate(nestedPaymentAddress(wallet.address), script.length, parseFeeRate(feeRate), vault.config);
+      return withdrawalFeeForRate(nestedPaymentAddress(wallet.address), script.length, parseFeeRate(feeRate), vault.config, vault.publicStateJson);
     } catch (e) {
       return e instanceof Error ? e.message : "Unable to estimate the miner fee.";
     }
@@ -667,7 +673,7 @@ export default function TransactionDialog({
             : undefined;
           if (saved) {
             // The saved fee can't change. Refuse to start a paid search MARA wouldn't accept.
-            const vsize = withdrawalVsize(nestedPaymentAddress(wallet.address), saved.outputScript.length / 2, vaultScriptSigBound(vault.config));
+            const vsize = withdrawalVsize(nestedPaymentAddress(wallet.address), saved.outputScript.length / 2, vaultScriptSigBound(vault.config, vault.publicStateJson));
             await assertMinerFloor((BigInt(saved.fee) * 1000n) / BigInt(vsize));
             check();
             return BigInt(saved.fee);
@@ -680,6 +686,7 @@ export default function TransactionDialog({
             outputScript(destination).length,
             rate,
             vault.config,
+            vault.publicStateJson,
           ).fee;
         })(),
         outputValue = BigInt(funding.value) + BigInt(helper.value) - feeSats;
@@ -1023,6 +1030,19 @@ export default function TransactionDialog({
     <p className="verified">
       <Check size={15} /> Recovery backup verified on this device.
     </p>
+  );
+  if (externalCustody) return (
+    <dialog ref={dialog} onCancel={onClose}>
+      <div className="dialog-content transaction-dialog">
+        <h2>External custody required</h2>
+        <p className="dialog-vault">{vault.name}</p>
+        <p>Use the SDK or CLI with your custody manager for deposits, withdrawals and signing.
+          You can still check this vault’s status here.</p>
+        <div className="dialog-actions">
+          <button className="secondary" onClick={onClose}>Close</button>
+        </div>
+      </div>
+    </dialog>
   );
   return (
     <dialog

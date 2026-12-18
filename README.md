@@ -4,6 +4,8 @@ A web app, API and SDK for quantum-safe Bitcoin PQB vaults: vault secrets are ge
 
 **Not a production release.** It runs on Bitcoin mainnet without production hardening, and mainnet operations are off unless the deployment's switches turn them on. Do not use this repository to hold real funds. [Status](docs/STATUS.md) describes the deployment and what's open.
 
+For new SDK and CLI vaults, [external ECDSA signing](docs/PQB.md#external-ecdsa-signing) supports native 2-of-3 or a threshold provider’s group key alongside PQB. Browser vaults use a seed-derived key.
+
 ## What is included
 
 - `src/`: React application: encrypted local backups, wallet integration, and staged signing and recovery flows.

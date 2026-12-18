@@ -6,9 +6,10 @@
 // executing the emitted script (sim.ts). Nothing here checks consensus: test the result against a
 // node (testmempoolaccept) or MARA Slipstream's /api/mempool/tests before broadcasting.
 import { L1Result, pushData, scriptnumBytes } from './l1gen.js';
+import { assertPolicyScript, verifyPolicySignatures } from './policy.js';
 import { Lock } from './lock.js';
 import {
-  Bytes, N, Point, PointT, concat, equal, fromInt, hash160, hex, liftX, powmod, signDer, toInt,
+  Bytes, N, Point, PointT, concat, fromHex, fromInt, hex, liftX, powmod, signDer, toInt,
 } from './primitives.js';
 import { Item, ScriptError, Sim, makeResolver, makeRollResolver } from './sim.js';
 import { Tx, findAndDelete, legacySighashAll, parseScript, serializeTx, txid } from './tx.js';
@@ -60,14 +61,6 @@ export function cosigSign(d: bigint, z: bigint, hashtype: number = COSIG_HASHTYP
   return concat(signDer(fromInt(z, 32), d), [COSIG_HASHTYPE]);
 }
 
-/** The co-signature's HASH160 as the lock carries it, read off the script bytes: bytes 4..6 are
- *  OP_DUP OP_HASH160 PUSH20, right after the 4-byte depth guard. */
-export function cosigHashInScript(script: Bytes): Bytes {
-  if (!(script[4] === 0x76 && script[5] === 0xa9 && script[6] === 0x14 && script[27] === 0x88 &&
-    script[28] === 0xad)) throw new Error('the script does not carry the co-signature where PQB puts it');
-  return script.slice(7, 27);
-}
-
 /** t distinct indices per round, pairwise disjoint on a shared table (l1run.default_subsets). */
 export function defaultSubsets(n: number, tl: number[]): number[][] {
   if (tl.reduce((a, b) => a + b, 0) > n) throw new Error('a shared table needs n >= sum(t)');
@@ -92,6 +85,8 @@ export interface Funding { txid: string; vout: number; amount: number }
 export interface SpendOptions {
   /** qsb-app: exact caller-approved transaction, with the vault at inputIndex. */
   transaction?: Tx;
+  /** External low-S DER signatures with SIGHASH_ALL byte, hex in script key order. */
+  signatures?: readonly string[];
   inputIndex?: number;
   selection?: number[][];
   /** menu entry per gated stage: 'pin' and round numbers */
@@ -155,14 +150,27 @@ export function assemble(lock: Lock, funding: Funding, outputs: [number | bigint
     z.push(toInt(legacySighashAll(tx, nIn, code)));
   }
 
-  // ---- the ECDSA co-signature, over the whole script. Check the derived key against the lock
-  // first: a key that does not match it can never spend it.
-  const zCosig = toInt(legacySighashAll(tx, nIn, script));
-  if (!equal(hash160(res.cosig.pk), cosigHashInScript(script)))
-    throw new Error('the co-signature key does not match this lock');
+  // Every signer must pass the same script and signature checks. A local
+  // key and a threshold group key both spend the single-key script layout.
+  const digest = legacySighashAll(tx, nIn, script);
+  const zCosig = toInt(digest);
+  const local = res.cosig;
+  if (local && (lock.policy || o.signatures)) throw new Error('conflicting PQB co-signers');
+  const gate = local ? { kind: 'single' as const, groupKey: hex(local.pk) } : lock.policy;
+  if (!gate) throw new Error('missing PQB co-signer');
+  assertPolicyScript(script, gate);
+  const signatures = local ? [hex(cosigSign(local.d, zCosig))] : o.signatures ?? [];
+  verifyPolicySignatures(gate, digest, signatures);
+
   const vals = new Map<string, Bytes>();
-  vals.set('cosig_pk', res.cosig.pk);
-  vals.set('cosig_sig', cosigSign(res.cosig.d, zCosig));
+  if (gate.kind === 'native') {
+    vals.set('cosig_dummy', new Uint8Array());
+    vals.set('cosig_first', fromHex(signatures[0]));
+    vals.set('cosig_second', fromHex(signatures[1]));
+  } else {
+    vals.set('cosig_pk', fromHex(gate.groupKey));
+    vals.set('cosig_sig', fromHex(signatures[0]));
+  }
 
   // ---- key recovery at the POST-DELETION sighash
   const mp = o.menuPick ?? {};
@@ -209,7 +217,10 @@ export function assemble(lock: Lock, funding: Funding, outputs: [number | bigint
   try { m.run(); } catch (e) { if (e instanceof ScriptError) simError = e.message; else throw e; }
   const indices: Record<string, number> = {};
   for (const [k, v] of m.resolved) { indices[k] = v; vals.set(k, scriptnumBytes(v)); }
-  for (const [k, v] of Object.entries(o.puzzleKeys ?? {})) vals.set(k, v);
+  for (const [k, v] of Object.entries(o.puzzleKeys ?? {})) {
+    if (k.startsWith('cosig_')) throw new Error('cannot override PQB co-signature');
+    vals.set(k, v);
+  }
 
   // ---- scriptSig
   const scriptSig = concat(...res.slots.map((s) => pushData(mustGet(vals, s))));

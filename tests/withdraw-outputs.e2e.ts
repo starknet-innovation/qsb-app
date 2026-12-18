@@ -132,3 +132,23 @@ test("a saved intent keeps its helper when a read leaves it out, and resumes onc
   await expect(dialog).toContainText("Keep the updated withdrawal backup");
   expect(outputs.submitted()).toEqual(first);
 });
+
+test("external vaults direct both deposit and withdrawal to external custody before wallet reads", async ({ page }) => {
+  const outputs = await serve(page, []);
+  await page.goto("/");
+  for (const [status, kind] of [["confirmed", "native"], ["unfunded", "mpc"]]) {
+    await page.evaluate(async ({ address, status, kind }) => {
+      const path = "/tests/dialog-harness.tsx";
+      await (await import(path)).mount(address, {
+        id: crypto.randomUUID(), name: "Managed vault", config: "PQB", status,
+        publicStateJson: JSON.stringify({ policy: { kind } }),
+      });
+    }, { address: await destination(), status, kind });
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toContainText("Use the SDK or CLI");
+    await expect(dialog.locator("input")).toHaveCount(0);
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await expect(dialog).toHaveCount(0);
+  }
+  expect(outputs.submitted()).toBeUndefined();
+});

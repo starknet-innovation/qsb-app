@@ -1,3 +1,4 @@
+export type { PqbPolicy } from "../src/lib/pqb-policy";
 export {
   ApiRequestError,
   QsbClient,

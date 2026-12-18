@@ -1,3 +1,4 @@
+import type { PqbPolicy } from "../src/lib/pqb-policy";
 import type { PublicVault, Withdrawal } from "../src/lib/model";
 import type { CoordinatorSolvedResult } from "../src/mainnet/coordinatorResult";
 
@@ -14,6 +15,8 @@ export type WithdrawalSigningRequest = {
   helperPreviousTxHex?: string;
   helperAddress?: string;
   helperPublicKey?: string;
+  /** External ECDSA only. Independently recompute the legacy digest before quorum signing. */
+  pqbCosign?: { policy: PqbPolicy; sighashAll: string };
   /** Config A: 8 + 7; PQB: 8 + 9, in signing order. */
   selection: number[][];
   /**

@@ -10,7 +10,9 @@ export function isPqbMethod(method: unknown): method is PqbMethod {
 export function runPqbOperation(method: PqbMethod, args: string[]): string {
   switch (method) {
     case "pqb_generate": return JSON.stringify(generatePqb());
-    case "pqb_validate": return adoptPqb(args[0]).scriptHash;
+    case "pqb_validate":
+      if (JSON.parse(args[0]).policy) throw new Error("External signing requires the SDK or CLI.");
+      return adoptPqb(args[0]).scriptHash;
     case "pqb_assemble": return assemblePqb(args[0], withdrawalSchema.parse(JSON.parse(args[1])),
       JSON.parse(args[2]) as NonNullable<Job["solution"]>);
   }

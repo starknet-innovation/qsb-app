@@ -1,4 +1,4 @@
-import { PQB_MAX_SCRIPTSIG } from "./pqb";
+import { PQB_MAX_SCRIPTSIG, PQB_NATIVE_MAX_SCRIPTSIG } from "./pqb";
 import { BITCOIN_NETWORK } from "./network";
 import * as btc from "@scure/btc-signer";
 import { hex } from "@scure/base";
@@ -217,8 +217,13 @@ export function fundingFeeForRate(
  * Round 1: 2*34 + 9*34 + 8*21 + 9*3 = 569. Round 2: 2*34 + 9*34 + 7*21 + 9*3 = 548. Pin: 68.
  */
 export const QSB_CONFIG_A_MAX_SCRIPTSIG = 1185;
-/** Each protocol derives or documents its maximum witness size before quoting a fee. */
-export const vaultScriptSigBound = (config: "A" | "PQB") => config === "PQB" ? PQB_MAX_SCRIPTSIG : QSB_CONFIG_A_MAX_SCRIPTSIG;
+/** Native spends replace the compressed co-key with a second signature and NULLDUMMY. */
+export function vaultScriptSigBound(config: "A" | "PQB", publicStateJson?: string) {
+  if (config === "A") return QSB_CONFIG_A_MAX_SCRIPTSIG;
+  // Without a descriptor, use the larger bound.
+  return !publicStateJson || JSON.parse(publicStateJson).policy?.kind === "native"
+    ? PQB_NATIVE_MAX_SCRIPTSIG : PQB_MAX_SCRIPTSIG;
+}
 /**
  * Virtual size of a signed withdrawal. With a helper (`nestedHelper` a boolean), input 0 is the
  * wallet's helper payment output (P2WPKH or nested SegWit, witness counted at the 72-byte DER
@@ -246,8 +251,9 @@ export function withdrawalFeeForRate(
   outputScriptLength: number,
   milliSatPerVb: bigint,
   config: "A" | "PQB" = "A",
+  publicStateJson?: string,
 ): { fee: bigint; vsize: number } {
-  const vsize = withdrawalVsize(nestedHelper, outputScriptLength, vaultScriptSigBound(config));
+  const vsize = withdrawalVsize(nestedHelper, outputScriptLength, vaultScriptSigBound(config, publicStateJson));
   return { fee: (BigInt(vsize) * milliSatPerVb + 999n) / 1000n, vsize };
 }
 /** Virtual size of a raw transaction: weight = 3 × size without witnesses + full size. */

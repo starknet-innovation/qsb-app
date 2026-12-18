@@ -51,7 +51,8 @@ import {
   type CoordinatorSignedResult,
 } from "../src/mainnet/coordinatorResult";
 import { publicRuntime } from "./public-runtime";
-import { pqbSharesSecrets, pqbStart } from "../src/lib/pqb";
+import { legacySighashAll } from "../src/pqb-core/tx";
+import { pqbSharesSecrets, pqbStart, pqbTransaction, validatePqbPublicState } from "../src/lib/pqb";
 import type { AuthorizationStore, CreateWithdrawal, Credentials, ExternalCustody, VaultDescriptor, WithdrawalSigningRequest } from "./custody";
 export type { AuthorizationStore } from "./custody";
 import {
@@ -481,12 +482,30 @@ export class QsbClient {
     });
   }
 
-  private async checkedVault(value: PublicVault): Promise<PublicVault> {
+  private async checkedVault(value: PublicVault, confirmationFollows = false): Promise<PublicVault> {
     const vault = publicVaultSchema.parse(value);
     assertVaultConfiguration(vault);
     if (vault.paymentAddress !== this.wallet.address) throw new Error("Vault belongs to a different wallet.");
     await this.runtime.validate(vault);
+    if (vault.config === "PQB") {
+      // A group key has the same on-chain shape as a single key. Pin the complete public
+      // descriptor locally so stripping or replacing its policy cannot silently downgrade it.
+      const pinned = await this.authorizations.get(this.policyKey(vault));
+      if (pinned !== undefined && pinned !== vault.configuration.publicStateHash)
+        throw new Error("Vault differs from the confirmed co-signing descriptor.");
+      // Even an apparently standard descriptor may be an MPC descriptor with
+      // its policy removed. Only custody can establish that first binding.
+      if (!confirmationFollows && pinned === undefined) await this.confirmRecovery(vault);
+    }
     return vault;
+  }
+
+  private policyKey(vault: PublicVault) { return `qsb-policy:${NETWORK_ID}:${vault.scriptHash}`; }
+
+  private async confirmRecovery(vault: PublicVault) {
+    await this.custody.confirmVault(structuredClone(vault));
+    if (vault.config === "PQB")
+      await this.authorizations.claim(this.policyKey(vault), vault.configuration.publicStateHash);
   }
 
   private intentKey(vault: PublicVault) { return `qsb-intent:${NETWORK_ID}:${vault.scriptHash}`; }
@@ -503,10 +522,10 @@ export class QsbClient {
     const vault = await this.checkedVault(withVaultConfiguration({
       id: randomUUID(), name, createdAt: new Date().toISOString(), network: NETWORK_ID,
       ...descriptor, paymentAddress: this.wallet.address, status: "unfunded",
-    }));
+    }), true);
     if (sharingSecrets((await this.vaults.list()).vaults, vault.publicStateJson))
       throw new Error("This descriptor reuses another vault's one-time material.");
-    await this.custody.confirmVault(structuredClone(vault));
+    await this.confirmRecovery(vault);
     if (sharingSecrets((await this.vaults.list()).vaults, vault.publicStateJson))
       throw new Error("This descriptor reuses another vault's one-time material.");
     const registered = await this.session.api<{ vault: PublicVault }>("/vaults", vault);
@@ -540,8 +559,8 @@ export class QsbClient {
       );
     if (vault.status !== "unfunded" || vault.funding)
       throw new Error("This vault already has a deposit. A vault takes one deposit; do not deposit again.");
-    await this.checkedVault(vault);
-    await this.custody.confirmVault(structuredClone(vault));
+    await this.checkedVault(vault, true);
+    await this.confirmRecovery(vault);
     const amount = BigInt(sats.parse(String(input.amount)));
     if (amount === 0n) throw new Error("Amount must be greater than zero.");
     const rate = parseFeeRate(input.feeRate);
@@ -644,6 +663,7 @@ export class QsbClient {
     const vault = await this.vault(prepared.vaultId);
     assertVaultConfiguration(vault);
     if (vault.config !== "PQB") throw new Error(`${CONFIG_A_NO_DEPOSIT} Nothing was sent; don't pay into its script.`);
+    await this.checkedVault(vault);
     if (vault.scriptHash !== prepared.scriptHash)
       throw new Error("The prepared deposit belongs to a different vault script.");
     // An edited file could redirect the service fee: it must still pay the deployment's address.
@@ -777,7 +797,7 @@ export class QsbClient {
         throw new Error("The saved intent uses a different solver. Keep its external authorization and contact the operator; do not create a new intent.");
       if ((["txid", "vout", "value"] as const).some((field) => saved.funding[field] !== funding[field]))
         throw new Error("The saved intent spends a different deposit.");
-      const vsize = withdrawalVsize(saved.helper ? nested : null, saved.outputScript.length / 2, vaultScriptSigBound(vault.config));
+      const vsize = withdrawalVsize(saved.helper ? nested : null, saved.outputScript.length / 2, vaultScriptSigBound(vault.config, vault.publicStateJson));
       await this.assertMinerFloor((BigInt(saved.fee) * 1000n) / BigInt(vsize));
       manifest = saved;
       await this.authorizations.claim(this.intentKey(vault), JSON.stringify(canonicalManifest(saved)));
@@ -791,7 +811,7 @@ export class QsbClient {
       const script = outputScript(input.destination);
       const rate = parseFeeRate(input.feeRate);
       await this.assertMinerFloor(rate);
-      const fee = withdrawalFeeForRate(helper ? nested : null, script.length, rate, vault.config).fee;
+      const fee = withdrawalFeeForRate(helper ? nested : null, script.length, rate, vault.config, vault.publicStateJson).fee;
       const outputValue = BigInt(funding.value) + BigInt(helper?.value ?? 0) - fee;
       if (outputValue <= 0n) throw new Error("The miner fee exceeds the available amount.");
       manifest = withdrawalSchema.parse({
@@ -833,8 +853,12 @@ export class QsbClient {
     if (await this.authorizations.get(this.intentKey(vault)) !== JSON.stringify(manifest))
       throw new Error("The job differs from the externally authorized withdrawal intent.");
     const prepared = await this.runtime.prepare(vault, manifest, solved.solution);
+    const policy = vault.config === "PQB" ? validatePqbPublicState(vault.publicStateJson).policy : undefined;
     const pqb = vault.config === "PQB"
-      ? { pqbStart: pqbStart(vault.publicStateJson, manifest, solved.solution) } : {};
+      ? { pqbStart: pqbStart(vault.publicStateJson, manifest, solved.solution),
+          ...(policy ? { pqbCosign: { policy, sighashAll: hex.encode(legacySighashAll(
+            pqbTransaction(manifest, solved.solution.sequence, solved.solution.locktime),
+            vaultInputIndex(manifest), hex.decode(vault.scriptHex))) } } : {}) } : {};
     // Validate the previous outputs and the exact transaction BEFORE asking for one-time material.
     // The checks need a vault scriptSig; a temporary public placeholder is discarded immediately.
     const template = btc.Transaction.fromRaw(hex.decode(prepared.transaction), opts);
@@ -864,7 +888,8 @@ export class QsbClient {
     const key = this.assemblyKey(request.vault);
     // Bind public transaction AND solution before any preimages or signatures can be disclosed.
     const binding = digest(canonical({ manifestHash: request.solved.manifestHash,
-      transaction: request.transaction, solution: request.solved.solution }));
+      transaction: request.transaction, solution: request.solved.solution,
+      ...(request.pqbCosign ? { pqbCosign: request.pqbCosign } : {}) }));
     await this.authorizations.claim(key, binding);
     const response = await this.custody.authorizeWithdrawal(structuredClone(request));
     const raw = hex.encode(hex.decode(z.string().regex(/^(?:[0-9a-f]{2})+$/i).max(3000000).parse(response)));
