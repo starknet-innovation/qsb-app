@@ -28,14 +28,15 @@ it("registers and funds a public PQB descriptor, then journals its pinned withdr
   w.chain.mine(submitted.txid);
   await expect(client.deposits.prepare(vault.id, { amount: 1000n, feeRate: "2", utxos: [{ txid: owner.fundingTxid, vout: 1 }] })).rejects.toThrow("already has a deposit");
   const input = { vaultId: vault.id, destination: owner.address, helper: { txid: owner.fundingTxid, vout: 1 }, feeRate: "2", costAccepted: true as const };
-  // A deployment set to a qsb-solver release serves no solver: nothing is journaled, reserved or created.
+  // An unavailable solver must leave just the descriptor confirmed at registration.
+  const confirmed = new Map([[`qsb-policy:mainnet:${vault.scriptHash}`, vault.configuration.publicStateHash]]);
   vi.stubEnv("SOLVER_RELEASE_ID", retiredFixture.id);
   await expect(client.withdrawals.create(input)).rejects.toThrow("different vault protocol");
-  expect(manager.rows.size).toBe(0);
+  expect(manager.rows).toEqual(confirmed);
   expect([...w.store.rows.values()].filter(r => r.pk.startsWith("OUTPOINT#") || r.sk.startsWith("JOB#"))).toHaveLength(0);
   vi.stubEnv("SOLVER_RELEASE_ID", servedFixture.id);
   await expect(client.withdrawals.create({ ...input, solverReleaseId: retiredFixture.id })).rejects.toThrow("differs from the requested one");
-  expect(manager.rows.size).toBe(0);
+  expect(manager.rows).toEqual(confirmed);
   const { job } = await client.withdrawals.create(input);
   expect(assertSolverPin(job.solver!, vault).id).toBe(servedFixture.id);
   expect(manager.rows.get(`qsb-intent:mainnet:${vault.scriptHash}`)).toBe(JSON.stringify(job.manifest));

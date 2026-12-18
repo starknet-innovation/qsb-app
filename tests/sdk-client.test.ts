@@ -230,7 +230,7 @@ describe("Config A vaults", () => {
     await expect(s.client.withdrawals.create({ vaultId: vault.id, helper, destination, feeRate: "3", costAccepted: true }))
       .rejects.toThrow("The deployment serves a different vault protocol. Nothing was created.");
     expect(s.rows).toEqual(journal);
-    expect(s.rows.size).toBe(0);
+    expect(s.rows.has(`qsb-policy:mainnet:${vault.scriptHash}`)).toBe(false);
     expect(s.rows.has(`qsb-intent:mainnet:${vault.scriptHash}`)).toBe(false);
     expect(posts(s, "/jobs")).toHaveLength(0);
     // The server refuses the same withdrawal from a caller that skips the SDK's check.
@@ -311,8 +311,25 @@ it.each(["native", "mpc"] as const)("pins the %s policy and sends custody the ex
     ...(kind === "native" ? { helper: { txid: owner.fundingTxid, vout: 1 } } : {}) };
   manager.rows.set(pin, "corrupt");
   await expect(client.withdrawals.create(input)).rejects.toThrow("co-signing descriptor");
-  manager.rows.set(pin, vault.configuration.publicStateHash);
+  manager.rows.delete(pin);
+  const confirm = vi.spyOn(manager.providers.custody, "confirmVault").mockImplementation(async candidate => {
+    if (candidate.publicStateJson !== descriptor.publicStateJson) throw new Error("Recovery descriptor mismatch");
+  });
+  if (kind === "mpc") {
+    // A service can strip policy and recompute the configuration without changing the script.
+    const state = JSON.parse(descriptor.publicStateJson);
+    delete state.policy;
+    const stripped = withVaultConfiguration({ ...vault, publicStateJson: JSON.stringify(state) });
+    vi.spyOn(client.vaults, "list").mockResolvedValueOnce({ vaults: [stripped] });
+    await expect(client.withdrawals.create(input)).rejects.toThrow("Recovery descriptor mismatch");
+    expect(confirm).toHaveBeenCalledWith(stripped);
+    expect(manager.rows.size).toBe(0);
+    expect(w.requests.some(r => r.method === "POST" && r.url.endsWith("/jobs"))).toBe(false);
+  }
+  confirm.mockClear();
   const { job } = await client.withdrawals.create(input);
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(manager.rows.get(pin)).toBe(vault.configuration.publicStateHash);
   await solve(w.store, owner.address, job.id);
   const authorize = vi.spyOn(manager.providers.custody, "authorizeWithdrawal").mockRejectedValue(new Error("quorum pending"));
   await expect(client.withdrawals.assemble(job.id)).rejects.toThrow("quorum pending");

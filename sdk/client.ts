@@ -482,7 +482,7 @@ export class QsbClient {
     });
   }
 
-  private async checkedVault(value: PublicVault, confirmRecovery = false): Promise<PublicVault> {
+  private async checkedVault(value: PublicVault, confirmationFollows = false): Promise<PublicVault> {
     const vault = publicVaultSchema.parse(value);
     assertVaultConfiguration(vault);
     if (vault.paymentAddress !== this.wallet.address) throw new Error("Vault belongs to a different wallet.");
@@ -493,8 +493,9 @@ export class QsbClient {
       const pinned = await this.authorizations.get(this.policyKey(vault));
       if (pinned !== undefined && pinned !== vault.configuration.publicStateHash)
         throw new Error("Vault differs from the confirmed co-signing descriptor.");
-      if (!confirmRecovery && pinned === undefined && JSON.parse(vault.publicStateJson).policy)
-        throw new Error("Missing durable co-signing descriptor confirmation.");
+      // Even an apparently standard descriptor may be an MPC descriptor with
+      // its policy removed. Only custody can establish that first binding.
+      if (!confirmationFollows && pinned === undefined) await this.confirmRecovery(vault);
     }
     return vault;
   }
@@ -503,7 +504,7 @@ export class QsbClient {
 
   private async confirmRecovery(vault: PublicVault) {
     await this.custody.confirmVault(structuredClone(vault));
-    if (vault.config === "PQB" && JSON.parse(vault.publicStateJson).policy)
+    if (vault.config === "PQB")
       await this.authorizations.claim(this.policyKey(vault), vault.configuration.publicStateHash);
   }
 
