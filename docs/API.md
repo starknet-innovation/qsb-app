@@ -81,7 +81,7 @@ The `ApiErrorCode` schema in [`openapi.json`](api/openapi.json) gives each code'
 
 A deployment can limit what one owner, the signed-in wallet address, may do. `GET /config` reports the limits as `ownerLimits`: whether there is an allowlist and whether you are on it, `maxActiveJobs` and `maxGpuSeconds`. Null for either of those two means no limit. `allowlisted` is null when there is no allowlist or when you sent no credential, so send yours to see your own standing. A refusal writes nothing and starts nothing.
 
-- **Allowlist.** Other owners get 403 `owner_not_allowlisted` when they register a vault, deposit, export a signed deposit (`GET /vaults/{id}/fund/signed`), create or resume a withdrawal, or register a webhook.
+- **Allowlist.** Other owners get 403 `owner_not_allowlisted` when they register a vault, deposit, export a signed deposit (`GET /vaults/{id}/fund/signed`), create or resume a withdrawal, or register a webhook. Running withdrawals of an owner who isn't listed pause.
 - **Active withdrawals.** `maxActiveJobs` is the most withdrawals you can have queued or searching. Over it, creating or resuming one returns 429 `owner_active_withdrawal_limit`. Pausing a withdrawal frees a slot.
 - **GPU budget.** `maxGpuSeconds` covers all your withdrawals together. Once it can't cover another submission, `POST /jobs` returns 429 `owner_gpu_budget_reached`, and running withdrawals pause.
 
@@ -134,13 +134,12 @@ To pay it, add it to the vault's one deposit as output 1, after the vault output
 
 ## Withdrawal status
 
-A job's `status` is `queued`, `searching`, `paused`, `failed`, `awaiting_authorization`, `submitted` or `confirmed`. While it is `paused`, `error` has a sentence for people and `phase.cause` has the reason:
+A job's `status` is `queued`, `searching`, `paused`, `failed`, `awaiting_authorization`, `submitted` or `confirmed`. While it is `paused`, `phase.cause` has the reason and `error` has a sentence for people, unless you paused it yourself. Check the two flags first, then the kind:
 
-- `phase.cause.kind` says why it paused.
-- `phase.cause.unknownSubmission`: a paid GPU request has no recorded outcome. Resume returns 409 `reconcile_required` until an operator settles it.
-- `phase.cause.operatorReview`, or `reviewHeld` on the job: resume returns 409 `operator_review_required` until an operator has reviewed it.
-
-In the last two cases, contact the service operator. In other cases try `POST /jobs/{id}/resume`. The exception is a `phase.cause.kind` of `gpu_limit`: the withdrawal reached its [GPU cap](#withdrawal-gpu-fields), or your account its [GPU budget](#per-owner-limits), and `error` says which. A resume is accepted but the withdrawal pauses again until the operator changes the limit, so contact the operator first.
+- `phase.cause.unknownSubmission` is true: a paid GPU request has no recorded outcome. Contact the service operator. Until they settle it, resume returns 409 `reconcile_required`.
+- `phase.cause.operatorReview` is true, or the job has `reviewHeld`: contact the service operator. Until they have reviewed it, resume returns 409 `operator_review_required`.
+- `phase.cause.kind` is `owner`, `chain_unavailable`, `compute_interrupted` or `incomplete_unit`: call `POST /jobs/{id}/resume`. For `chain_unavailable`, wait until the chain provider answers again.
+- Any other kind: contact the service operator before you resume. The cause is on the service's side, such as a GPU cap or budget that is used up (`gpu_limit`, `owner_gpu_budget`), a switch or allowlist (`deployment_blocked`), or a solver release that is no longer served (`solver_not_served`). A resume is refused, or the withdrawal pauses again.
 
 `POST /jobs/{id}/submit` returns `submitted`, `confirmed`, `conflict` or `uncertain`. On `uncertain`, don't submit again and don't sign a replacement. Keep the helper input unspent, and read `GET /transactions/{txid}/status`. `conflict` means a different transaction spent the deposit, so this one can never confirm: contact the service operator, and don't submit again or spend the helper input.
 
