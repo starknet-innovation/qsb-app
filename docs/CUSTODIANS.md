@@ -52,7 +52,7 @@ Do not use QSB for funds you may need at short notice.
 - **No test network.** You can try the offline demo, then mainnet.
 - **Wallet sign-in only.** API keys are documented but switched off, so your integration signs in with a wallet and renews the session every hour.
 - **Single-key funding wallet.** The wallet that signs in must also fund the deposit, from a single-key SegWit address (P2WPKH or P2SH-P2WPKH). Multisig script and Taproot addresses do not work. The 2-of-3 option applies to the vault, not to this wallet.
-- **2-of-3 and MPC are unproven.** Neither has a completed search or mainnet withdrawal on record. They are in the source on `main`; the published SDK, 0.1.0-rc.1, supports standard vaults only.
+- **2-of-3 and MPC are unproven.** Neither has a completed search or mainnet withdrawal on record. Both need SDK 0.1.0-rc.2 or later; 0.1.0-rc.1 refuses them.
 
 ## What QSB adds to the open PQB toolkit
 
