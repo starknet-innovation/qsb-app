@@ -9,9 +9,9 @@ Changes to `@starknet-innovation/qsb-sdk` and the `qsb` CLI. Releases are GitHub
 1. **Check your authorization store before upgrading, above all with a withdrawal in progress.** It must accept any key in both `get` and `claim`, and return nothing for a key it doesn't hold. This release reads `qsb-deposit:mainnet:<scriptHash>` and `qsb-intent:mainnet:<scriptHash>:cancelled` for ordinary withdrawals, and adds numbered intent keys after a cancellation. A store that accepts only the old keys can block deposits, stop withdrawals from being created, resumed, signed or submitted, and stop a cancellation halfway.
 2. **Upgrade every process that shares the store together, and don't go back.** The new records are permanent, and 0.1.0-rc.2 ignores them. It can't continue a vault whose intent was cancelled. It could also prepare a second deposit for a vault that already has a recorded one, and this release would then refuse to withdraw that second deposit.
 3. **Have the deposit outpoint ready for each vault that has no deposit record and no saved withdrawal intent.** This applies to vaults funded with an earlier release, including a deposit signed there and resent with `deposits.resubmit`. It also applies when you cancel an intent from an earlier release without resuming it first. Take the outpoint from your own records, not from the service, and pass it once as `funding` on the first `withdrawals.create`. A deposit made with the SDK pays the vault at output 0.
-4. **Keep `pendingDeposits` durable.** Once `deposits.submit` has recorded a deposit, the vault takes no other. Keep the prepared deposit too: if you lose the signed bytes before they reach the service, sign that same prepared deposit again and submit it. If you lose both, that vault can't be used.
+4. **Keep `pendingDeposits` durable.** Once `deposits.submit` has recorded a deposit, the vault takes no other. Keep the prepared deposit too: if you lose the signed bytes before they reach the service, or the miner rejects the deposit, sign that same prepared deposit again and submit it. It must still meet the miner's minimum. If you lose both, that vault can't be used.
 5. **Update a custody manager that reads the intent key or keeps its own rule of one intent per vault.** After a cancellation it must accept the replacement intent, as described under Changed. It must still authorize only one transaction per vault. `ExternalCustody`, `AuthorizationStore` and `WithdrawalSigningRequest` have the same shape as before.
-6. **Branch on `QsbError.code`** where your code matched error messages. Several messages changed.
+6. **Branch on `QsbError.code`** where your code matched error messages and the error has a code. Several messages changed.
 
 Signed withdrawals are off until an owner turns them on, so `Signer.signMessage` can wait.
 
@@ -30,7 +30,7 @@ Signed withdrawals are off until an owner turns them on, so `Signer.signMessage`
 - `withdrawals.create` with the vault id alone returns a withdrawal the service already has, even if the fee minimum or solver release has changed since.
 - `withdrawals.submit` checks the miner's minimum again after approval.
 - `vaults.list()` reads `GET /vaults` a page at a time (`?limit=50&after=…`), and always returns `resendable`, `noDeposit` and `strayPayments`. Calls that need one vault read only that one (`?id=…`). An older server ignores these parameters and still works.
-- When an SDK call fails, the first line the `qsb` CLI writes to stderr starts with the `QsbError` code. Any `API <code>: …` line now comes second. Exit codes are unchanged.
+- When a command fails with a `QsbError`, the `qsb` CLI's error message now starts with its code, and any API code follows on the next line. `withdraw submit` and `exit start` can write the terms to review to stderr first, so search for the code instead of reading the first line. Exit codes are unchanged.
 
 ## 0.1.0-rc.2
 
