@@ -117,7 +117,7 @@ export type TickClock = { remainingMs(): number };
  * - `chainWait`: it ended at its chain check without polling: on a chain-read wait, or with the
  *   chain-provider pause it saved on a last failure;
  * - `fillSuppressed`: it reached the point of sending new paid work and, being the tick right after a
- *   conflict retry (`event.afterConflict`), sent none.
+ *   conflict retry or a workflow restart (`event.afterConflict`), sent none.
  */
 export type TickProgress = { postStarted: boolean; chainReadFailures?: number; chainWait?: boolean; fillSuppressed?: boolean };
 /** What one conditional database write may take, with the store client's retries. */
@@ -170,7 +170,8 @@ const PROVIDER_UNAVAILABLE_WAIT_SECONDS = 15;
  * an unanswered status read, cancellation or image read fails the tick for an operator, and an unanswered
  * configuration or health read pauses the withdrawal. It leaves an operator at most 10 minutes before Runpod
  * deletes the result of a chunk that finished as the outage began: less, or none, for a chunk that waited before
- * it ran, since Runpod also deletes a job RUNPOD_JOB_TTL_MS after its submission.
+ * it ran, since Runpod also deletes a job RUNPOD_JOB_TTL_MS after its submission. The
+ * workflow's restarts of the failed tick can take longer than that.
  */
 export const PROVIDER_OUTAGE_LIMIT_MS = RUNPOD_RESULT_RETENTION_MS - 10 * 60_000;
 /** Wait before the next tick after the endpoint had no room for another job. */
@@ -426,7 +427,7 @@ export async function parallelTick(
       // error is what stops the tick for the operator, so a failed save is logged, not thrown.
       // The store client has already retried throttling and transient errors, and a conflict
       // means another write won: the slot stays on the job without `metered` until it's polled
-      // again, on resume.
+      // again.
       if (error instanceof UnreadableOutput && !noTimeToMeter(slot, error.finished))
         await meter(slot, error.finished).catch((failure) =>
           console.error(
@@ -756,8 +757,8 @@ export async function parallelTick(
   // Fill free GPUs with the lowest chunks not yet done or running. Superseded chunks
   // still occupy a GPU until they stop, so they count against workersMax. A rate-limited
   // status read means no new work this tick, as does a provider that left a read or a cancellation
-  // unanswered, and so does a tick right after one the coordinator
-  // retried for a store Conflict (server/coordinator.ts): it may not have seen a hit that tick found.
+  // unanswered, and so does a tick right after one the coordinator retried for a store Conflict
+  // (server/coordinator.ts) or the workflow restarted: it may not have seen a hit that tick found.
   let endpointFull = false;
   if (event.afterConflict) progress.fillSuppressed = true;
   if (acceptsNewGpuWork(job.status) && !rateLimited && !unavailable && endpointImage !== "defer" && networkChecked &&

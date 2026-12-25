@@ -32,17 +32,24 @@ def row(kind, name, index=None, /, **values):
     return out
 
 
-def workflow_source(**changes):
+def workflow_source(edit=None, **changes):
     task = {'try': {'call': 'http.post', 'args': {'url': '${sys.get_env("COORDINATOR_URL")}', 'auth': {'type': 'OIDC'},
                                                   'body': '${state}', 'timeout': 110}, 'result': 'response'},
             'retry': {'predicate': '${throttled}', 'max_retries': 6, 'backoff': {'initial_delay': 3}},
             'except': copy.deepcopy(check.OPERATOR_FAILURE)}
     task.update(changes)
-    return json.dumps({'main': {'params': ['input'], 'steps': [
-        {'init': {}}, {'coordinateSearch': task}, {'nextState': {'assign': [{'state': '${response.body}'}]}},
+    source = {'main': {'params': ['input'], 'steps': [
+        {'init': {'assign': [{'state': '${input}'}, dict(check.RESTART_COUNT)]}}, {'coordinateSearch': task}, {'nextState': {'assign': [{'state': '${response.body}'}]}},
         {'waitForCompute': {'call': 'sys.sleep', 'args': {'seconds': '${state.waitSeconds}'}, 'next': 'coordinateSearch'}},
-        {'continueSearch': copy.deepcopy(CONTINUE_SEARCH)}, {'finished': {'return': '${state.done}'}}]},
-        'throttled': {'params': ['e'], 'steps': copy.deepcopy(check.THROTTLED)}})
+        {'saveContinuation': {'assign': [{'continuation': {
+            'polls': 0, 'restarts': '${restarts}', 'providerUnavailableSince': '${map.get(state, "providerUnavailableSince")}'}}]}},
+        {'continueSearch': copy.deepcopy(CONTINUE_SEARCH)}, {'finished': {'return': '${state.done}'}},
+        {'restartSearch': copy.deepcopy(check.RESTART_SEARCH)},
+        {'waitForCoordinator': {'call': 'sys.sleep', 'args': {'seconds': 390}, 'next': 'coordinateSearch'}}]},
+        'throttled': {'params': ['e'], 'steps': copy.deepcopy(check.THROTTLED)}}
+    if edit:
+        edit({name: body for step in source['main']['steps'] for name, body in step.items()})
+    return json.dumps(source)
 
 
 CONTINUE_SEARCH = {'call': 'http.post', 'args': {'url': check.CONTINUATION_URL, 'auth': {'type': 'OAuth2'},
@@ -154,6 +161,47 @@ class Inventory(unittest.TestCase):
         find(plan, 'google_workflows_workflow', 'withdrawal')['values']['source_contents'] = None
         self.refused(plan, 'known at plan')
 
+    def test_workflow_restarts_are_bounded_and_wait_for_the_failed_request(self):
+        refusal = 'restarts are counted once each, and a continuation carries the count'
+        order = 'a restart waits, then calls coordinateSearch'
+        for edit, text in (
+                (lambda s: s['coordinateSearch']['except']['steps'][0]['restartLimit']['switch'][0].update(
+                    condition='${restarts < 30}'), 'restart a bounded number of times'),
+                (lambda s: s['coordinateSearch']['except']['steps'].pop(), 'restart a bounded number of times'),
+                (lambda s: s['init'].update(assign=[{'state': '${input}'}, {'restarts': 0}]), refusal),
+                (lambda s: s['saveContinuation']['assign'][0]['continuation'].pop('restarts'), refusal),
+                (lambda s: s['restartSearch']['assign'].pop(0), refusal),
+                (lambda s: s['restartSearch']['assign'].pop(1), refusal),
+                (lambda s: s['nextState']['assign'].append({'restarts': 0}), refusal),
+                (lambda s: s['waitForCompute'].update(next='init'), refusal),
+                (lambda s: s['init']['assign'].insert(0, {'input': {}}), refusal),
+                (lambda s: s['nextState']['assign'].append({'state.afterConflict': False}), refusal),
+                (lambda s: s['waitForCompute'].update({'for': {'value': 'restarts', 'in': [0], 'steps': []}}), 'no loop or parallel step'),
+                (lambda s: s['saveContinuation']['assign'].append({'continuation.restarts': 0}), refusal),
+                (lambda s: s['saveContinuation']['assign'][0]['continuation'].pop('providerUnavailableSince'),
+                 'the start of a provider outage'),
+                (lambda s: s['waitForCompute'].update(switch=[{'condition': True, 'assign': [{'restarts': 0}]}]), refusal),
+                (lambda s: s['waitForCompute'].update(steps=[{'reset': {'assign': [{'restarts': 0}]}}]), refusal),
+                (lambda s: s['coordinateSearch']['try'].update(result='restarts'), refusal),
+                (lambda s: s['waitForCoordinator'].update(next='waitForCompute'), order),
+                (lambda s: (s['finished'].clear(), s['finished'].update(assign=[{'x': 1}])), order),
+                (lambda s: s['coordinateSearch']['try']['args'].update(body='${input}'), 'with the current state'),
+                (lambda s: s['waitForCoordinator'].pop('call'), order),
+                (lambda s: s['waitForCompute'].update(next='waitForCoordinator'), order),
+                (lambda s: s['waitForCoordinator']['args'].update(seconds=389), "request timeout plus its handler budget"),
+                (lambda s: s['waitForCoordinator']['args'].update(seconds='${state.waitSeconds}'),
+                 "request timeout plus its handler budget")):
+            plan = rows()
+            find(plan, 'google_workflows_workflow', 'withdrawal')['values']['source_contents'] = workflow_source(edit)
+            self.refused(plan, text)
+
+    def test_nothing_runs_before_init(self):
+        plan = rows()
+        source = json.loads(workflow_source())
+        source['main']['steps'].insert(0, {'reset': {'assign': [{'input.restarts': 0}]}})
+        find(plan, 'google_workflows_workflow', 'withdrawal')['values']['source_contents'] = json.dumps(source)
+        self.refused(plan, 'a restart waits, then calls coordinateSearch')
+
     def test_one_coordinator_call_and_one_continuation(self):
         def refused_with(edit, text):
             plan = rows()
@@ -167,9 +215,9 @@ class Inventory(unittest.TestCase):
         refused_with(lambda steps: steps.insert(3, {'again': {'try': copy.deepcopy(second)}}), 'exactly one coordinator call')
         refused_with(lambda steps: steps.insert(3, {'again': {'assign': [{'x': '${http.post(sys.get_env("COORDINATOR_URL"))}'}]}}),
                      'no call inside an expression')
-        refused_with(lambda steps: steps[4]['continueSearch']['args'].update(url='https://example.com/executions'),
+        refused_with(lambda steps: steps[5]['continueSearch']['args'].update(url='https://example.com/executions'),
                      'the only other HTTP call is continueSearch')
-        refused_with(lambda steps: steps[4]['continueSearch']['args'].update(
+        refused_with(lambda steps: steps[5]['continueSearch']['args'].update(
             url=check.CONTINUATION_URL.replace('sys.get_env("GOOGLE_CLOUD_WORKFLOW_ID")', '"other"')),
             'the only other HTTP call is continueSearch')
         refused_with(lambda steps: steps.insert(3, {'extra': copy.deepcopy(CONTINUE_SEARCH)}), 'the only other HTTP call')

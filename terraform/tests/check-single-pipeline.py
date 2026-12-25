@@ -95,11 +95,17 @@ FILE_INPUTS = re.compile(r'(?:"\$\{local\.artifacts\}/|var\.build_manifest_path\
                          r'|"\$\{path\.module\}/\.\./src/pqb-core/provenance\.json"'
                          r'|"\$\{path\.module\}/\.\./contracts/pqb-grinder-v1\.json")')
 # The withdrawal workflow retries only an HTTP 429 from Cloud Run, which refused the call before the coordinator
-# ran; every other error, where the coordinator may have run, must raise WorkflowInterrupted.
+# ran. After any other error the coordinator may have run: at most MAX_RESTARTS new ticks, each after a wait of at
+# least Cloud Run's request timeout plus the handler's budget and told to send no new paid work, then WorkflowInterrupted.
 THROTTLED = [{'check': {'switch': [{'condition': '${"code" in e and e.code == 429}', 'return': True}]}},
              {'otherwise': {'return': False}}]
-OPERATOR_FAILURE = {'as': 'failure', 'steps': [{'needsOperatorAttention': {'raise': {
-    'code': 'WorkflowInterrupted', 'message': 'Reconcile durable intents and provider IDs before retrying paid work.'}}}]}
+MAX_RESTARTS = 3
+OPERATOR_FAILURE = {'as': 'failure', 'steps': [
+    {'restartLimit': {'switch': [{'condition': '${restarts < %d}' % MAX_RESTARTS, 'next': 'restartSearch'}]}},
+    {'needsOperatorAttention': {'raise': {
+        'code': 'WorkflowInterrupted', 'message': 'Reconcile durable intents and provider IDs before retrying paid work.'}}}]}
+RESTART_COUNT = {'restarts': '${default(map.get(input, "restarts"), 0)}'}
+RESTART_SEARCH = {'assign': [{'restarts': '${restarts + 1}'}, {'state.afterConflict': True}]}
 # The organisation's one region for QSB infrastructure and data.
 STACK_REGION = 'europe-west2'
 PUBLIC_MEMBERS = re.compile(r'^(allUsers|allAuthenticatedUsers|domain:.*|principalSet:.*)$')
@@ -265,12 +271,16 @@ def workflow_rules(rows):
     require(isinstance(source, str), 'the withdrawal workflow definition must be known at plan')
     definition = json.loads(source)
     steps = definition.get('main', {}).get('steps', [])
-    calls, expressions = [], []
+    calls, expressions, assignments, results = [], [], [], []
 
     def walk(node):
         if isinstance(node, dict):
+            require(not {'for', 'parallel'} & set(node), 'the workflow has no loop or parallel step')
             if 'call' in node:
                 calls.append(node)
+            results.append(node.get('result'))
+            for entry in node.get('assign', []):
+                assignments.extend(entry.items())
             for key, value in node.items():
                 (expressions.append(value) if key != 'call' and isinstance(value, str) else walk(value))
         elif isinstance(node, list):
@@ -300,10 +310,36 @@ def workflow_rules(rows):
             and 1 <= retry['max_retries'] <= 10 and definition.get('throttled', {}).get('steps') == THROTTLED,
             'coordinateSearch must retry only HTTP 429, a bounded number of times')
     require(task.get('except') == OPERATOR_FAILURE,
-            'Every other coordinateSearch error must fail the execution with WorkflowInterrupted')
+            'Every other coordinateSearch error must restart a bounded number of times, then fail the execution with '
+            'WorkflowInterrupted')
+    named = {name: body for step in steps for name, body in step.items()}
+    wait = named.get('waitForCoordinator') or {}
+    require(named.get('init') == {'assign': [{'state': '${input}'}, RESTART_COUNT]} and named.get('restartSearch') == RESTART_SEARCH
+            and named.get('nextState') == {'assign': [{'state': '${response.body}'}]}
+            and named.get('saveContinuation', {}).get('assign', [{}])[0].get('continuation', {}).get('restarts') == '${restarts}'
+            and sum(name.startswith('restarts') for name, _ in assignments) == 2
+            and [name for name, _ in assignments if name.startswith('continuation')] == ['continuation']
+            and not {'restarts', 'state', 'continuation'} & set(results) and 'init' not in expressions,
+            'restarts are counted once each, and a continuation carries the count')
+    require(named['saveContinuation']['assign'][0]['continuation'].get('providerUnavailableSince')
+            == '${map.get(state, "providerUnavailableSince")}',
+            'a continuation carries the start of a provider outage, so it ends on time')
+    names = [name for step in steps for name in step]
+    require(names[0] == 'init' and names[-3:] == ['finished', 'restartSearch', 'waitForCoordinator']
+            and named['finished'] == {'return': '${state.done}'}
+            and expressions.count('restartSearch') == 1 and 'waitForCoordinator' not in expressions
+            and set(wait) == {'call', 'args', 'next'} and wait['call'] == 'sys.sleep' and wait['next'] == 'coordinateSearch',
+            'a restart waits, then calls coordinateSearch, and nothing else leads to it')
+    coordinator_service = next((r['values'] for r in rows if r['type'] == 'google_cloud_run_v2_service'
+                                and r.get('index') == 'coordinator'), {})
+    longest_request = int(coordinator_service['template'][0]['timeout'].rstrip('s')) + HANDLER_BUDGETS['coordinator']
+    require(type(wait['args'].get('seconds')) is int and wait['args']['seconds'] >= longest_request,
+            "a restart waits for the coordinator's request timeout plus its handler budget, so the failed request can't "
+            'still be running')
     args = task.get('try', {}).get('args', {})
-    require(args.get('url') == '${sys.get_env("COORDINATOR_URL")}' and args.get('auth') == {'type': 'OIDC'},
-            'coordinateSearch must call the coordinator, as the workflow service account')
+    require(args.get('url') == '${sys.get_env("COORDINATOR_URL")}' and args.get('auth') == {'type': 'OIDC'}
+            and args.get('body') == '${state}',
+            'coordinateSearch must call the coordinator with the current state, as the workflow service account')
     require(set(definition) == {'main', 'throttled'}, 'the workflow has only main and the throttled predicate')
 
 

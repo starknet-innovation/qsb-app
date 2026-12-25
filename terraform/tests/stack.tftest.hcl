@@ -195,8 +195,9 @@ run "baseline" {
   }
   assert {
     # A return here would end an unreconciled outcome as a succeeded execution, with no failure alert.
-    condition     = jsonencode(jsondecode(google_workflows_workflow.withdrawal.source_contents).main.steps[1].coordinateSearch.except) == jsonencode({ as = "failure", steps = [{ needsOperatorAttention = { raise = { code = "WorkflowInterrupted", message = "Reconcile durable intents and provider IDs before retrying paid work." } } }] })
-    error_message = "Every other coordinateSearch error, including an exhausted throttling retry, must fail the execution with WorkflowInterrupted."
+    # terraform/tests/check-single-pipeline.py checks the restart steps in full.
+    condition     = jsonencode(jsondecode(google_workflows_workflow.withdrawal.source_contents).main.steps[1].coordinateSearch.except) == jsonencode({ as = "failure", steps = [{ restartLimit = { switch = [{ condition = "$${restarts < 3}", next = "restartSearch" }] } }, { needsOperatorAttention = { raise = { code = "WorkflowInterrupted", message = "Reconcile durable intents and provider IDs before retrying paid work." } } }] })
+    error_message = "Every other coordinateSearch error, including an exhausted throttling retry, must restart at most three times, then fail the execution with WorkflowInterrupted."
   }
   assert {
     condition     = google_workflows_workflow.withdrawal.name == "qsb-withdrawal" && google_workflows_workflow.withdrawal.service_account == google_service_account.workflow.id && google_workflows_workflow.withdrawal.user_env_vars.COORDINATOR_URL == google_cloud_run_v2_service.app["coordinator"].uri && { for e in google_cloud_run_v2_service.app["api"].template[0].containers[0].env : e.name => e.value }.WORKFLOW_NAME == "projects/qsb-app/locations/europe-west2/workflows/qsb-withdrawal"

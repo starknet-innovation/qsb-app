@@ -20,7 +20,10 @@ export type SearchEvent = {
   providerUnavailableSince?: string | null;
   /** Why this execution's withdrawal needs an operator, as last logged (server/coordinator.ts), so each reason is logged once. */
   operatorNeeded?: string;
-  /** This tick follows one retried for a store Conflict: it sends no new paid work. */
+  /**
+   * This tick follows one retried for a store Conflict, or one that failed and the workflow restarted
+   * (terraform/workflow.tf): it sends no new paid work.
+   */
   afterConflict?: boolean;
 };
 
