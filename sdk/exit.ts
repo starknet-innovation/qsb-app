@@ -104,8 +104,11 @@ export class QsbExit {
     descriptor: VaultDescriptor;
     /** The raw transaction that funded the vault. */
     fundingTxHex: string;
-    /** The vault's output in it; needed only when several pay the vault's script. */
-    fundingVout?: number;
+    /**
+     * For a new intent only: the vault's one deposit, from your own record of it (`funding` in what
+     * deposits.submit returned). Any other payment to the vault's script must never be spent.
+     */
+    deposit?: { txid: string; vout: number };
     /** The raw transaction of the saved intent's helper output, when it has one. */
     helperTxHex?: string;
     /** The service's id of this vault, if known, so that a new intent names it. */
@@ -123,16 +126,15 @@ export class QsbExit {
       publicStateJson: z.string().max(60000) }).strict().parse(input.descriptor);
     const fundingTxHex = rawHex.parse(input.fundingTxHex).toLowerCase();
     const fundingTx = btc.Transaction.fromRaw(hex.decode(fundingTxHex), opts);
-    const paying = Array.from({ length: fundingTx.outputsLength }, (_, vout) => vout)
-      .filter((vout) => hex.encode(fundingTx.getOutput(vout).script!) === descriptor.scriptHex.toLowerCase());
     const intent = await this.signing.currentIntent(descriptor);
     const saved = intent.text === undefined ? undefined : withdrawalSchema.parse(JSON.parse(intent.text));
     if (saved && input.vaultId !== undefined && input.vaultId !== saved.vaultId)
       throw new QsbError("withdrawal_intent_elsewhere", "The saved intent belongs to another vault record of this script.");
-    const vout = saved?.funding.vout ?? input.fundingVout ?? (paying.length === 1 ? paying[0] : undefined);
-    if (vout === undefined && paying.length > 1)
-      throw new QsbError("exit_transaction_mismatch", "Several outputs of this transaction pay the vault. Choose the vault's recorded deposit.");
-    if (vout === undefined || !paying.includes(vout) || (saved && saved.funding.txid !== fundingTx.id))
+    if (!saved && (!input.deposit || !input.destination || !input.feeRate))
+      throw new QsbError("exit_intent_missing", "The journal has no saved intent for this vault. Name its recorded deposit, a destination and a fee rate.");
+    const { txid: depositTxid, vout } = saved?.funding ?? input.deposit!;
+    if (depositTxid.toLowerCase() !== fundingTx.id || vout >= fundingTx.outputsLength
+      || hex.encode(fundingTx.getOutput(vout).script!) !== descriptor.scriptHex.toLowerCase())
       throw new QsbError("exit_transaction_mismatch", "This transaction doesn't hold the vault's deposit.");
     const funding = { txid: fundingTx.id, vout, value: fundingTx.getOutput(vout).amount!.toString() };
     // A first use writes the vault's record in the journal. A new intent leaves that until its terms are
@@ -143,22 +145,21 @@ export class QsbExit {
     }), !saved);
     let manifest = saved;
     if (manifest) {
-      if ((input.destination !== undefined && input.destination !== manifest.destination) || input.feeRate !== undefined)
+      if ((input.destination !== undefined && input.destination !== manifest.destination) || input.feeRate !== undefined
+        || (input.deposit && (input.deposit.txid.toLowerCase() !== funding.txid || input.deposit.vout !== funding.vout)))
         throw new QsbError("withdrawal_intent_exists", "This vault already authorizes a withdrawal. Finish it unchanged, without a destination or fee rate; do not reuse its one-time keys.");
       if (manifest.funding.value !== funding.value) throw new Error("The saved intent spends a different deposit.");
       if (manifest.helper) this.checkHelper(manifest.helper, input.helperTxHex);
     } else {
-      if (!input.destination || !input.feeRate)
-        throw new QsbError("exit_intent_missing", "The journal has no saved intent for this vault. Choose a destination and a fee rate.");
-      const script = outputScript(input.destination);
-      const { fee } = withdrawalFeeForRate(null, script.length, parseFeeRate(input.feeRate), "PQB", vault.publicStateJson);
+      const destination = input.destination!, feeRate = input.feeRate!, script = outputScript(destination);
+      const { fee } = withdrawalFeeForRate(null, script.length, parseFeeRate(feeRate), "PQB", vault.publicStateJson);
       const outputValue = BigInt(funding.value) - fee;
       if (outputValue <= 0n) throw new Error("The miner fee exceeds the available amount.");
-      manifest = withdrawalSchema.parse({ vaultId: vault.id, funding, destination: input.destination,
+      manifest = withdrawalSchema.parse({ vaultId: vault.id, funding, destination,
         outputScript: hex.encode(script), outputValue: outputValue.toString(), fee: fee.toString(),
         idempotencyKey: randomUUID(), costAccepted: true });
-      const approved = await input.approve?.({ deposit: { ...funding }, destination: input.destination,
-        payout: manifest.outputValue, fee: manifest.fee, feeRate: input.feeRate,
+      const approved = await input.approve?.({ deposit: { ...funding }, destination,
+        payout: manifest.outputValue, fee: manifest.fee, feeRate,
         vaultInJournal: await this.options.authorizations.get(policyKey(vault)) !== undefined });
       if (approved !== manifest.outputValue) throw new Error("The withdrawal's terms weren't approved. Nothing was claimed.");
       await this.signing.checkedVault(vault);

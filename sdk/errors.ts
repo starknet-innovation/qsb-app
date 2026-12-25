@@ -30,9 +30,9 @@ export const qsbErrorCodes = {
   exit_file_outdated:
     "The exit file isn't for the intent the journal authorizes now. Don't spend GPU time on it: run exit start again to get the current one.",
   exit_intent_missing:
-    "The journal has no saved intent for this vault. If one was created and never cancelled, this is the wrong journal: stop. Otherwise give a destination and a fee rate to claim a new one.",
+    "The journal has no saved intent for this vault. If one was created and never cancelled, this is the wrong journal: stop. Otherwise name the vault's recorded deposit, a destination and a fee rate to claim a new one.",
   exit_transaction_mismatch:
-    "The funding or helper transaction isn't the one this withdrawal needs. Nothing was claimed. Supply the raw transaction of the vault's own deposit, the output if several pay the vault, and the helper output's transaction when the saved intent spends one.",
+    "The funding or helper transaction isn't the one this withdrawal needs. Nothing was claimed. Supply the raw transaction of the vault's recorded deposit, never of another payment to its script, and the helper output's transaction when the saved intent spends one.",
   exit_assembly_bound:
     "The journal already binds this vault to one signed transaction, so a new search can't be used. Assemble again with the solution that was bound: the last exit file, or the hosted withdrawal.",
   exit_hit_invalid:

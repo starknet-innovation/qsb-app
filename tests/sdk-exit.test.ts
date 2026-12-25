@@ -62,6 +62,8 @@ function funding(...scripts: string[]) {
   return { txid: tx.id, raw: hex.encode(tx.toBytes(true, false)) };
 }
 const terms = { destination: DESTINATION, feeRate: "3", costAccepted: true, approve: (shown: ExitTerms) => shown.payout } as const;
+/** The custodian's own record of the vault's deposit. */
+const at = (tx: { txid: string }, vout = 0) => ({ deposit: { txid: tx.txid, vout } });
 
 let fetches: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
@@ -78,7 +80,7 @@ describe("starting", () => {
     const m = manager(), vault = generatePqb(), descriptor = { config: "PQB" as const, scriptHex: vault.scriptHex,
       scriptHash: vault.scriptHash, publicStateJson: vault.publicStateJson };
     const tx = funding("51", vault.scriptHex);
-    const started = await m.exit.start({ descriptor, fundingTxHex: tx.raw, ...terms });
+    const started = await m.exit.start({ descriptor, fundingTxHex: tx.raw, ...terms, ...at(tx, 1) });
     expect(started.manifest).toMatchObject({ funding: { txid: tx.txid, vout: 1, value: "100000" }, destination: DESTINATION });
     expect(started.manifest.helper).toBeUndefined();
     expect(BigInt(started.manifest.outputValue) + BigInt(started.manifest.fee)).toBe(100000n);
@@ -86,7 +88,7 @@ describe("starting", () => {
     expect(m.rows.get(`qsb-intent:mainnet:${vault.scriptHash}`)).toBe(JSON.stringify(started.manifest));
     const resumed = await m.exit.start({ descriptor, fundingTxHex: tx.raw, costAccepted: true });
     expect(resumed.manifest).toEqual(started.manifest);
-    await expect(m.exit.start({ descriptor, fundingTxHex: tx.raw, ...terms })).rejects.toMatchObject({ code: "withdrawal_intent_exists" });
+    await expect(m.exit.start({ descriptor, fundingTxHex: tx.raw, ...terms, ...at(tx, 1) })).rejects.toMatchObject({ code: "withdrawal_intent_exists" });
     await expect(m.exit.start({ descriptor, fundingTxHex: tx.raw, vaultId: randomUUID(), costAccepted: true }))
       .rejects.toMatchObject({ code: "withdrawal_intent_elsewhere" });
     await expect(m.exit.start({ descriptor, fundingTxHex: funding(vault.scriptHex).raw, costAccepted: true }))
@@ -98,21 +100,21 @@ describe("starting", () => {
       scriptHash: vault.scriptHash, publicStateJson: vault.publicStateJson };
     const tx = funding(vault.scriptHex), approve = vi.fn((_: ExitTerms) => "100000");
     for (const refused of [{ ...terms, approve }, { ...terms, approve: undefined }])
-      await expect(m.exit.start({ descriptor, fundingTxHex: tx.raw, ...refused })).rejects.toThrow("weren't approved");
+      await expect(m.exit.start({ descriptor, fundingTxHex: tx.raw, ...refused, ...at(tx) })).rejects.toThrow("weren't approved");
     expect(approve).toHaveBeenCalledWith({ deposit: { txid: tx.txid, vout: 0, value: "100000" }, destination: DESTINATION,
       payout: expect.any(String), fee: expect.any(String), feeRate: "3", vaultInJournal: false });
     // No unfinished attempt writes to the journal, so each one still reports that it doesn't know the vault.
     await expect(m.exit.start({ descriptor, fundingTxHex: tx.raw, costAccepted: true })).rejects.toMatchObject({ code: "exit_intent_missing" });
-    await expect(m.exit.start({ descriptor, fundingTxHex: tx.raw, ...terms, feeRate: "nothing" })).rejects.toThrow();
-    await expect(m.exit.start({ descriptor, fundingTxHex: tx.raw, ...terms, approve })).rejects.toThrow("weren't approved");
+    await expect(m.exit.start({ descriptor, fundingTxHex: tx.raw, ...terms, ...at(tx), feeRate: "nothing" })).rejects.toThrow();
+    await expect(m.exit.start({ descriptor, fundingTxHex: tx.raw, ...terms, ...at(tx), approve })).rejects.toThrow("weren't approved");
     expect(approve.mock.lastCall![0].vaultInJournal).toBe(false);
     expect(m.rows.size).toBe(0);
     expect(m.custody.confirmVault).not.toHaveBeenCalled();
     // A vault the SDK has registered is known.
     const other = manager(), policy = `qsb-policy:mainnet:${vault.scriptHash}`;
-    await other.exit.start({ descriptor, fundingTxHex: tx.raw, ...terms });
+    await other.exit.start({ descriptor, fundingTxHex: tx.raw, ...terms, ...at(tx) });
     m.rows.set(policy, other.rows.get(policy)!);
-    await m.exit.start({ descriptor, fundingTxHex: tx.raw, ...terms, approve: (shown) => (approve(shown), shown.payout) });
+    await m.exit.start({ descriptor, fundingTxHex: tx.raw, ...terms, ...at(tx), approve: (shown) => (approve(shown), shown.payout) });
     expect(approve.mock.lastCall![0].vaultInJournal).toBe(true);
   });
 
@@ -120,22 +122,25 @@ describe("starting", () => {
     const m = manager(), vault = generatePqb(), descriptor = { config: "PQB" as const, scriptHex: vault.scriptHex,
       scriptHash: vault.scriptHash, publicStateJson: vault.publicStateJson };
     const tx = funding(vault.scriptHex), key = `qsb-intent:mainnet:${vault.scriptHash}`;
-    const first = await m.exit.start({ descriptor, fundingTxHex: tx.raw, ...terms });
+    const first = await m.exit.start({ descriptor, fundingTxHex: tx.raw, ...terms, ...at(tx) });
     m.rows.set(`${key}:cancelled`, digest(m.rows.get(key)!));
     await expect(m.exit.problem(first)).rejects.toMatchObject({ code: "exit_file_outdated" });
-    const second = await m.exit.start({ descriptor, fundingTxHex: tx.raw, ...terms });
+    const second = await m.exit.start({ descriptor, fundingTxHex: tx.raw, ...terms, ...at(tx) });
     expect(second.manifest.idempotencyKey).not.toBe(first.manifest.idempotencyKey);
     expect(m.rows.get(`${key}:1`)).toBe(JSON.stringify(second.manifest));
   });
 
-  it("refuses a transaction without the vault's output, and asks which when there are several", async () => {
+  it("spends only the recorded deposit, never another payment to the vault's script", async () => {
     const m = manager(), vault = generatePqb(), descriptor = { config: "PQB" as const, scriptHex: vault.scriptHex,
       scriptHash: vault.scriptHash, publicStateJson: vault.publicStateJson };
-    await expect(m.exit.start({ descriptor, fundingTxHex: funding("51").raw, ...terms })).rejects.toThrow("doesn't hold");
-    const twice = funding(vault.scriptHex, vault.scriptHex).raw;
-    await expect(m.exit.start({ descriptor, fundingTxHex: twice, ...terms })).rejects.toMatchObject({ code: "exit_transaction_mismatch", message: expect.stringContaining("Several outputs") });
-    expect(m.rows.has(`qsb-intent:mainnet:${vault.scriptHash}`)).toBe(false);
-    expect((await m.exit.start({ descriptor, fundingTxHex: twice, fundingVout: 1, ...terms })).manifest.funding.vout).toBe(1);
+    const real = funding(vault.scriptHex, vault.scriptHex), stray = funding(vault.scriptHex), other = funding("51");
+    // A payment to the script isn't enough: without the recorded outpoint nothing is claimed.
+    await expect(m.exit.start({ descriptor, fundingTxHex: stray.raw, ...terms })).rejects.toMatchObject({ code: "exit_intent_missing" });
+    for (const [tx, deposit] of [[stray, at(real)], [other, at(other)], [real, at(real, 2)]] as const)
+      await expect(m.exit.start({ descriptor, fundingTxHex: tx.raw, ...terms, ...at(tx), ...deposit })).rejects.toMatchObject({ code: "exit_transaction_mismatch" });
+    expect(m.rows.size).toBe(0);
+    expect((await m.exit.start({ descriptor, fundingTxHex: real.raw, ...terms, ...at(real, 1) })).manifest.funding).toMatchObject({ txid: real.txid, vout: 1 });
+    await expect(m.exit.start({ descriptor, fundingTxHex: real.raw, costAccepted: true, ...at(real, 0) })).rejects.toMatchObject({ code: "withdrawal_intent_exists" });
   });
 });
 
@@ -201,7 +206,7 @@ describe("assembling, with a planner double and no real solution", () => {
     const m = manager(), vault = generatePqb(), descriptor = { config: "PQB" as const, scriptHex: vault.scriptHex,
       scriptHash: vault.scriptHash, publicStateJson: vault.publicStateJson };
     const tx = funding(vault.scriptHex);
-    const started = await m.exit.start({ descriptor, fundingTxHex: tx.raw, ...terms });
+    const started = await m.exit.start({ descriptor, fundingTxHex: tx.raw, ...terms, ...at(tx) });
     const file = { ...started, hits: lines("0,1,2,3,4,5,6,7 0 0 0 1") };
     const signed = await m.exit.assemble(file);
     expect(signed).toMatchObject({ jobId: started.manifest.idempotencyKey, vaultId: started.vault.id });
@@ -224,7 +229,7 @@ describe("assembling, with a planner double and no real solution", () => {
     const m = manager(), vault = generatePqb(), descriptor = { config: "PQB" as const, scriptHex: vault.scriptHex,
       scriptHash: vault.scriptHash, publicStateJson: vault.publicStateJson };
     const tx = funding(vault.scriptHex);
-    const base = await manager().exit.start({ descriptor, fundingTxHex: tx.raw, ...terms });
+    const base = await manager().exit.start({ descriptor, fundingTxHex: tx.raw, ...terms, ...at(tx) });
     const manifest = canonicalManifest({ ...base.manifest, helper: { txid: m.owner.fundingTxid, vout: 1, value: "50000" },
       outputValue: "148000", fee: "2000" });
     m.rows.set(`qsb-intent:mainnet:${vault.scriptHash}`, JSON.stringify(manifest));
@@ -257,7 +262,8 @@ console.log(JSON.stringify({ result }));
 `, { mode: 0o700 });
   const { stateJson: _secret, ...descriptor } = vault;
   writeFileSync(path.join(cwd, "descriptor.json"), JSON.stringify({ config: "PQB", ...descriptor }));
-  writeFileSync(path.join(cwd, "funding.hex"), funding(vault.scriptHex).raw + "\n");
+  const deposit = funding(vault.scriptHex);
+  writeFileSync(path.join(cwd, "funding.hex"), deposit.raw + "\n");
   writeFileSync(path.join(cwd, "hits.txt"), "\n");
   const run = async (...argv: string[]) => {
     const stdout = new PassThrough(), stderr = new PassThrough(); let out = "", err = "";
@@ -266,7 +272,7 @@ console.log(JSON.stringify({ result }));
       env: { PATH: process.env.PATH, QSB_AGENT: agent, QSB_ADDRESS: m.signer.address, QSB_PUBLIC_KEY: m.signer.publicKey } });
     return { code, out: out ? JSON.parse(out) : undefined, err };
   };
-  const start = ["start", "--descriptor", "descriptor.json", "--funding-tx", "funding.hex", "--destination", DESTINATION, "--fee-rate", "3", "--out", "exit.json"];
+  const start = ["start", "--descriptor", "descriptor.json", "--funding-tx", "funding.hex", "--deposit", `${deposit.txid}:0`, "--destination", DESTINATION, "--fee-rate", "3", "--out", "exit.json"];
   expect(await run(...start)).toMatchObject({ code: 2, err: expect.stringContaining("--accept-costs") });
   const intent = path.join(cwd, "journal-" + Buffer.from(`qsb-intent:mainnet:${vault.scriptHash}`).toString("hex"));
   for (const wrong of [[], ["--approve-payout", "100000"]])

@@ -6,7 +6,7 @@ They use the same external custody and the same [authorization journal](../sdk/R
 
 ## What you need
 
-- The vault's public descriptor, its recovery material in your external custody, and the journal.
+- The vault's public descriptor, its deposit's transaction id and output number, its recovery material in your external custody, and the journal.
 - The raw transaction that funded the vault, from your own node or any block explorer. If the saved intent spends a helper output, that output's raw transaction too.
 - A Bitcoin node or explorer to confirm that the deposit, and any helper output, is confirmed and unspent. The commands can't check this, and a search for a spent output is wasted.
 - An NVIDIA GPU, or an Apple-silicon Mac, and [upstream's grinder](https://github.com/fireblocks-labs/pqb/tree/main/grinder) at the `commit` in [`provenance.json`](../src/pqb-core/provenance.json). Upstream expects about 8 RTX 4090-hours for a withdrawal, and about 8 days on an M1 Pro. The search is random: one withdrawal in a hundred takes more than about 28 RTX 4090-hours.
@@ -24,9 +24,9 @@ Keep a copy of all of this outside the service before you deposit.
    qsb exit start --descriptor descriptor.json --funding-tx funding.hex --accept-costs --out exit-0.json
    ```
 
-   Add `--helper-tx helper.hex` if the saved intent spends a helper output, and `--vout <n>` if several outputs of the funding transaction pay the vault.
+   Add `--helper-tx helper.hex` if the saved intent spends a helper output.
 
-   It fails with `exit_intent_missing` when the journal has none. If a withdrawal was created for this vault and never cancelled, that means this is the wrong journal: stop. Otherwise add `--destination <address> --fee-rate <sat/vB>` to claim a new intent, which spends the vault alone and pays the miner fee from it. **This choice is final here.** The command shows the deposit, payout and fee, and claims the intent only once you type the payout or pass it as `--approve-payout <sats>`. Check that the deposit shown is the vault's own: anyone can pay the vault's script, and an intent for such a stray payment locks out the real deposit. Only the hosted service can release an intent (`qsb withdraw cancel`), and only if it names the service's vault, so add `--vault-id <id>` if you know it. Never cancel while `exit assemble` may be running on another machine. If the command warns that the journal had no record of this vault, stop unless you know why: it may be the wrong journal.
+   It fails with `exit_intent_missing` when the journal has none. If a withdrawal was created for this vault and never cancelled, that means this is the wrong journal: stop. Otherwise add `--deposit <txid:vout> --destination <address> --fee-rate <sat/vB>` to claim a new intent, which spends the vault alone and pays the miner fee from it. **This choice is final here.** The command shows the deposit, payout and fee, and claims the intent only once you type the payout or pass it as `--approve-payout <sats>`. `--deposit` is the vault's one deposit. Take it from your own record, the `funding` that `qsb deposit submit` or `qsb vault list` printed, not from an explorer: anyone can pay the vault's script, such a payment must never be spent, and an intent for it locks out the real deposit. Only the hosted service can release an intent (`qsb withdraw cancel`), and only if it names the service's vault, so add `--vault-id <id>` if you know it. Never cancel while `exit assemble` may be running on another machine. If the command warns that the journal had no record of this vault, stop unless you know why: it may be the wrong journal.
 
 2. **Search the pinning stage.** The problem file is public. Copy it to the GPU machine.
 
@@ -76,7 +76,7 @@ Keep a copy of all of this outside the service before you deposit.
 - `exit_intent_missing`: the journal has no intent for this vault. See step 1 before claiming a new one.
 - `withdrawal_intent_exists`: a saved intent exists. Run `exit start` without a destination or fee rate.
 - `withdrawal_intent_elsewhere`: the saved intent names another vault record. Leave out `--vault-id`.
-- `exit_transaction_mismatch`: the funding or helper transaction isn't the right one, `--helper-tx` is missing, or `--vout` is needed.
+- `exit_transaction_mismatch`: the funding or helper transaction isn't the one the saved intent or `--deposit` names, or `--helper-tx` is missing.
 - `exit_file_outdated`: the journal now authorizes another intent, for example after a cancellation. Run `exit start` again and use its file. Hits found for the old one can't be reused.
 - `exit_hit_invalid`: some lines don't reproduce, and no other line is a solution. The command lists the first ones. Check that the hits file belongs to this stage and exit file. If it does, the GPU is faulty or the file was damaged, for example by a full disk. In a round, ranges from that run are in its `--done` file but don't count as searched: search the round again on a sound machine with a new `--done` file, or restore the copy of the `--done` file from before that run.
 - `exit_assembly_bound`: a transaction was already assembled for this vault, here or through the service, so another search would be wasted. Run `exit assemble` again with the exit file that was used, or finish the hosted withdrawal.

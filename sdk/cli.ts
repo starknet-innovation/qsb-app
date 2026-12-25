@@ -37,9 +37,10 @@ No backups, passphrases, seeds, raw keys or session caches are accepted by this 
 
 Without the service (no API, sign-in or network call; you run the GPU search and reach the miner):
   exit start --descriptor <public JSON file> --funding-tx <raw hex file> --accept-costs --out <exit file>
-             [--vault-id <id>] [--vout <n>] [--helper-tx <raw hex file>]
-             [--destination <address> --fee-rate <sat/vB> [--approve-payout <sats>]]
-             Resumes the agent's saved intent; --destination and --fee-rate only when it has none.
+             [--vault-id <id>] [--helper-tx <raw hex file>]
+             [--deposit <txid:vout> --destination <address> --fee-rate <sat/vB> [--approve-payout <sats>]]
+             Resumes the agent's saved intent. The second line is only for when it has none; --deposit is
+             the vault's one deposit from your own records, never another payment to its script.
              A new intent is claimed for good once you approve the deposit, payout and fee it shows.
   exit problem --state <exit file> --out <problem .txt file> [--queue <queue file>]
   exit hits --state <exit file> --hits <grinder hits file> --out <next exit file>
@@ -68,7 +69,7 @@ const options = {
   prepared: { type: "string" }, signed: { type: "string" }, "accept-costs": { type: "boolean" },
   "service-fee": { type: "string" }, helper: { type: "string" }, destination: { type: "string" },
   solver: { type: "string" }, "funding-tx": { type: "string" }, "helper-tx": { type: "string" }, "vault-id": { type: "string" },
-  vout: { type: "string" }, state: { type: "string" }, hits: { type: "string" }, queue: { type: "string" }, "approve-txid": { type: "string" },
+  deposit: { type: "string" }, state: { type: "string" }, hits: { type: "string" }, queue: { type: "string" }, "approve-txid": { type: "string" },
   "approve-payout": { type: "string" }, help: { type: "boolean", short: "h" },
 } as const;
 function point(value: string) {
@@ -125,7 +126,6 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       const save = (value: unknown) => writePublicFile(io, file, JSON.stringify(value, null, 2) + "\n");
       const text = async (name: string | undefined, label: string) => (await readTextFile(io, need(name, label))).trim();
       if (action === "start") {
-        if (v.vout !== undefined && !/^\d{1,5}$/.test(v.vout)) throw new UsageError("--vout is an output index.");
         const withdrawal = await exit.start({ costAccepted: cost(),
           approve: async (terms) => {
             io.stderr.write(`New withdrawal intent, final once approved\nDeposit: ${terms.deposit.txid}:${terms.deposit.vout} (${terms.deposit.value} sats)\nDestination: ${terms.destination}\nPayout: ${terms.payout} sats\nFee: ${terms.fee} sats (${terms.feeRate} sat/vB)\n`);
@@ -139,7 +139,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
           descriptor: JSON.parse(await readTextFile(io, need(v.descriptor, "--descriptor"))),
           fundingTxHex: await text(v["funding-tx"], "--funding-tx"),
           ...(v["helper-tx"] ? { helperTxHex: await text(v["helper-tx"], "--helper-tx") } : {}),
-          ...(v.vout ? { fundingVout: Number(v.vout) } : {}), ...(v["vault-id"] ? { vaultId: v["vault-id"] } : {}),
+          ...(v.deposit ? { deposit: point(v.deposit) } : {}), ...(v["vault-id"] ? { vaultId: v["vault-id"] } : {}),
           ...(v.destination ? { destination: v.destination } : {}), ...(v["fee-rate"] ? { feeRate: v["fee-rate"] } : {}) });
         await save(withdrawal);
         const { funding, destination, outputValue, fee } = withdrawal.manifest;
