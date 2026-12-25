@@ -336,8 +336,8 @@ export async function parallelTick(
   }
   const provider = await configuredCompute();
   // The first read or cancellation of this tick the provider left unanswered, and whether it answered
-  // any. An unanswered one decides nothing: its chunk stays, nothing new is sent, and a later tick asks
-  // again. Only when that has gone on for PROVIDER_OUTAGE_LIMIT_MS does a tick fail for an operator.
+  // any; a rate limit is an answer. An unanswered one decides nothing: its chunk stays, nothing new is
+  // sent, and a later tick asks again. Only when that has gone on for PROVIDER_OUTAGE_LIMIT_MS does a tick fail for an operator.
   // A refused image read counts too: it holds finished results back just as an unanswered one does.
   let unavailable: Error | undefined, answered = false;
   const outageOver = () => event.providerUnavailableSince !== undefined &&
@@ -349,7 +349,7 @@ export async function parallelTick(
       const since = event.providerUnavailableSince ?? new Date().toISOString();
       console.error(JSON.stringify({ coordinator: "provider_unavailable", error: unavailable.message, since }));
       event = { ...event, providerUnavailableSince: since };
-    } else if (answered) {
+    } else if (answered || rateLimited) {
       const { providerUnavailableSince: _since, ...rest } = event;
       event = rest;
     }

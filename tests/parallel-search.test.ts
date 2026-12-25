@@ -932,6 +932,18 @@ describe("a provider that doesn't answer", () => {
     expect(mocks.run).not.toHaveBeenCalled();
   });
 
+  it("ends the outage on a tick the provider only rate limits", async () => {
+    await seed({ status: "searching", parallelSlots: [slot(0)] });
+    states.c0 = down();
+    const waiting = await tick(event);
+    states.c0 = () => { throw new ProviderRateLimited(); };
+    const limited = await tick(waiting);
+    expect(limited).not.toHaveProperty("providerUnavailableSince");
+    vi.setSystemTime(Date.now() + PROVIDER_OUTAGE_LIMIT_MS);
+    states.c0 = down();
+    expect(await tick(limited)).toMatchObject({ done: false, providerUnavailableSince: new Date().toISOString() });
+  });
+
   it("fails for an operator when a finished result's image read stays refused, crediting nothing", async () => {
     await seed({ status: "searching", grinderImage: mocks.image, parallelSlots: [slot(0)] });
     states.c0 = output("pinning", 0);

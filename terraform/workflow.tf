@@ -155,8 +155,9 @@ resource "google_monitoring_alert_policy" "stray_payments" {
   }
   notification_channels = var.alert_notification_channels
 }
-# The coordinator logs one JSON line with a top-level operatorNeeded object when a tick pauses a withdrawal that its
-# owner can't resume (server/coordinator.ts). That execution ends normally, so workflow_failures doesn't see it.
+# The coordinator logs one JSON line with a top-level operatorNeeded object when a tick finds or leaves a
+# withdrawal paused that its owner can't resume (server/coordinator.ts). That execution ends normally, so
+# workflow_failures doesn't see it.
 resource "google_logging_metric" "operator_needed" {
   name   = "qsb-operator-needed"
   filter = "resource.type = \"cloud_run_revision\" AND resource.labels.service_name = \"qsb-coordinator\" AND jsonPayload.operatorNeeded.reason:*"
