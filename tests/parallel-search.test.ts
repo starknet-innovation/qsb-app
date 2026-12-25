@@ -1010,6 +1010,14 @@ describe("a provider that doesn't answer", () => {
     expect(mocks.confirm).not.toHaveBeenCalled();
   });
 
+  it("doesn't end the outage on a tick with no time left for the chain check, which reads no configuration", async () => {
+    await seed({ status: "searching", parallelSlots: [slot(0)] });
+    expect(await handler({ ...event, providerUnavailableSince: since }, { remainingMs: () => 83_500 }))
+      .toMatchObject({ done: false, providerUnavailableSince: since });
+    expect(mocks.status).toHaveBeenCalled();
+    expect(mocks.confirm).not.toHaveBeenCalled();
+  });
+
   it("ends the outage on a tick the provider only rate limits", async () => {
     await seed({ status: "searching", parallelSlots: [slot(0)] });
     states.c0 = down();
