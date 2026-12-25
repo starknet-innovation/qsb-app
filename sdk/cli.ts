@@ -174,6 +174,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     } else {
       const lines = [
         ...(error instanceof QsbError ? [`${error.code}: ${qsbErrorCodes[error.code]}`] : []),
+        ...(error instanceof QsbError && error.details.minimumFeeRate !== undefined
+          ? [`Fee rate: ${error.details.feeRate} sat/vB. Current minimum: ${error.details.minimumFeeRate} sat/vB.`] : []),
         ...(api?.code && Object.hasOwn(apiErrorCodes, api.code)
           ? [`API ${api.code}: ${apiErrorCodes[api.code as keyof typeof apiErrorCodes]}`] : []),
       ];

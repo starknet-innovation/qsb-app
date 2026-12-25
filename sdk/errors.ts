@@ -10,6 +10,8 @@ export const qsbErrorCodes = {
     "The service refused this request and wrote nothing. A saved intent stays valid; resume it once the reason is resolved.",
   withdrawal_intent_exists:
     "The vault has a saved intent with other terms. Resume it with the vault id alone, or cancel it before creating another.",
+  withdrawal_intent_elsewhere:
+    "The saved intent belongs to another vault record of the same script, usually on another deployment. Nothing was changed. Use the deployment and vault id it was created with.",
   withdrawal_exists:
     "The service already has a withdrawal for this vault. It can't be cancelled or replaced: resume that one.",
   withdrawal_solver_changed:

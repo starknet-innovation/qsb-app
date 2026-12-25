@@ -87,6 +87,7 @@ The SDK throws a `QsbError` for each state below. Branch on its `code`, not its 
 
 - `fee_below_minimum`: the miner's minimum rose above the intent's fee. Wait, or replace the intent.
 - `withdrawal_solver_changed`: the service moved to another solver release. Replace the intent.
+- `withdrawal_unconfirmed` again, whose `cause` is an `ApiRequestError` with code `input_spent`: the helper output was spent elsewhere. Replace the intent with another helper.
 
 **Replacing an intent.** Cancel it, then create another:
 
@@ -100,7 +101,7 @@ try {
 }
 ```
 
-You don't need to know whether the first request arrived. The service either has the withdrawal and refuses to cancel (`withdrawal_exists`), or permanently refuses that intent, even if the request arrives later. The journal releases the intent only after the service's confirmation, so repeat a cancellation that got no answer (`withdrawal_cancel_unconfirmed`). Cancelling is refused once the vault's one-time authorization is bound to a transaction (`withdrawal_authorized`). A service without the cancel route answers `withdrawal_cancel_unconfirmed`, and the intent stays in force.
+You don't need to know whether the first request arrived. The service either has the withdrawal and refuses to cancel (`withdrawal_exists`), or permanently refuses that intent, even if the request arrives later. The journal releases the intent only after the service's confirmation, so repeat a cancellation that got no answer (`withdrawal_cancel_unconfirmed`). Cancel on the deployment you created on: the SDK refuses an intent saved for another vault record (`withdrawal_intent_elsewhere`), but can't tell when a deployment has lost its own records. Cancelling is refused once the vault's one-time authorization is bound to a transaction (`withdrawal_authorized`). A service without the cancel route answers `withdrawal_cancel_unconfirmed`, and the intent stays in force.
 
 **A withdrawal the service has can't be cancelled or replaced.** Its deposit stays reserved to it, and its destination, amount and fee are fixed before the search because the solution commits to them.
 

@@ -4,7 +4,7 @@ import { hex } from "@scure/base";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QsbClient, QsbError, type QsbErrorCode } from "../sdk/index";
-import { API, fundedVault, solvedWithdrawal, solve } from "./sdk-fixture";
+import { API, fundedVault, managedProviders, solvedWithdrawal, solve, world } from "./sdk-fixture";
 import { retiredFixture, servedFixture } from "./solver-fixture";
 
 vi.mock("../src/lib/releases/registry.generated", async () => {
@@ -125,6 +125,7 @@ describe("a withdrawal request the service did receive", () => {
     const journal = new Map(s.rows);
     const refusal = await code(s.cancel(), "withdrawal_exists");
     expect(`JOB#${refusal.details.jobId}`).toBe(row.sk);
+    await code(s.create("6"), "withdrawal_exists");
     expect(s.rows).toEqual(journal);
     s.w.rates.slipstream_rate = 50;
     expect(`JOB#${(await s.resume()).job.id}`).toBe(row.sk);
@@ -180,6 +181,26 @@ describe("a withdrawal request the service did receive", () => {
       }
       expect(raced).toBe(true);
     }
+  }, 60000);
+});
+
+describe("an intent sent to another deployment", () => {
+  it("is neither cancelled nor resumed where the service never had it", async () => {
+    const s = await setup();
+    const { job } = await s.create();
+    // The same wallet, descriptor and journal on a second service, which knows the script as another vault.
+    const other = world();
+    const elsewhere = await managedProviders(other, s.owner);
+    const { funding, ...vault } = (await s.client.vaults.list()).vaults[0];
+    const id = crypto.randomUUID();
+    await other.store.put({ pk: `OWNER#${s.owner.address}`, sk: `VAULT#${id}`, version: 0, vault: { ...vault, funding, id } });
+    const client = new QsbClient({ baseUrl: API, ...s.providers, credentials: elsewhere.providers.credentials, fetch: other.fetch });
+    const journal = new Map(s.rows);
+    await code(client.withdrawals.cancel(id), "withdrawal_intent_elsewhere");
+    await code(client.withdrawals.create({ vaultId: id, costAccepted: true }), "withdrawal_intent_elsewhere");
+    expect(other.requests.filter((r) => r.url.includes("/jobs/") || (r.method === "POST" && r.url.endsWith("/jobs")))).toEqual([]);
+    expect(s.rows).toEqual(journal);
+    expect((await s.resume()).job.id).toBe(job.id);
   }, 60000);
 });
 

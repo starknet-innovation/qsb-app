@@ -545,6 +545,18 @@ export class QsbClient {
     }
   }
 
+  /**
+   * The journal knows a vault by its script, but a service knows an intent by its vault record. A
+   * service that never held the intent would truthfully confirm a cancellation another one would refuse.
+   */
+  private savedIntent(text: string, vault: PublicVault): Withdrawal {
+    const saved = withdrawalSchema.parse(JSON.parse(text));
+    if (saved.vaultId !== vault.id)
+      throw new QsbError("withdrawal_intent_elsewhere",
+        `The saved intent belongs to vault ${saved.vaultId}, another record of this script. Nothing was changed. Use that vault id, on the deployment that has it.`);
+    return saved;
+  }
+
   private async createVault(input: { name: string; descriptor: VaultDescriptor }) {
     // Strict schemas prevent unknown/private fields from being projected into a request.
     // A Config A vault's deposit could never be withdrawn: no deployment searches one.
@@ -802,7 +814,7 @@ export class QsbClient {
     const vault = await this.vault(input.vaultId);
     await this.checkedVault(vault);
     const intent = await this.currentIntent(vault);
-    const saved = intent.text === undefined ? undefined : withdrawalSchema.parse(JSON.parse(intent.text));
+    const saved = intent.text === undefined ? undefined : this.savedIntent(intent.text, vault);
     const jobs = (await this.withdrawals.list()).filter((job) => job.vaultId === vault.id);
     const other = jobs.find((job) => job.id !== saved?.idempotencyKey);
     if (other)
@@ -828,8 +840,11 @@ export class QsbClient {
           (!saved.helper || input.helper.txid.toLowerCase() !== saved.helper.txid || input.helper.vout !== saved.helper.vout)) ||
         input.feeRate !== undefined
       )
-        throw new QsbError("withdrawal_intent_exists",
-          "This vault already authorizes a withdrawal. Resume it unchanged with the vault id only, or cancel it with withdrawals.cancel before creating another.");
+        throw created
+          ? new QsbError("withdrawal_exists", "This vault already authorizes a withdrawal, and the service has it. Resume it unchanged with the vault id only.",
+            { details: { jobId: saved.idempotencyKey } })
+          : new QsbError("withdrawal_intent_exists",
+            "This vault already authorizes a withdrawal. Resume it unchanged with the vault id only, or cancel it with withdrawals.cancel before creating another.");
       if (!created && saved.solverReleaseId !== config.solverReleaseId)
         throw new QsbError("withdrawal_solver_changed",
           "The saved intent uses a different solver, which the deployment no longer serves. Nothing was created. Cancel it with withdrawals.cancel, then create another.");
@@ -891,7 +906,7 @@ export class QsbClient {
     const { key, text } = await this.currentIntent(vault);
     if (text === undefined)
       throw new QsbError("withdrawal_intent_missing", "This vault has no saved withdrawal intent to cancel. Nothing was changed.");
-    const saved = withdrawalSchema.parse(JSON.parse(text));
+    const saved = this.savedIntent(text, vault);
     if (await this.authorizations.get(this.assemblyKey(vault)) !== undefined)
       throw new QsbError("withdrawal_authorized",
         "This vault's one-time authorization is already bound to a transaction, so its withdrawal can't be cancelled. Nothing was changed.");
