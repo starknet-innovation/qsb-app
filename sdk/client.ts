@@ -2,7 +2,6 @@ import { vaultScriptSigBound } from "../src/lib/transactions";
 import { randomUUID } from "node:crypto";
 import * as btc from "@scure/btc-signer";
 import { base64, hex } from "@scure/base";
-import { sha256 } from "@noble/hashes/sha2.js";
 import { z } from "zod";
 import { ApiRequestError, CREDENTIAL_HEADER, createSessionClient } from "../src/lib/session";
 import { NETWORK_ID } from "../src/lib/network";
@@ -15,7 +14,6 @@ import {
   publicVaultSchema,
   sats,
   txid,
-  validatePublicState,
   vaultInputIndex,
   withdrawalSchema,
   type Job,
@@ -41,7 +39,6 @@ import {
   type FundingInput,
 } from "../src/lib/transactions";
 import {
-  rebuildWithdrawalFromSolvedResult,
   signedCoordinatorResult,
 } from "../src/mainnet/localSignature";
 import {
@@ -51,8 +48,8 @@ import {
   type CoordinatorSignedResult,
 } from "../src/mainnet/coordinatorResult";
 import { publicRuntime } from "./public-runtime";
-import { legacySighashAll } from "../src/pqb-core/tx";
-import { pqbSharesSecrets, pqbStart, pqbTransaction, validatePqbPublicState } from "../src/lib/pqb";
+import { assemblyKey, decodePsbt, depositKey, digest, VaultSigning } from "./signing";
+import { pqbSharesSecrets } from "../src/lib/pqb";
 import type { AuthorizationStore, CreateWithdrawal, Credentials, ExternalCustody, VaultDescriptor, WithdrawalSigningRequest } from "./custody";
 export type { AuthorizationStore } from "./custody";
 import {
@@ -165,7 +162,6 @@ function id(value: string, label: "vault" | "job"): string {
   return value;
 }
 const opts = { allowUnknownInputs: true, allowUnknownOutputs: true };
-const digest = (text: string) => hex.encode(sha256(new TextEncoder().encode(text)));
 export const preparedDepositSchema = z
   .object({
     format: z.literal("qsb-sdk-prepared-deposit-v1"),
@@ -268,9 +264,6 @@ function memoryPending(): PendingDeposits {
     delete: async (id) => void rows.delete(id),
   };
 }
-function decodePsbt(psbt: string | Uint8Array): Uint8Array {
-  return typeof psbt === "string" ? base64.decode(psbt.trim()) : psbt;
-}
 /** The HTTP transport: one origin, no redirects, a timeout, and the webapp's session client. */
 const apiKeyFormat = /^qsb_mainnet_[A-Za-z0-9_-]{43}$/;
 function transport(options: Pick<QsbClientOptions, "baseUrl" | "basePath" | "fetch" | "timeoutMs"> & { credentials?: Credentials }) {
@@ -323,7 +316,7 @@ export class QsbClient {
   private readonly custody: ExternalCustody;
   private readonly pending: PendingDeposits;
   private readonly authorizations: AuthorizationStore;
-
+  private readonly signing: VaultSigning;
 
   constructor(options: QsbClientOptions) {
     const base = apiBase(options.baseUrl);
@@ -337,6 +330,8 @@ export class QsbClient {
     this.pending = options.pendingDeposits ?? memoryPending();
     this.authorizations = options.authorizations;
     this.session = transport(options);
+    this.signing = new VaultSigning({ signer: this.signer, wallet: this.wallet, custody: this.custody,
+      authorizations: this.authorizations, runtime: this.runtime });
   }
 
   config(): Promise<ApiConfig> {
@@ -432,7 +427,7 @@ export class QsbClient {
      * External vault authorization, then verified helper signing. Without a helper (a one-input PQB
      * withdrawal) the custody's transaction is complete and is verified as returned. No seed enters the SDK.
      */
-    assemble: (jobId: string) => this.assembleWithdrawal(jobId),
+    assemble: (jobId: string) => this.prepareWithdrawal(jobId).then((request) => this.signing.assemble(request)),
     /** Submit only after `approve` returns this exact transaction's txid. */
     submit: (signed: CoordinatorSignedResult, input: { approve: ApproveWithdrawal }) =>
       this.submitWithdrawal(signed, input),
@@ -522,41 +517,12 @@ export class QsbClient {
     });
   }
 
-  private async checkedVault(value: PublicVault, confirmationFollows = false): Promise<PublicVault> {
-    const vault = publicVaultSchema.parse(value);
-    assertVaultConfiguration(vault);
-    if (vault.paymentAddress !== this.wallet.address) throw new Error("Vault belongs to a different wallet.");
-    await this.runtime.validate(vault);
-    if (vault.config === "PQB") {
-      // A group key has the same on-chain shape as a single key. Pin the complete public
-      // descriptor locally so stripping or replacing its policy cannot silently downgrade it.
-      const pinned = await this.authorizations.get(this.policyKey(vault));
-      if (pinned !== undefined && pinned !== vault.configuration.publicStateHash)
-        throw new Error("Vault differs from the confirmed co-signing descriptor.");
-      // Even an apparently standard descriptor may be an MPC descriptor with
-      // its policy removed. Only custody can establish that first binding.
-      if (!confirmationFollows && pinned === undefined) await this.confirmRecovery(vault);
-    }
-    return vault;
-  }
-
-  private policyKey(vault: PublicVault) { return `qsb-policy:${NETWORK_ID}:${vault.scriptHash}`; }
-
-  private async confirmRecovery(vault: PublicVault) {
-    await this.custody.confirmVault(structuredClone(vault));
-    if (vault.config === "PQB")
-      await this.authorizations.claim(this.policyKey(vault), vault.configuration.publicStateHash);
-  }
-
-  private intentKey(vault: PublicVault) { return `qsb-intent:${NETWORK_ID}:${vault.scriptHash}`; }
-  /** The vault's one deposit, recorded before its bytes leave and never removed. */
-  private depositKey(vault: PublicVault) { return `qsb-deposit:${NETWORK_ID}:${vault.scriptHash}`; }
   private async recordDeposit(vault: PublicVault, point: { txid: string; vout: number }) {
     const value = JSON.stringify({ txid: point.txid.toLowerCase(), vout: point.vout });
     try {
-      await this.authorizations.claim(this.depositKey(vault), value);
+      await this.authorizations.claim(depositKey(vault), value);
     } catch (error) {
-      const stored = await this.authorizations.get(this.depositKey(vault));
+      const stored = await this.authorizations.get(depositKey(vault));
       if (stored === value) return;
       // Only a different stored value is another deposit; anything else is the store's own failure.
       if (stored === undefined) throw error;
@@ -573,7 +539,7 @@ export class QsbClient {
     const same = (a: { txid: string; vout: number }, b: { txid: string; vout: number }) =>
       a.txid.toLowerCase() === b.txid.toLowerCase() && a.vout === b.vout;
     const point = outpoint.pick({ txid: true, vout: true });
-    const text = await this.authorizations.get(this.depositKey(vault));
+    const text = await this.authorizations.get(depositKey(vault));
     if (text !== undefined) {
       const recorded = point.parse(JSON.parse(text));
       if (given && !same(given, recorded))
@@ -593,24 +559,6 @@ export class QsbClient {
     await this.recordDeposit(vault, candidate);
     return { txid: candidate.txid.toLowerCase(), vout: candidate.vout };
   }
-  private assemblyKey(vault: PublicVault) { return `qsb-assembly:${NETWORK_ID}:${vault.scriptHash}`; }
-
-  /**
-   * The vault's current intent, or the free key for its next one. The journal is never rewritten: a
-   * cancellation is a record beside its intent, and the next intent takes the next key. The assembly
-   * key has no such sequence, so one vault still authorizes one transaction, whatever is cancelled.
-   */
-  private async currentIntent(vault: PublicVault): Promise<{ key: string; text?: string }> {
-    for (let n = 0; ; n++) {
-      const key = n ? `${this.intentKey(vault)}:${n}` : this.intentKey(vault);
-      const text = await this.authorizations.get(key);
-      if (text === undefined) return { key };
-      const cancelled = await this.authorizations.get(`${key}:cancelled`);
-      if (cancelled === undefined) return { key, text };
-      if (cancelled !== digest(text)) throw new Error("The journal's cancellation record doesn't match its intent.");
-    }
-  }
-
   /**
    * The journal knows a vault by its script, but a service knows an intent by its vault record. A
    * service that never held the intent would truthfully confirm a cancellation another one would refuse.
@@ -631,13 +579,13 @@ export class QsbClient {
       publicStateJson: z.string().max(60000) }).strict().parse(input.descriptor);
     const name = input.name.trim();
     assertOwnerAllowed(await this.assertServerNetwork());
-    const vault = await this.checkedVault(withVaultConfiguration({
+    const vault = await this.signing.checkedVault(withVaultConfiguration({
       id: randomUUID(), name, createdAt: new Date().toISOString(), network: NETWORK_ID,
       ...descriptor, paymentAddress: this.wallet.address, status: "unfunded",
     }), true);
     if (sharingSecrets((await this.vaults.list()).vaults, vault.publicStateJson))
       throw new Error("This descriptor reuses another vault's one-time material.");
-    await this.confirmRecovery(vault);
+    await this.signing.confirmRecovery(vault);
     if (sharingSecrets((await this.vaults.list()).vaults, vault.publicStateJson))
       throw new Error("This descriptor reuses another vault's one-time material.");
     const registered = await this.session.api<{ vault: PublicVault }>("/vaults", vault);
@@ -671,10 +619,10 @@ export class QsbClient {
     if (vault.status !== "unfunded" || vault.funding)
       throw new Error("This vault already has a deposit. A vault takes one deposit; do not deposit again.");
     // Whatever the service says about an earlier deposit, a vault takes one.
-    if (await this.authorizations.get(this.depositKey(vault)) !== undefined)
+    if (await this.authorizations.get(depositKey(vault)) !== undefined)
       throw new QsbError("deposit_recorded", "This vault already has a recorded deposit. A vault takes one deposit; don't sign another. Nothing was prepared.");
-    await this.checkedVault(vault, true);
-    await this.confirmRecovery(vault);
+    await this.signing.checkedVault(vault, true);
+    await this.signing.confirmRecovery(vault);
     const amount = BigInt(sats.parse(String(input.amount)));
     if (amount === 0n) throw new Error("Amount must be greater than zero.");
     const rate = parseFeeRate(input.feeRate);
@@ -777,7 +725,7 @@ export class QsbClient {
     const vault = await this.vault(prepared.vaultId);
     assertVaultConfiguration(vault);
     if (vault.config !== "PQB") throw new Error(`${CONFIG_A_NO_DEPOSIT} Nothing was sent; don't pay into its script.`);
-    await this.checkedVault(vault);
+    await this.signing.checkedVault(vault);
     if (vault.scriptHash !== prepared.scriptHash)
       throw new Error("The prepared deposit belongs to a different vault script.");
     // An edited file could redirect the service fee: it must still pay the deployment's address.
@@ -885,8 +833,8 @@ export class QsbClient {
     const config = await this.assertOperations();
     assertOwnerAllowed(config);
     const vault = await this.vault(input.vaultId);
-    await this.checkedVault(vault);
-    const intent = await this.currentIntent(vault);
+    await this.signing.checkedVault(vault);
+    const intent = await this.signing.currentIntent(vault);
     const saved = intent.text === undefined ? undefined : this.savedIntent(intent.text, vault);
     const jobs = (await this.withdrawals.list()).filter((job) => job.vaultId === vault.id);
     const other = jobs.find((job) => job.id !== saved?.idempotencyKey);
@@ -982,12 +930,12 @@ export class QsbClient {
 
   private async cancelWithdrawal(vaultId: string): Promise<{ cancelled: Withdrawal }> {
     await this.assertServerNetwork();
-    const vault = await this.checkedVault(await this.vault(vaultId));
-    const { key, text } = await this.currentIntent(vault);
+    const vault = await this.signing.checkedVault(await this.vault(vaultId));
+    const { key, text } = await this.signing.currentIntent(vault);
     if (text === undefined)
       throw new QsbError("withdrawal_intent_missing", "This vault has no saved withdrawal intent to cancel. Nothing was changed.");
     const saved = this.savedIntent(text, vault);
-    if (await this.authorizations.get(this.assemblyKey(vault)) !== undefined)
+    if (await this.authorizations.get(assemblyKey(vault)) !== undefined)
       throw new QsbError("withdrawal_authorized",
         "This vault's one-time authorization is already bound to a transaction, so its withdrawal can't be cancelled. Nothing was changed.");
     // The service decides, in one atomic write, between this cancellation and the intent's creation.
@@ -1006,6 +954,10 @@ export class QsbClient {
     if (!z.object({ id: z.literal(saved.idempotencyKey), cancelled: z.literal(true) }).safeParse(answer).success)
       throw new QsbError("withdrawal_cancel_unconfirmed",
         "The service's answer to the cancellation was not recognized, so the saved intent stays in force. Try withdrawals.cancel again.");
+    // The exit route (exit.ts) assembles without the service, so it may have done so meanwhile.
+    if (await this.authorizations.get(assemblyKey(vault)) !== undefined)
+      throw new QsbError("withdrawal_authorized",
+        "This vault's one-time authorization was bound to a transaction meanwhile. The journal keeps its intent: finish that transaction.");
     await this.authorizations.claim(`${key}:cancelled`, digest(text));
     return { cancelled: saved };
   }
@@ -1023,85 +975,7 @@ export class QsbClient {
     const solved = coordinatorSolvedResultSchema.parse(await this.session.api<unknown>(`/jobs/${job.id}/solved-result`));
     if (canonical(expected) !== canonical(solved)) throw new Error("Solved result does not match this withdrawal.");
     const funding = await this.depositStatus(job.vaultId);
-    const vault = await this.checkedVault(funding.vault);
-    const manifest = canonicalManifest(solved.manifest);
-    if ((await this.currentIntent(vault)).text !== JSON.stringify(manifest))
-      throw new Error("The job differs from the externally authorized withdrawal intent.");
-    const prepared = await this.runtime.prepare(vault, manifest, solved.solution);
-    const policy = vault.config === "PQB" ? validatePqbPublicState(vault.publicStateJson).policy : undefined;
-    const pqb = vault.config === "PQB"
-      ? { pqbStart: pqbStart(vault.publicStateJson, manifest, solved.solution),
-          ...(policy ? { pqbCosign: { policy, sighashAll: hex.encode(legacySighashAll(
-            pqbTransaction(manifest, solved.solution.sequence, solved.solution.locktime),
-            vaultInputIndex(manifest), hex.decode(vault.scriptHex))) } } : {}) } : {};
-    // Validate the previous outputs and the exact transaction BEFORE asking for one-time material.
-    // The checks need a vault scriptSig; a temporary public placeholder is discarded immediately.
-    const template = btc.Transaction.fromRaw(hex.decode(prepared.transaction), opts);
-    for (let i = 0; i < template.inputsLength; i++)
-      if (template.getInput(i).finalScriptSig?.length || template.getInput(i).finalScriptWitness?.length)
-        throw new Error("Signing template must be unsigned.");
-    template.updateInput(vaultInputIndex(manifest), { finalScriptSig: new Uint8Array([0]) }, true);
-    const raw = hex.encode(template.toBytes(true, true));
-    verifyWithdrawalCommitment(raw, manifest, solved.solution);
-    const vaultPrevious = { value: manifest.funding.value, scriptHex: vault.scriptHex };
-    if (!manifest.helper) {
-      if (vault.config !== "PQB") throw new Error("Only a PQB withdrawal can omit the helper input.");
-      assertVaultPrevious(template, 0, funding.previousTxHex, vaultPrevious);
-      return { format: "qsb-external-signing-request-v1", vault, solved, ...prepared, ...pqb,
-        fundingPreviousTxHex: funding.previousTxHex };
-    }
-    const helper = await this.fundingInput(manifest.helper);
-    // This validates previous txids, values, scripts and helper ownership.
-    helperPsbt(raw, helper, funding.previousTxHex, vaultPrevious);
-    return { format: "qsb-external-signing-request-v1", vault, solved, ...prepared, ...pqb,
-      fundingPreviousTxHex: funding.previousTxHex, helperPreviousTxHex: helper.previousTxHex,
-      helperAddress: this.wallet.address, helperPublicKey: this.wallet.publicKey };
-  }
-
-  private async assembleWithdrawal(jobId: string): Promise<CoordinatorSignedResult> {
-    const request = await this.prepareWithdrawal(jobId);
-    const key = this.assemblyKey(request.vault);
-    // Bind public transaction AND solution before any preimages or signatures can be disclosed.
-    const binding = digest(canonical({ manifestHash: request.solved.manifestHash,
-      transaction: request.transaction, solution: request.solved.solution,
-      ...(request.pqbCosign ? { pqbCosign: request.pqbCosign } : {}) }));
-    await this.authorizations.claim(key, binding);
-    const response = await this.custody.authorizeWithdrawal(structuredClone(request));
-    const raw = hex.encode(hex.decode(z.string().regex(/^(?:[0-9a-f]{2})+$/i).max(3000000).parse(response)));
-    const { manifest } = request.solved;
-    if (!manifest.helper) {
-      // One input: the custody's transaction is complete. Check it like the two-input assembly.
-      verifyWithdrawalCommitment(raw, manifest, request.solved.solution);
-      const returnedTx = btc.Transaction.fromRaw(hex.decode(raw), opts);
-      // Legacy serialization only: segwit-flagged bytes would pass these checks and fail Core at submit.
-      if (returnedTx.getInput(0).finalScriptWitness?.length || hex.encode(returnedTx.toBytes(true, false)) !== raw)
-        throw new Error("External vault authorization must use a legacy vault scriptSig.");
-      assertVaultPrevious(returnedTx, 0, request.fundingPreviousTxHex,
-        { value: manifest.funding.value, scriptHex: request.vault.scriptHex });
-      await this.runtime.verify(request.vault, manifest, request.solved.solution, raw);
-      await this.authorizations.claim(`${key}:raw`, digest(raw));
-      return coordinatorSignedResultSchema.parse({
-        format: "qsb-coordinator-public-signed-result-v1", network: NETWORK_ID,
-        jobId: request.solved.jobId, vaultId: request.solved.vaultId,
-        manifestHash: request.solved.manifestHash, rawTxHex: raw, txid: returnedTx.id,
-      });
-    }
-    // A crash/retry may request authorization again, but can never use a different returned assembly.
-    const local = await rebuildWithdrawalFromSolvedResult({ solved: request.solved,
-      job: { id: request.solved.jobId, vaultId: request.vault.id, manifestHash: request.solved.manifestHash,
-        manifest: request.solved.manifest, solution: request.solved.solution } as Job,
-      stateJson: "", helper: { ...manifest.helper, value: BigInt(manifest.helper.value),
-        previousTxHex: request.helperPreviousTxHex!, address: this.wallet.address, publicKey: this.wallet.publicKey },
-      fundingPreviousTxHex: request.fundingPreviousTxHex, vaultScriptHex: request.vault.scriptHex,
-      assemble: async () => raw });
-    const returnedTx = btc.Transaction.fromRaw(hex.decode(raw), opts);
-    if (returnedTx.getInput(0).finalScriptSig?.length || returnedTx.getInput(0).finalScriptWitness?.length ||
-      returnedTx.getInput(1).finalScriptWitness?.length)
-      throw new Error("External vault authorization must leave helper input unsigned and use a legacy vault scriptSig.");
-    await this.runtime.verify(request.vault, request.solved.manifest, request.solved.solution, raw);
-    await this.authorizations.claim(`${key}:raw`, digest(raw));
-    const returned = await this.signer.signPsbt(this.wallet.address, base64.encode(local.transaction.toPSBT()), [0]);
-    return signedCoordinatorResult(local.solved, local.transaction, decodePsbt(returned), this.wallet);
+    return this.signing.request(funding.vault, solved, funding.previousTxHex, (helper) => this.fundingInput(helper));
   }
 
   private async submitWithdrawal(
@@ -1135,7 +1009,7 @@ export class QsbClient {
     )
       throw new Error("The withdrawal's stored intent differs from the one bound at assembly. Nothing was submitted.");
     const request = await this.prepareWithdrawal(job.id);
-    if (JSON.stringify(manifest) !== (await this.currentIntent(request.vault)).text)
+    if (JSON.stringify(manifest) !== (await this.signing.currentIntent(request.vault)).text)
       throw new Error("The signed result differs from the externally approved intent.");
     verifyWithdrawalCommitment(signed.rawTxHex, manifest, job.solution);
     const actual = btc.Transaction.fromRaw(hex.decode(signed.rawTxHex), opts);
@@ -1144,7 +1018,7 @@ export class QsbClient {
     if (!manifest.helper) {
       // One input: the bound assembly is the complete transaction. Re-check an imported file too.
       if (signed.helperSighash !== undefined ||
-        await this.authorizations.get(`${this.assemblyKey(request.vault)}:raw`) !== digest(signed.rawTxHex))
+        await this.authorizations.get(`${assemblyKey(request.vault)}:raw`) !== digest(signed.rawTxHex))
         throw new Error("The signed result differs from the externally bound assembly.");
       assertVaultPrevious(actual, 0, request.fundingPreviousTxHex,
         { value: manifest.funding.value, scriptHex: request.vault.scriptHex });
@@ -1162,7 +1036,7 @@ export class QsbClient {
       assembly.addOutput(actual.getOutput(0));
       assembly.updateInput(vault, { finalScriptSig: actual.getInput(vault).finalScriptSig }, true);
       const raw = hex.encode(assembly.toBytes(true, true));
-      if (await this.authorizations.get(`${this.assemblyKey(request.vault)}:raw`) !== digest(raw))
+      if (await this.authorizations.get(`${assemblyKey(request.vault)}:raw`) !== digest(raw))
         throw new Error("The signed result differs from the externally bound assembly.");
       const expected = helperPsbt(raw, { ...manifest.helper, value: BigInt(manifest.helper.value),
         previousTxHex: request.helperPreviousTxHex!, address: this.wallet.address, publicKey: this.wallet.publicKey },

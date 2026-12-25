@@ -270,6 +270,19 @@ describe("one-time material", () => {
     expect(authorize).toHaveBeenCalledOnce();
   }, 60000);
 
+  it("keeps the intent when the exit route binds a transaction while the service cancels", async () => {
+    const s = await setup();
+    s.lose.create = "request";
+    await code(s.create(), "withdrawal_unconfirmed");
+    const racing = new QsbClient({ baseUrl: API, ...s.providers, fetch: (async (input, init) => {
+      const answer = await s.w.fetch(input as string, init);
+      if (String(input).endsWith("/cancel")) s.rows.set(`qsb-assembly:mainnet:${s.vault.scriptHash}`, "ab".repeat(32));
+      return answer;
+    }) as typeof fetch });
+    await code(racing.withdrawals.cancel(s.vault.id), "withdrawal_authorized");
+    expect(s.rows.has(`${s.key}:cancelled`)).toBe(false);
+  }, 60000);
+
   it("blocks cancelling once it's bound to a transaction", async () => {
     const s = await solvedWithdrawal("");
     await s.client.withdrawals.assemble(s.job.id);

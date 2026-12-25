@@ -43,6 +43,7 @@ The deployed API (`server/cloud-run.ts`, on Cloud Run) serves mainnet only. The 
 - [API](docs/API.md): the calls from deposit to withdrawal, errors, limits, events and webhooks, idempotency and API keys, with an [OpenAPI reference](docs/api/openapi.json) that has an example for every operation.
 - [Key custody](docs/KEY-CUSTODY.md): who holds each key and credential, what the service receives, and what a custody manager must guarantee.
 - [SDK and CLI](sdk/README.md): the TypeScript SDK and the `qsb` command.
+- [Withdraw without the hosted service](docs/EXIT-ROUTE.md): the SDK's exit route, on your own GPU and miner connection.
 - [PQB vaults](docs/PQB.md): constructions, external ECDSA signing, local seed custody, the search stages and independent reference checks.
 - [Status](docs/STATUS.md): the live settings, the deployment, what's done and what's open.
 - [First mainnet withdrawal](docs/FIRST-MAINNET-WITHDRAWAL.md): the on-chain record of the first deposit and withdrawal (#22).

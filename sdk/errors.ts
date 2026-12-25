@@ -33,6 +33,16 @@ export const qsbErrorCodes = {
     "The authorization store has no deposit for this vault and no saved intent names one, so the SDK can't tell which output is yours. Pass the deposit's outpoint as funding: { txid, vout }. Nothing was created.",
   funding_mismatch:
     "The service's funding for this vault isn't the deposit the authorization store records. Nothing was created. Don't authorize a withdrawal of it.",
+  exit_file_outdated:
+    "The exit file isn't for the intent the journal authorizes now. Don't spend GPU time on it: run exit start again to get the current one.",
+  exit_intent_missing:
+    "The journal has no saved intent for this vault. If one was created and never cancelled, this is the wrong journal: stop. Otherwise name the vault's recorded deposit, a destination and a fee rate to claim a new one.",
+  exit_transaction_mismatch:
+    "The funding or helper transaction isn't the one this withdrawal needs. Nothing was claimed. Supply the raw transaction of the vault's recorded deposit, never of another payment to its script, and the helper output's transaction when the saved intent spends one.",
+  exit_assembly_bound:
+    "The journal already binds this vault to one signed transaction, so a new search can't be used. Assemble again with the solution that was bound: the last exit file, or the hosted withdrawal.",
+  exit_hit_invalid:
+    "Lines of the hits file don't reproduce, and no other line is a solution. They come from another problem file, a faulty GPU or a damaged file. A round's ranges from this run don't count as searched: search them again without its --done file.",
   submission_disabled: "Submission to the miner is switched off. The signed withdrawal wasn't accepted; keep it.",
   submission_uncertain:
     "It isn't known whether the signed withdrawal reached the miner. Keep it, check its status, and never submit it again.",
@@ -42,6 +52,8 @@ export type QsbErrorDetails = {
   /** sat/vB the transaction pays, and the miner's current minimum (`fee_below_minimum`). */
   feeRate?: number;
   minimumFeeRate?: number;
+  /** The first refused lines of a hits file, counted from 1 (`exit_hit_invalid`). */
+  refusedLines?: number[];
   /** The withdrawal the service has (`withdrawal_exists`). */
   jobId?: string;
 };

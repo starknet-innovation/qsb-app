@@ -4,9 +4,10 @@ import { parseArgs } from "node:util";
 import { apiErrorCodes } from "../server/api-errors";
 import { parseBtc } from "../src/lib/model";
 import { ApiRequestError, QsbClient, preparedDepositSchema, publicApi } from "./client";
+import { QsbExit, exitWithdrawalSchema } from "./exit";
 import { ExternalAgentError, externalAgent } from "./agent";
 import { QsbError, qsbErrorCodes } from "./errors";
-import { Prompter, UsageError, assertOutputs, filePendingDeposits, readPsbtFile, readTextFile,
+import { Prompter, UsageError, assertOutputs, filePendingDeposits, readLines, readPsbtFile, readTextFile,
   writePublicFile, type CliIo } from "./cli-io";
 
 const usage = `Usage: qsb <command> [options] (QSB_NETWORK must be mainnet)
@@ -35,6 +36,21 @@ No backups, passphrases, seeds, raw keys or session caches are accepted by this 
   withdraw assemble <job> --out <signed result JSON>
   withdraw submit --signed <result JSON> [--approve-txid <txid>]
 
+Without the service (no API, sign-in or network call; you run the GPU search and reach the miner):
+  exit start --descriptor <public JSON file> --funding-tx <raw hex file> --accept-costs --out <exit file>
+             [--vault-id <id>] [--helper-tx <raw hex file>]
+             [--deposit <txid:vout> --destination <address> --fee-rate <sat/vB> [--approve-payout <sats>]]
+             Resumes the agent's saved intent. The second line is only for when it has none; --deposit is
+             the vault's one deposit from your own records, never another payment to its script. It can be
+             left out when the agent's store records the deposit.
+             A new intent is claimed for good once you approve the deposit, payout and fee it shows.
+  exit problem --state <exit file> --out <problem .txt file> [--queue <queue file>]
+  exit hits --state <exit file> --hits <grinder hits file> --out <next exit file>
+             Reads complete lines only: a last line without a newline is ignored.
+  exit restart --state <exit file> --out <next exit file>
+             After a round searched to its end without a solution.
+  exit assemble --state <exit file> --out <signed result JSON>
+
   --api <url>          Or QSB_API_URL
   --base-path <path>   /v1 (default) or /api
   --agent <executable> Or QSB_AGENT; caller-owned JSON-over-pipes adapter, no shell arguments
@@ -54,7 +70,9 @@ const options = {
   "fee-rate": { type: "string" }, utxo: { type: "string", multiple: true }, out: { type: "string" },
   prepared: { type: "string" }, signed: { type: "string" }, "accept-costs": { type: "boolean" },
   "service-fee": { type: "string" }, helper: { type: "string" }, funding: { type: "string" }, destination: { type: "string" },
-  solver: { type: "string" }, "approve-txid": { type: "string" }, help: { type: "boolean", short: "h" },
+  solver: { type: "string" }, "funding-tx": { type: "string" }, "helper-tx": { type: "string" }, "vault-id": { type: "string" },
+  deposit: { type: "string" }, state: { type: "string" }, hits: { type: "string" }, queue: { type: "string" }, "approve-txid": { type: "string" },
+  "approve-payout": { type: "string" }, help: { type: "boolean", short: "h" },
 } as const;
 function point(value: string) {
   const match = /^([0-9a-f]{64}):(\d{1,10})$/i.exec(value);
@@ -71,11 +89,13 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     const need = (value: string | undefined, label: string) => {
       if (!value) throw new UsageError(`${label} is required.`); return value;
     };
-    const api = need(v.api ?? io.env.QSB_API_URL, "--api");
+    const [group, action, target] = words;
+    // The exit route never calls the API, so it needs no URL.
+    const api = group === "exit" ? v.api ?? io.env.QSB_API_URL ?? "" : need(v.api ?? io.env.QSB_API_URL, "--api");
     const basePath = v["base-path"] ?? "/v1";
     if (basePath !== "/v1" && basePath !== "/api") throw new UsageError("--base-path is /v1 or /api.");
-    const [group, action, target] = words;
-    diagnostic = group === "vault" ? "Vault operation failed. Check the public descriptor and external recovery availability."
+    diagnostic = group === "exit" ? "Exit operation failed. Check the exit file, the transaction and hits files, and the external authorization journal; never reset the journal."
+      : group === "vault" ? "Vault operation failed. Check the public descriptor and external recovery availability."
       : group === "deposit" ? "Deposit operation failed. Check public funding status and the prepared PSBT; retain any pending signed bytes."
       : group === "withdraw" ? action === "submit"
         ? "Withdrawal submission was not confirmed. Keep the signed result and check public job status; do not repeat an uncertain submission."
@@ -92,16 +112,62 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       baseUrl: api, address: need(v.address ?? io.env.QSB_ADDRESS, "--address"),
       publicKey: need(v["public-key"] ?? io.env.QSB_PUBLIC_KEY, "--public-key"), cwd: io.cwd, env: io.env,
     });
-    const client = new QsbClient({ baseUrl: api, basePath, fetch: io.fetch, ...providers,
-      pendingDeposits: filePendingDeposits(path.resolve(io.cwd, v.home ?? io.env.QSB_HOME ?? path.join(homedir(), ".qsb"))) });
     const cost = () => {
       if (!v["accept-costs"]) throw new UsageError("--accept-costs is required after reviewing miner fees and GPU search costs.");
       return true as const;
     };
-    const identifier = () => need(target, "vault/job id");
     const out = () => {
-      const file = need(v.out, "--out"); assertOutputs(io, [file], [v.descriptor, v.prepared, v.signed]); return file;
+      const file = need(v.out, "--out");
+      assertOutputs(io, [file, v.queue], [v.descriptor, v.prepared, v.signed, v.state, v.hits, v["funding-tx"], v["helper-tx"]]);
+      return file;
     };
+    if (group === "exit") {
+      arity(2);
+      if (!["start", "problem", "hits", "restart", "assemble"].includes(action)) throw new UsageError("Unknown command. See --help.");
+      const exit = new QsbExit(providers), file = out();
+      const save = (value: unknown) => writePublicFile(io, file, JSON.stringify(value, null, 2) + "\n");
+      const text = async (name: string | undefined, label: string) => (await readTextFile(io, need(name, label))).trim();
+      if (action === "start") {
+        const withdrawal = await exit.start({ costAccepted: cost(),
+          approve: async (terms) => {
+            io.stderr.write(`New withdrawal intent, final once approved\nDeposit: ${terms.deposit.txid}:${terms.deposit.vout} (${terms.deposit.value} sats)\nDestination: ${terms.destination}\nPayout: ${terms.payout} sats\nFee: ${terms.fee} sats (${terms.feeRate} sat/vB)\n`);
+            if (!terms.vaultInJournal)
+              io.stderr.write("Warning: the journal had no record of this vault. Stop if it isn't the journal the vault has always used.\n");
+            const approved = v["approve-payout"] ?? (io.interactive ? await prompts.line("Type the exact payout in sats to claim this intent: ") : undefined);
+            if (approved?.trim() !== terms.payout)
+              throw new UsageError("Nothing was claimed. After checking these terms, approve them with --approve-payout and the exact payout in sats.");
+            return terms.payout;
+          },
+          descriptor: JSON.parse(await readTextFile(io, need(v.descriptor, "--descriptor"))),
+          fundingTxHex: await text(v["funding-tx"], "--funding-tx"),
+          ...(v["helper-tx"] ? { helperTxHex: await text(v["helper-tx"], "--helper-tx") } : {}),
+          ...(v.deposit ? { deposit: point(v.deposit) } : {}), ...(v["vault-id"] ? { vaultId: v["vault-id"] } : {}),
+          ...(v.destination ? { destination: v.destination } : {}), ...(v["fee-rate"] ? { feeRate: v["fee-rate"] } : {}) });
+        await save(withdrawal);
+        const { funding, destination, outputValue, fee } = withdrawal.manifest;
+        print({ funding, destination, outputValue, fee, next: "pinning" }); return 0;
+      }
+      const state = exitWithdrawalSchema.parse(JSON.parse(await readTextFile(io, need(v.state, "--state"))));
+      if (action === "problem") {
+        const problem = await exit.problem(state);
+        if (!problem) throw new UsageError("Every stage is solved. Run exit assemble.");
+        if (problem.queue && !v.queue) throw new UsageError("A round needs --queue, so the grinder searches each subset once.");
+        await writePublicFile(io, file, problem.problem);
+        if (problem.queue) await writePublicFile(io, v.queue!, problem.queue);
+        print({ stage: problem.stage }); return 0;
+      }
+      if (action === "hits") {
+        const { withdrawal, checked, solved, next } = await exit.addHits(state, readLines(io, need(v.hits, "--hits")));
+        if (solved) await save(withdrawal);
+        print({ checked, solved, next: next ?? "assemble" }); return solved ? 0 : 1;
+      }
+      if (action === "restart") { await save(await exit.restart(state)); print({ next: "pinning" }); return 0; }
+      const signed = await exit.assemble(state);
+      await save(signed); print(signed); return 0;
+    }
+    const client = new QsbClient({ baseUrl: api, basePath, fetch: io.fetch, ...providers,
+      pendingDeposits: filePendingDeposits(path.resolve(io.cwd, v.home ?? io.env.QSB_HOME ?? path.join(homedir(), ".qsb"))) });
+    const identifier = () => need(target, "vault/job id");
     switch (`${group} ${action ?? ""}`.trim()) {
       case "utxos": arity(1); print(await client.utxos()); return 0;
       case "vault list": arity(2); print(await client.vaults.list()); return 0;
@@ -177,6 +243,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         ...(error instanceof QsbError ? [`${error.code}: ${qsbErrorCodes[error.code]}`] : []),
         ...(error instanceof QsbError && error.details.minimumFeeRate !== undefined
           ? [`Fee rate: ${error.details.feeRate} sat/vB. Current minimum: ${error.details.minimumFeeRate} sat/vB.`] : []),
+        ...(error instanceof QsbError && error.details.refusedLines ? [`First refused lines: ${error.details.refusedLines.join(", ")}.`] : []),
         ...(api?.code && Object.hasOwn(apiErrorCodes, api.code)
           // Many API descriptions say to retry, which must never be said of an uncertain submission.
           ? [error instanceof QsbError && error.code === "submission_uncertain" ? `API code: ${api.code}`
