@@ -5,8 +5,11 @@ import { describe, it, expect, vi } from "vitest";
 import * as btc from "@scure/btc-signer";
 import { hex } from "@scure/base";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
-import { CoreConsensus } from "../server/consensus";
-import { Esplora } from "../server/chain";
+import { ConsensusError, CoreConsensus } from "../server/consensus";
+import { ChainError, Esplora } from "../server/chain";
+import { attachedApiErrorCode } from "../server/api-errors";
+import { parseScript } from "../src/pqb-core/tx";
+import mainnetV1 from "./fixtures/pqb-mainnet-v1.json";
 
 function fixture(taproot: boolean | "legacy", oneInput = false) {
   // Public, synthetic test key and nonexistent funding only. Never broadcast.
@@ -65,6 +68,21 @@ it("rejects unconfirmed/spent chain outputs before native invocation", async () 
   await expect(
     new CoreConsensus().verify(hex.encode(tx.extract()), chain),
   ).rejects.toThrow("consensus");
+});
+it("keeps a chain provider failure apart from a refused transaction", async () => {
+  const { tx, chain } = fixture(false);
+  const raw = hex.encode(tx.extract());
+  const outage = new ChainError("Chain lookup failed (502). Retry before signing.", "chain_unavailable");
+  vi.mocked(chain.unspent).mockRejectedValue(outage);
+  await expect(new CoreConsensus().verify(raw, chain)).rejects.toBe(outage);
+  // No response at all: the fetch error keeps its class and carries the code app.onError reads.
+  const offline = new Esplora("https://chain.invalid", async () => {
+    throw new TypeError("fetch failed");
+  });
+  const error = await new CoreConsensus().verify(raw, offline).catch((e) => e);
+  expect(error).toBeInstanceOf(TypeError);
+  expect(attachedApiErrorCode(error)).toBe("chain_unavailable");
+  await expect(new CoreConsensus().verify("00", chain)).rejects.toBeInstanceOf(ConsensusError);
 });
 it("starts both previous-output reads together while preserving ordered input verification", async () => {
   const { tx, chain, previous } = fixture(false);
@@ -317,4 +335,76 @@ describe.skipIf(!native)("real Core script interpreter", () => {
       await expect(verifier.verify(raw, chain)).rejects.toThrow("consensus");
     }
   });
+  // Each is a real PQB lock with solved puzzles, never broadcast from here: v0 is a public synthetic
+  // solution over nonexistent funding, v1 a withdrawal confirmed on mainnet, so its outputs are spent.
+  const solved = {
+    v0: () => {
+      const read = (name: string) =>
+        readFileSync(new URL(`./fixtures/pqb-solved-synthetic/${name}`, import.meta.url), "utf8");
+      const vault = JSON.parse(read("public-fixture.json")).rows.find((row: { vault?: unknown }) => row.vault).vault;
+      const { manifest } = JSON.parse(read("solved-public.json"));
+      return {
+        raw: read("solved-synthetic-transaction.hex").trim(),
+        // The saved bytes carry no wallet signature, so an anyone-can-spend script stands in for the
+        // helper's: only the vault's own script can refuse. Its sighash doesn't commit to the helper's.
+        spent: [
+          { ...manifest.helper, script: new Uint8Array([0x51]) },
+          { ...manifest.funding, script: hex.decode(vault.scriptHex) },
+        ],
+      };
+    },
+    v1: () => ({
+      raw: mainnetV1.rawTxHex,
+      spent: [{ ...mainnetV1.vault, script: hex.decode(mainnetV1.vault.scriptHex) }],
+    }),
+  };
+  for (const [version, load] of Object.entries(solved))
+    it(`accepts a solved ${version} PQB withdrawal and rejects changes to what it signs or reveals`, async () => {
+      const { raw, spent } = load();
+      const chain = new Esplora();
+      vi.spyOn(chain, "raw").mockImplementation(async (id) => {
+        const output = spent.find((o) => o.txid === id)!;
+        const tx = new btc.Transaction({ allowUnknownOutputs: true });
+        tx.addInput({ txid: "33".repeat(32), index: 0 });
+        for (let i = 0; i <= output.vout; i++)
+          tx.addOutput({ script: output.script, amount: BigInt(output.value) });
+        return { tx, raw: "" };
+      });
+      vi.spyOn(chain, "unspent").mockResolvedValue({ previousTxHex: "", confirmations: 2 });
+      const verifier = new CoreConsensus(native);
+      await verifier.verify(raw, chain);
+      expect(chain.unspent).toHaveBeenCalledTimes(spent.length);
+      const vaultInput = spent.length - 1;
+      type Decoded = ReturnType<typeof btc.RawTx.decode>;
+      const refuses = async (label: string, edit: (tx: Decoded) => void) => {
+        const tx = btc.RawTx.decode(hex.decode(raw));
+        edit(tx);
+        await expect(
+          verifier.verify(hex.encode(btc.RawTx.encode(tx)), chain), label,
+        ).rejects.toBeInstanceOf(ConsensusError);
+      };
+      await refuses("destination", (tx) => { tx.outputs[0].script[2] ^= 1; });
+      await refuses("amount", (tx) => { tx.outputs[0].amount -= 1n; });
+      await refuses("extra output", (tx) => { tx.outputs.push({ amount: 0n, script: new Uint8Array([0x51]) }); });
+      await refuses("locktime", (tx) => { tx.lockTime -= 1; });
+      for (const index of spent.keys())
+        await refuses(`input ${index} sequence`, (tx) => { tx.inputs[index].sequence -= 1; });
+      await refuses("extra witness item", (tx) => {
+        tx.inputs[vaultInput].finalScriptSig = Uint8Array.of(0x51, ...tx.inputs[vaultInput].finalScriptSig);
+      });
+      // Every item the withdrawal reveals counts: signatures, keys, preimages and indices.
+      const pushes = parseScript(btc.RawTx.decode(hex.decode(raw)).inputs[vaultInput].finalScriptSig);
+      expect(pushes).toHaveLength(62);
+      // The packaged build starts a container per check: a few at a time, and more than the CLI's limit.
+      for (let start = 0; start < pushes.length; start += 8)
+        await Promise.all(
+          pushes.slice(start, start + 8).map(([offset, , , length], i) =>
+            refuses(`witness item ${start + i}`, (tx) => {
+              tx.inputs[vaultInput].finalScriptSig[offset + length - 1] ^= 1;
+            }),
+          ),
+        );
+      // The interpreter still runs, so the refusals weren't a failing runtime.
+      await verifier.verify(raw, chain);
+    }, 180_000);
 });

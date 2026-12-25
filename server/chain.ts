@@ -34,7 +34,7 @@ export class ChainNotFound extends ChainError {
 }
 // Only these lookups can mean "unknown transaction". A 404 from the network check, a block
 // height or anything else is a provider failure, not evidence about the transaction.
-const transactionLookup = /^\/tx\/[0-9a-f]{64}\/(?:hex|status)$/;
+const transactionLookup = /^\/tx\/[0-9a-f]{64}\/(?:hex|status)$/i;
 /** Parse a provider's answer. A malformed one keeps its error and reports chain_error. */
 const answer = <T>(parse: () => T): T => withApiErrorCode("chain_error", parse);
 export class Esplora {
@@ -49,6 +49,7 @@ export class Esplora {
     const timeout = AbortSignal.timeout(15000);
     const r = await withApiErrorCode("chain_unavailable", () =>
       this.request(`${this.base}${path}`, {
+        redirect: "error",
         signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
       }),
     );

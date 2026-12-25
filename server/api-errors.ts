@@ -160,7 +160,7 @@ export function attachedApiErrorCode(error: unknown): ApiErrorCode | undefined {
  * error keeps its class and message, so no catch or instanceof check behaves differently.
  */
 export const attachedCodeStatus = {
-  // The chain provider gave no answer (DNS, refused connection, timeout, broken body). Chain
+  // The chain provider gave no answer (DNS, refused connection, timeout, redirect, broken body). Chain
   // reads have no side effects, so a retry later is safe.
   chain_unavailable: 503,
   // The provider answered, but the answer doesn't parse. It's the provider's fault, not the caller's.
