@@ -12,8 +12,9 @@ export type SearchEvent = {
   /** Store Conflict ticks retried since a tick last reset the count (server/coordinator.ts). */
   conflictRetries?: number;
   /**
-   * When provider reads or cancellations first went unanswered (ISO time), kept until a tick reaches
-   * the provider with nothing unanswered or skipped for lack of time, or is rate limited (server/parallel-search.ts, PROVIDER_OUTAGE_LIMIT_MS).
+   * When provider reads or cancellations first went unanswered (ISO time), kept until a tick reaches the
+   * provider (a rate limit counts as an answer) with nothing unanswered or skipped for lack of time
+   * (server/parallel-search.ts, PROVIDER_OUTAGE_LIMIT_MS).
    */
   providerUnavailableSince?: string;
   /** Why this execution's withdrawal needs an operator, as last logged (server/coordinator.ts), so each reason is logged once. */

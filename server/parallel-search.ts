@@ -168,8 +168,9 @@ const PROVIDER_UNAVAILABLE_WAIT_SECONDS = 15;
 /**
  * How long a withdrawal's ticks wait for a provider that doesn't answer (ProviderUnavailable). After it,
  * an unanswered status read, cancellation or image read fails the tick for an operator, and an unanswered
- * configuration or health read pauses the withdrawal. It leaves an operator 10 minutes before Runpod deletes
- * the result of a chunk that finished as the outage began.
+ * configuration or health read pauses the withdrawal. It leaves an operator at most 10 minutes before Runpod
+ * deletes the result of a chunk that finished as the outage began: less, or none, for a chunk that waited before
+ * it ran, since Runpod also deletes a job RUNPOD_JOB_TTL_MS after its submission.
  */
 export const PROVIDER_OUTAGE_LIMIT_MS = RUNPOD_RESULT_RETENTION_MS - 10 * 60_000;
 /** Wait before the next tick after the endpoint had no room for another job. */
