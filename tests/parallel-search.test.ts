@@ -70,7 +70,7 @@ import { store, MemoryStore, Conflict, WriteOutcomeUnknown } from "../server/sto
 import type { Job, ProviderSubmissionIdentity, SearchSlot } from "../src/lib/model";
 import { pqbWorkerStage, trialsPerNonce, workRange } from "../server/pqb-search";
 import { unrankSubset } from "../src/pqb-core/grind";
-import { ProviderJobPending, UnreadableOutput } from "../server/compute";
+import { ProviderJobPending, ProviderUnavailable, UnreadableOutput } from "../server/compute";
 import { gpuSpendLimits, gpuSpendSchema, SUBMISSION_RESERVATION_SECONDS } from "../server/gpu-spend";
 import {
   GRINDER_IMAGE_CHANGED,
@@ -83,6 +83,7 @@ import {
   REVIEW,
   METER_NEEDS_MS,
   CANCEL_NEEDS_MS,
+  PROVIDER_OUTAGE_LIMIT_MS,
   PROVIDER_UNCONFIRMED,
   RETIRED_PROVIDER,
   SOLVER_NOT_SERVED,
@@ -317,16 +318,48 @@ it("an unknown POST outcome pauses the withdrawal without polling or sending any
   expect(mocks.status).not.toHaveBeenCalled();
 });
 
+const operatorAlerts = (log: { mock: { calls: unknown[][] } }) =>
+  log.mock.calls.map(([line]) => JSON.parse(String(line))).filter((line) => line.operatorNeeded);
+
+it("alerts an operator when the owner pauses a withdrawal whose POST failed before the next tick does", async () => {
+  await seed();
+  mocks.parallelism = 1;
+  mocks.run.mockImplementationOnce(async () => { throw new Error("SubmissionOutcomeUnknown"); });
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  const next = await handler(event);
+  expect(operatorAlerts(log)).toEqual([]);
+  // What POST /api/jobs/:id/pause writes.
+  const row = (await store.get(pk, sk))!, job = row.job as Job;
+  applyWithdrawal(job, { type: "owner_pause", unknownNow: true });
+  await store.put({ ...row, version: row.version + 1, job }, row.version);
+  expect(await handler(next)).toMatchObject({ done: true });
+  expect(operatorAlerts(log)).toEqual([{ severity: "ERROR", operatorNeeded: { jobId: "test-job", reason: "reconcile_required" } }]);
+  expect(mocks.run).toHaveBeenCalledOnce();
+  log.mockRestore();
+});
+
 it("a POST that throws leaves its slot unknown and it is never resubmitted", async () => {
   await seed();
   mocks.run
     .mockImplementationOnce(async () => ({ id: "compute-0" }))
     .mockImplementationOnce(async () => { throw new Error("SubmissionOutcomeUnknown"); });
-  await expect(handler(event)).rejects.toThrow();
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  // The tick ends normally, so the next one can pause the withdrawal and stop its other chunk.
+  expect(await handler(event)).toMatchObject({ done: false });
+  expect(log.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
+    { runpod: "submission_unconfirmed", error: "SubmissionOutcomeUnknown", requestToken: expect.any(String) }]);
+  log.mockClear();
   let job = await saved();
   expect(job.parallelSlots!.map((s) => [s.attempt, s.runpodId ?? null])).toEqual([[0, "compute-0"], [1, null]]);
   expect(job.gpuBudgetReservedSeconds).toBe(2 * UNIT);
-  await handler(event);
+  const paused = await handler(event);
+  expect(paused).toMatchObject({ done: false });
+  // The operator is alerted once, by job and reason, never by owner.
+  expect(operatorAlerts(log)).toEqual([{ severity: "ERROR", operatorNeeded: { jobId: "test-job", reason: "reconcile_required" } }]);
+  await handler(paused);
+  expect(mocks.cancel.mock.calls.map((c) => c[0])).toEqual(["compute-0"]);
+  expect(operatorAlerts(log)).toHaveLength(1);
+  log.mockRestore();
   job = await saved();
   expect(job.status).toBe("paused");
   expect(job.error).toContain("Submission outcome unknown");
@@ -851,6 +884,222 @@ describe("provider configuration reads", () => {
   });
 });
 
+describe("a provider that doesn't answer", () => {
+  type Tick = import("../server/search-network").SearchEvent & { done?: boolean };
+  const tick = async (input: Tick) => (await handler(input)) as Tick;
+  const down = (name = "ProviderStatusUnavailable") => (): never => { throw new ProviderUnavailable(name); };
+  let log: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-12-01T12:00:00.000Z") });
+    log = vi.spyOn(console, "error").mockImplementation(() => {});
+    mocks.cancel.mockReset();
+  });
+  afterEach(() => { vi.useRealTimers(); mocks.cancel.mockReset(); vi.restoreAllMocks(); });
+
+  it("keeps a chunk whose status read goes unanswered, credits the others, sends nothing, and goes on once it answers", async () => {
+    await seed({ status: "searching", parallelSlots: [slot(0), slot(1)] });
+    states.c1 = output("pinning", 1);
+    const status = mocks.status.getMockImplementation()!;
+    mocks.status.mockImplementation(async (id: string, ...rest: unknown[]) =>
+      id === "c0" ? down()() : status(id, ...rest));
+    const waiting = await tick(event);
+    expect(waiting).toMatchObject({ done: false, waitSeconds: 15, providerUnavailableSince: "2026-12-01T12:00:00.000Z" });
+    expect(await saved()).toMatchObject({ status: "searching", completedAttempts: [1], parallelSlots: [slot(0)] });
+    expect((await saved()).error).toBeUndefined();
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    expect(log.mock.calls).toEqual([[JSON.stringify({ coordinator: "provider_unavailable",
+      error: "ProviderStatusUnavailable", since: "2026-12-01T12:00:00.000Z" })]]);
+    // The start of the outage is kept while it lasts.
+    vi.setSystemTime(Date.now() + 60_000);
+    expect(await tick(waiting)).toMatchObject({ providerUnavailableSince: "2026-12-01T12:00:00.000Z" });
+    mocks.status.mockImplementation(status);
+    const resumed = await tick(waiting);
+    expect(resumed).toMatchObject({ done: false });
+    expect(resumed).not.toHaveProperty("providerUnavailableSince");
+    expect(mocks.run.mock.calls.map((c) => c[0].attempt)).toEqual([2, 3, 4]);
+  });
+
+  it("fails a tick for an operator once the outage has lasted PROVIDER_OUTAGE_LIMIT_MS, with its progress saved", async () => {
+    await seed({ status: "searching", parallelSlots: [slot(0), slot(1)] });
+    states.c0 = down();
+    const waiting = await tick(event);
+    vi.setSystemTime(Date.now() + PROVIDER_OUTAGE_LIMIT_MS - 1);
+    await tick(waiting);
+    vi.setSystemTime(Date.now() + 1);
+    states.c1 = output("pinning", 1);
+    await expect(tick(waiting)).rejects.toThrow("ProviderStatusUnavailable");
+    expect(await saved()).toMatchObject({ status: "searching", completedAttempts: [1], parallelSlots: [slot(0)] });
+    expect(mocks.run).not.toHaveBeenCalled();
+  });
+
+  it("saves a paused drain's progress before failing for an operator", async () => {
+    await seed({ status: "paused", parallelSlots: [slot(0), slot(1)] });
+    states.c0 = down();
+    const waiting = await tick(event);
+    vi.setSystemTime(Date.now() + PROVIDER_OUTAGE_LIMIT_MS);
+    states.c1 = output("pinning", 1);
+    await expect(tick(waiting)).rejects.toThrow("ProviderStatusUnavailable");
+    expect(await saved()).toMatchObject({ status: "paused", completedAttempts: [1], parallelSlots: [slot(0)] });
+  });
+
+  it("counts a paused drain's unanswered cancellation as an outage on its own", async () => {
+    await seed({ status: "paused", parallelSlots: [slot(0)] });
+    mocks.cancel.mockImplementation(down("ProviderCancelFailed"));
+    const waiting = await tick(event);
+    expect(waiting).toMatchObject({ done: false, waitSeconds: 15, providerUnavailableSince: "2026-12-01T12:00:00.000Z" });
+    vi.setSystemTime(Date.now() + PROVIDER_OUTAGE_LIMIT_MS);
+    await expect(tick(waiting)).rejects.toThrow("ProviderCancelFailed");
+  });
+
+  const since = "2026-12-01T11:50:00.000Z";
+  it("starts an outage after a workflow continuation that carried none", async () => {
+    await seed({ status: "searching", parallelSlots: [slot(0)] });
+    states.c0 = down();
+    expect(await tick({ ...event, providerUnavailableSince: null })).toMatchObject({ providerUnavailableSince: "2026-12-01T12:00:00.000Z" });
+  });
+
+  it("ends the outage on an answered paused drain", async () => {
+    await seed({ status: "paused", parallelSlots: [slot(0)] });
+    const drained = await tick({ ...event, providerUnavailableSince: since });
+    expect(drained).toMatchObject({ done: false });
+    expect(drained).not.toHaveProperty("providerUnavailableSince");
+  });
+
+  it("ends the outage when the provider only says a chunk's record isn't there yet", async () => {
+    await seed({ status: "paused", parallelSlots: [slot(0)] });
+    states.c0 = () => { throw new ProviderJobPending(); };
+    expect(await tick({ ...event, providerUnavailableSince: since })).not.toHaveProperty("providerUnavailableSince");
+  });
+
+  it("ends the outage on an answered configuration read", async () => {
+    await seed();
+    expect(await tick({ ...event, providerUnavailableSince: since })).not.toHaveProperty("providerUnavailableSince");
+    expect(mocks.run).toHaveBeenCalled();
+  });
+
+  it("doesn't end the outage on a tick with no time to read every chunk", async () => {
+    await seed({ status: "searching", parallelSlots: Array.from({ length: 17 }, (_, i) => slot(i)) });
+    // The 16 side-by-side reads use up the tick's reading time, so one chunk stays unread.
+    let remaining = 90_000;
+    const status = mocks.status.getMockImplementation()!;
+    mocks.status.mockImplementation(async (...args: unknown[]) => { remaining = 60_000; return status(...args); });
+    const short = await handler({ ...event, providerUnavailableSince: since }, { remainingMs: () => remaining });
+    expect(short).toMatchObject({ done: false, providerUnavailableSince: since });
+  });
+
+  it("doesn't end the outage on a tick with no time left for a finished chunk's image read", async () => {
+    await seed({ status: "searching", grinderImage: mocks.image, parallelSlots: [slot(0)] });
+    let remaining = 90_000;
+    mocks.status.mockImplementationOnce(async () => { remaining = 30_000; return output("pinning", 0); });
+    expect(await handler({ ...event, providerUnavailableSince: since }, { remainingMs: () => remaining }))
+      .toMatchObject({ done: false, providerUnavailableSince: since });
+    expect(mocks.endpointImage).not.toHaveBeenCalled();
+  });
+
+  it("doesn't end the outage on a tick with no time left to cancel a running chunk", async () => {
+    await seed({ status: "paused", parallelSlots: [slot(0)] });
+    let remaining = 90_000;
+    const status = mocks.status.getMockImplementation()!;
+    mocks.status.mockImplementation(async (...args: unknown[]) => { remaining = 20_000; return status(...args); });
+    expect(await handler({ ...event, providerUnavailableSince: since }, { remainingMs: () => remaining }))
+      .toMatchObject({ done: false, providerUnavailableSince: since });
+    expect(mocks.cancel).not.toHaveBeenCalled();
+  });
+
+  it("doesn't end the outage on a tick with no time left for the configuration read", async () => {
+    await seed({ status: "searching", parallelSlots: [slot(0)] });
+    let remaining = 90_000;
+    const status = mocks.status.getMockImplementation()!;
+    mocks.status.mockImplementation(async (...args: unknown[]) => { remaining = 50_000; return status(...args); });
+    expect(await handler({ ...event, providerUnavailableSince: since }, { remainingMs: () => remaining }))
+      .toMatchObject({ done: false, providerUnavailableSince: since });
+    expect(mocks.confirm).not.toHaveBeenCalled();
+  });
+
+  it("doesn't end the outage on a tick with no time left for the chain check, which reads no configuration", async () => {
+    await seed({ status: "searching", parallelSlots: [slot(0)] });
+    expect(await handler({ ...event, providerUnavailableSince: since }, { remainingMs: () => 83_500 }))
+      .toMatchObject({ done: false, providerUnavailableSince: since });
+    expect(mocks.status).toHaveBeenCalled();
+    expect(mocks.confirm).not.toHaveBeenCalled();
+  });
+
+  it("ends the outage on a tick the provider only rate limits", async () => {
+    await seed({ status: "searching", parallelSlots: [slot(0)] });
+    states.c0 = down();
+    const waiting = await tick(event);
+    states.c0 = () => { throw new ProviderRateLimited(); };
+    const limited = await tick(waiting);
+    expect(limited).not.toHaveProperty("providerUnavailableSince");
+    vi.setSystemTime(Date.now() + PROVIDER_OUTAGE_LIMIT_MS);
+    states.c0 = down();
+    expect(await tick(limited)).toMatchObject({ done: false, providerUnavailableSince: new Date().toISOString() });
+  });
+
+  it("fails for an operator when a finished result's image read stays refused, crediting nothing", async () => {
+    await seed({ status: "searching", grinderImage: mocks.image, parallelSlots: [slot(0)] });
+    states.c0 = output("pinning", 0);
+    mocks.endpointImage.mockImplementation(async () => { throw new Error("ProviderImageUnconfirmed"); });
+    const waiting = await tick(event);
+    expect(waiting).toMatchObject({ done: false, waitSeconds: 15, providerUnavailableSince: expect.any(String) });
+    vi.setSystemTime(Date.now() + PROVIDER_OUTAGE_LIMIT_MS);
+    await expect(tick(waiting)).rejects.toThrow("ProviderImageUnconfirmed");
+    expect(await saved()).toMatchObject({ status: "searching", completedAttempts: [], parallelSlots: [{ attempt: 0 }] });
+    expect(mocks.run).not.toHaveBeenCalled();
+  });
+
+  it("keeps draining a paused withdrawal through unanswered reads and cancellations", async () => {
+    await seed({ status: "paused", parallelSlots: [slot(0), slot(1)] });
+    states.c0 = down();
+    mocks.cancel.mockImplementation(down("ProviderCancelFailed"));
+    const waiting = await tick(event);
+    expect(waiting).toMatchObject({ done: false, waitSeconds: 15, providerUnavailableSince: expect.any(String) });
+    expect((await saved()).parallelSlots).toHaveLength(2);
+    states.c0 = states.c1 = { status: "CANCELLED" };
+    expect(await tick(waiting)).toMatchObject({ done: true });
+    expect((await saved()).parallelSlots).toEqual([]);
+    vi.setSystemTime(Date.now() + PROVIDER_OUTAGE_LIMIT_MS);
+    states.c2 = down();
+    await store.delete(pk, sk, (await store.get(pk, sk))!.version);
+    await seed({ status: "paused", parallelSlots: [slot(2)] });
+    await expect(tick(waiting)).rejects.toThrow("ProviderStatusUnavailable");
+  });
+
+  it("cancels a superseded chunk again after an unanswered cancellation, and sends nothing meanwhile", async () => {
+    await seed({ status: "searching", stage: "round1", solution: pinned, parallelSlots: [slot(3)] });
+    mocks.cancel.mockImplementationOnce(down("ProviderCancelFailed"));
+    const waiting = await tick(event);
+    expect(waiting).toMatchObject({ done: false, waitSeconds: 15 });
+    expect(mocks.run).not.toHaveBeenCalled();
+    await tick(waiting);
+    expect(mocks.cancel).toHaveBeenCalledTimes(2);
+    expect(mocks.run).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(["confirm", "health"] as const)("waits, without pausing, when the %s read goes unanswered, and pauses only after the limit", async (read) => {
+    await seed();
+    mocks[read].mockImplementation(down("ProviderLimitsUnconfirmed"));
+    const waiting = await tick(event);
+    expect(waiting).toMatchObject({ done: false, waitSeconds: 15, providerUnavailableSince: expect.any(String) });
+    expect(await saved()).toMatchObject({ status: "queued", gpuBudgetReservedSeconds: 0 });
+    vi.setSystemTime(Date.now() + PROVIDER_OUTAGE_LIMIT_MS);
+    expect(await tick(waiting)).toMatchObject({ done: true });
+    expect(await saved()).toMatchObject({ status: "paused", error: PROVIDER_UNCONFIRMED, gpuBudgetReservedSeconds: 0 });
+    expect(mocks.run).not.toHaveBeenCalled();
+  });
+
+  it("leaves a completed chunk unsettled while the endpoint's image can't be read", async () => {
+    await seed({ status: "searching", parallelSlots: [slot(0)] });
+    states.c0 = output("pinning", 0);
+    mocks.endpointImage.mockImplementationOnce(down("ProviderImageUnconfirmed"));
+    const waiting = await tick(event);
+    expect(waiting).toMatchObject({ done: false, waitSeconds: 15, providerUnavailableSince: expect.any(String) });
+    expect(await saved()).toMatchObject({ attempt: 0, parallelSlots: [{ runpodId: "c0" }] });
+    expect(await tick(waiting)).not.toHaveProperty("providerUnavailableSince");
+    expect(await saved()).toMatchObject({ attempt: 1 });
+  });
+});
+
 describe("work units", () => {
   it("waits for superseded work to stop before repinning after an empty round", async () => {
     await seed({ status: "searching", stage: "round1", attempt: 70, solution: pinned,
@@ -921,7 +1170,7 @@ describe("retired provider state", () => {
   it.each(rows)("pauses %s for the operator without calling the provider or sending anything", async (_, legacy) => {
     await seed(legacy);
     const before = await saved();
-    expect(await handler(event)).toEqual({ ...event, chainReadFailures: 0, done: true });
+    expect(await handler(event)).toEqual({ ...event, chainReadFailures: 0, operatorNeeded: "operator_review_required", done: true });
     const { oneSubmissionAllowed, ...kept } = before;
     // Every slot and provider ID is kept exactly as it was recorded.
     expect(await saved()).toEqual({
@@ -1777,8 +2026,10 @@ describe("store conflict recovery", () => {
     mocks.parallelism = 1;
     await seed();
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
-    // A Conflict raised while the POST is in flight: whatever the POST did, the tick is the operator's.
-    mocks.run.mockImplementationOnce(async () => { throw aborted(); });
+    // The POST never answers and the tick's save after it is refused: the tick is the operator's.
+    mocks.run.mockImplementationOnce(async () => { throw new Error("lost response"); });
+    let sent = 0;
+    refuseJobWrites((job) => Boolean(job.parallelSlots?.length) && ++sent === 1);
     await expect(tick(event)).rejects.toBeInstanceOf(Conflict);
     expect(conflictLines(log)).toEqual([expect.objectContaining({ paidPostStarted: true, outcome: "operator" })]);
   });
@@ -2093,7 +2344,7 @@ describe("grinder image", () => {
       states.c0 = output("pinning", 0);
       mocks.endpointImage.mockRejectedValueOnce(error);
       const next = await handler(event);
-      expect(next).toMatchObject({ done: false, waitSeconds: error instanceof ProviderRateLimited ? 15 : 5 });
+      expect(next).toMatchObject({ done: false, waitSeconds: 15 });
       expect(await saved()).toMatchObject({ status: "searching", attempt: 0, parallelSlots: [{ runpodId: "c0" }] });
       expect((await saved()).grinderSha256).toBeUndefined();
       expect(mocks.cpu).not.toHaveBeenCalled();
@@ -2365,7 +2616,7 @@ describe("the endpoint's queue, shared by every withdrawal", () => {
     await seed({}, other.jobId);
     mocks.parallelism = 1;
     mocks.run.mockRejectedValueOnce(new Error("lost submit response"));
-    await expect(handler(event)).rejects.toThrow("lost submit response");
+    expect(await handler(event)).toMatchObject({ done: false });
     expect(await handler(other)).toMatchObject({ done: false, waitSeconds: 15 });
     expect(mocks.run).toHaveBeenCalledOnce();
     expect(await saved()).toMatchObject({ gpuBudgetReservedSeconds: UNIT, parallelSlots: [{ attempt: 0 }] });
@@ -2476,14 +2727,19 @@ describe("a held GPU-candidate review", () => {
     });
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     // The refused save is a Conflict with no paid POST: the next tick reads the job again.
-    expect(await handler(event)).toMatchObject({ ...event, done: false, waitSeconds: 5, conflictRetries: 1 });
+    const retried = await handler(event);
+    expect(retried).toMatchObject({ ...event, done: false, waitSeconds: 5, conflictRetries: 1 });
     expect(log.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual(expect.objectContaining({
       coordinator: "store_conflict", check: "version", rows: ["OWNER/JOB"], expected: 1, stored: 2, outcome: "retried" }));
-    log.mockRestore();
+    expect(operatorAlerts(log)).toEqual([]);
     const row = await store.get(pk, sk);
     expect(row?.job).toMatchObject({ status: "paused", reviewHeld: true, error: REVIEW,
       parallelSlots: [{ runpodId: "c0", heldForReview: true }] });
     expect(row?.gpuReviewEvidence).toMatchObject([{ candidates: [R1] }]);
+    // The next tick finds the hold and alerts the operator.
+    expect(await handler(retried)).toMatchObject({ done: true });
+    expect(operatorAlerts(log)).toEqual([{ severity: "ERROR", operatorNeeded: { jobId: "test-job", reason: "operator_review_required" } }]);
+    log.mockRestore();
     expect(mocks.run).not.toHaveBeenCalled();
   });
 

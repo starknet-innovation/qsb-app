@@ -153,7 +153,8 @@ describe("encrypted recovery", () => {
       "Unable to unlock",
     );
     const e = JSON.parse(text);
-    e.ciphertext = "AA" + e.ciphertext.slice(2);
+    // A fixed replacement would sometimes equal the random ciphertext's own start.
+    e.ciphertext = (e.ciphertext[0] === "A" ? "B" : "A") + e.ciphertext.slice(1);
     await expect(
       decryptRecovery(JSON.stringify(e), "a long test passphrase"),
     ).rejects.toThrow();

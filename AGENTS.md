@@ -29,7 +29,7 @@ These are the funds-safety invariants:
 - **Gates that can only stay false.** Instead, add one real code path behind one explicit switch.
 - **Hand-pinned self-hashes, digest literals and new duplicate copies of source files.** Derive values from the source of truth instead.
 - **Library code that nothing calls, and work on parked components.**
-- **History in docs.** Docs describe the current state: no superseded snapshots, notes about what a merged PR changed, or descriptions of removed code. History lives in git and the issues.
+- **History in docs.** Docs describe the current state: no superseded snapshots, notes about what a merged PR changed, or descriptions of removed code. History lives in git and the issues. The one exception is `sdk/CHANGELOG.md`, which lists what changed for SDK users in each release.
 
 ## Reviews and merges
 

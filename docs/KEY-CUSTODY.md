@@ -7,7 +7,7 @@ Who holds each key, passphrase and credential when you create a vault, deposit a
 - **The service holds no key that can spend a vault.** It can refuse or delay a withdrawal, but it can't redirect one: signatures made on your side fix the destination.
 - **You hold everything that spends.** With the web app, that is the backup file, its passphrase and the original wallet. With the SDK or CLI, it is your own custody manager and wallet. Seeds, private keys, passphrases and backups never enter the SDK or CLI.
 - **If you lose your recovery material, nobody can recover the vault.** The service has no copy.
-- **Whoever has your complete recovery material can spend the vault** without the service or the original wallet. Only the service requires that wallet; the vault script does not. An [external ECDSA policy](PQB.md#external-ecdsa-signing) (2-of-3 or MPC) adds signers a spend also needs, but only for the ECDSA key. The PQB seed stays a single-party secret, and if ECDSA is broken no quorum protects it.
+- **Whoever has your complete recovery material can spend the vault** without the service or the original wallet. Only the service requires that wallet; the vault script does not. An [external ECDSA policy](PQB.md#external-ecdsa-signing) (2-of-3 or MPC) adds signers a spend also needs, but only for the ECDSA key. The PQB seed stays a single-party secret, and if ECDSA is broken no quorum protects it ([quorum limit](PQB.md#quorum-limit)).
 - **A signed withdrawal reveals some one-time material by design.** Never use the same one-time material for a different transaction.
 
 ## Who holds what

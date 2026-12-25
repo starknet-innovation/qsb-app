@@ -58,6 +58,17 @@ export class ProviderJobPending extends Error {
     this.name = "ProviderJobPending";
   }
 }
+/**
+ * The provider didn't answer a read or a cancellation this time: the request failed or timed out, or
+ * the provider, or the store of its API key, reported a temporary failure. It decides nothing: the
+ * caller asks again on a later tick. Never the outcome of a paid submission.
+ */
+export class ProviderUnavailable extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ProviderUnavailable";
+  }
+}
 /** The endpoint's queued and running jobs, as its health read reports them. */
 export type ProviderHealth = { jobs: { inQueue: number; inProgress: number } };
 /**
@@ -74,15 +85,16 @@ export type ProviderConfirmation = {
 };
 export interface ComputeProvider {
   /**
-   * Reads and checks the provider's configuration. Throws ProviderRateLimited when the provider
-   * asks the caller to wait, and any other error when the configuration is unconfirmed.
+   * Reads and checks the provider's configuration. Throws ProviderRateLimited or
+   * ProviderUnavailable when the caller should read again later, and any other error when the
+   * configuration is unconfirmed.
    */
   confirm(): Promise<ProviderConfirmation>;
   /** Reads the endpoint's currently configured image before crediting a completed unit. */
   endpointImage(): Promise<string>;
   /**
    * The endpoint's job counts now, over every withdrawal it serves. Throws ProviderRateLimited
-   * when the provider asks the caller to wait.
+   * or ProviderUnavailable when the caller should read again later.
    */
   health(): Promise<ProviderHealth>;
   /** Returns the request ready to send under a confirmation this provider made. Sends and reads nothing. */

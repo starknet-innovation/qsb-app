@@ -3,6 +3,7 @@ import { COMPUTE_PROVIDER, type ProviderSubmissionIdentity } from "../src/lib/mo
 import {
   ProviderJobPending,
   ProviderRateLimited,
+  ProviderUnavailable,
   UnreadableOutput,
   type ChunkTiming,
   type ComputeProvider,
@@ -132,6 +133,9 @@ const healthSchema = z.object({
 
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 type Reply = { status: number; body: unknown };
+/** The error for a reply that isn't the one asked for: ProviderUnavailable for a timeout or a failure on Runpod's side. */
+const refusal = (failure: string, ...replies: Reply[]) =>
+  replies.some(({ status }) => status === 408 || status >= 500) ? new ProviderUnavailable(failure) : new Error(failure);
 
 function timing(job: z.infer<typeof jobSchema>): ChunkTiming {
   const ms = (value: unknown) =>
@@ -175,15 +179,15 @@ export class RunpodServerless implements ComputeProvider {
         key = (await this.readKey())?.trim();
       } catch {
         // A secret reader's error can name the secret; it never propagates.
-        throw new Error("ProviderCredentialUnavailable");
+        throw new ProviderUnavailable("ProviderCredentialUnavailable");
       }
       if (!key || !API_KEY.test(key)) throw new Error("ProviderCredentialUnavailable");
       return `Bearer ${key}`;
     })());
-    if (signal.aborted) throw new Error("ProviderCredentialUnavailable");
+    if (signal.aborted) throw new ProviderUnavailable("ProviderCredentialUnavailable");
     let ended: () => void = () => undefined;
     const timedOut = new Promise<never>((_, reject) => {
-      ended = () => reject(new Error("ProviderCredentialUnavailable"));
+      ended = () => reject(new ProviderUnavailable("ProviderCredentialUnavailable"));
       signal.addEventListener("abort", ended, { once: true });
     });
     try {
@@ -195,7 +199,7 @@ export class RunpodServerless implements ComputeProvider {
 
   /**
    * One HTTP exchange, never retried, within RUNPOD_REQUEST_TIMEOUT_MS including the API key's
-   * first read. `failure` names any outcome after the request is sent that isn't a JSON reply.
+   * first read. `failure` names a request that got no reply (ProviderUnavailable).
    */
   private async exchange(method: "GET" | "POST", url: string, failure: string, body?: string): Promise<Reply> {
     const deadline = new AbortController();
@@ -224,7 +228,8 @@ export class RunpodServerless implements ComputeProvider {
       return { status: response.status, body: parsed };
     } catch (error) {
       // A transport error is reduced to a fixed name: nothing of the request is quoted.
-      throw new Error(error instanceof Error && error.message === "ComputeOutputTooLarge" ? error.message : failure);
+      if (error instanceof Error && error.message === "ComputeOutputTooLarge") throw new Error(error.message);
+      throw new ProviderUnavailable(failure);
     }
   }
 
@@ -234,7 +239,7 @@ export class RunpodServerless implements ComputeProvider {
    * registry credential or volume of its own; on RTX 4090 only, one GPU per worker, scaling from
    * zero to at most the deployment's slot cap; with the deployment's execution timeout, and idle
    * and start-up timeouts no longer than the deployment allows. A rate-limited read is
-   * ProviderRateLimited: nothing is wrong, the caller reads again later.
+   * ProviderRateLimited, and one Runpod didn't answer ProviderUnavailable: the caller reads again later.
    */
   async confirm(): Promise<ProviderConfirmation> {
     const [endpointReply, catalogReply] = await Promise.all([
@@ -244,7 +249,7 @@ export class RunpodServerless implements ComputeProvider {
     if (endpointReply.status === 429 || catalogReply.status === 429) throw new ProviderRateLimited();
     const endpoint = endpointSchema.safeParse(endpointReply.body), catalog = catalogSchema.safeParse(catalogReply.body);
     if (endpointReply.status !== 200 || catalogReply.status !== 200 || !endpoint.success || !catalog.success)
-      throw new Error("ProviderLimitsUnconfirmed");
+      throw refusal("ProviderLimitsUnconfirmed", endpointReply, catalogReply);
     const e = endpoint.data;
     if (e.id !== this.endpointId) throw new Error("ProviderLimitsUnconfirmed");
     if (e.image !== this.image) throw new Error("ProviderImageUnconfirmed");
@@ -285,7 +290,7 @@ export class RunpodServerless implements ComputeProvider {
     if (reply.status === 429) throw new ProviderRateLimited();
     const endpoint = endpointSchema.pick({ id: true, image: true }).safeParse(reply.body);
     if (reply.status !== 200 || !endpoint.success || endpoint.data.id !== this.endpointId || !endpoint.data.image)
-      throw new Error("ProviderImageUnconfirmed");
+      throw refusal("ProviderImageUnconfirmed", reply);
     return endpoint.data.image;
   }
 
@@ -293,7 +298,7 @@ export class RunpodServerless implements ComputeProvider {
     const reply = await this.exchange("GET", `${JOBS}/${this.endpointId}/health`, "ProviderHealthUnavailable");
     if (reply.status === 429) throw new ProviderRateLimited();
     const health = healthSchema.safeParse(reply.body);
-    if (reply.status !== 200 || !health.success) throw new Error("ProviderHealthUnavailable");
+    if (reply.status !== 200 || !health.success) throw refusal("ProviderHealthUnavailable", reply);
     return { provider: COMPUTE_PROVIDER, endpointId: this.endpointId, ...health.data };
   }
 
@@ -318,7 +323,9 @@ export class RunpodServerless implements ComputeProvider {
       consumed = true;
       // /run has no idempotency key: one attempt, never replayed. Anything but an accepted
       // job with an ID leaves the outcome for an operator.
-      const reply = await this.exchange("POST", `${JOBS}/${this.endpointId}/run`, "SubmissionOutcomeUnknown", body);
+      const reply = await this.exchange("POST", `${JOBS}/${this.endpointId}/run`, "SubmissionOutcomeUnknown", body)
+        // Only reads and cancellations may be asked again: no failure of this POST is ProviderUnavailable.
+        .catch((error: Error) => { throw new Error(error.message); });
       const accepted = z.object({ id: z.string().regex(JOB_ID) }).safeParse(reply.body);
       if (reply.status === 200 && accepted.success) return { id: accepted.data.id };
       // The status is what an operator's rejected-before-acceptance decision records.
@@ -334,7 +341,7 @@ export class RunpodServerless implements ComputeProvider {
    * or running (`runpodSettledAfterMs` of its recorded identity) and the result retention after
    * that has run out, and the endpoint itself still answers. Before that, from its submission on,
    * it is ProviderJobPending: never a stop, read again later. Without a usable past submission
-   * time it is an error.
+   * time it is an error. A read Runpod didn't answer is ProviderUnavailable: it says nothing of the job.
    */
   async status(id: string, identity: ProviderSubmissionIdentity | undefined, submittedAt?: string): Promise<ComputeStatus> {
     // A missing ID must not read as the job named "undefined": that job is unknown, and would expire.
@@ -350,7 +357,7 @@ export class RunpodServerless implements ComputeProvider {
       return { id, status: "TIMED_OUT", expired: true };
     }
     const job = jobSchema.safeParse(reply.body);
-    if (reply.status !== 200 || !job.success) throw new Error("ProviderStatusUnavailable");
+    if (reply.status !== 200 || !job.success) throw refusal("ProviderStatusUnavailable", reply);
     const state = STATES.find((s) => s === job.data.status);
     if (job.data.id !== id) throw new Error("ProviderJobIdentityMismatch");
     if (!state) throw new Error("ProviderStatusInvalid");
@@ -376,6 +383,6 @@ export class RunpodServerless implements ComputeProvider {
     const reply = await this.exchange("POST", `${JOBS}/${this.endpointId}/cancel/${id}`, "ProviderCancelFailed");
     if (reply.status === 429) throw new ProviderRateLimited();
     // A job that is already gone needs no cancellation.
-    if (reply.status !== 200 && reply.status !== 404) throw new Error("ProviderCancelFailed");
+    if (reply.status !== 200 && reply.status !== 404) throw refusal("ProviderCancelFailed", reply);
   }
 }

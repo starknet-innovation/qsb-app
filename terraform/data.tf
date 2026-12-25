@@ -306,5 +306,7 @@ resource "terraform_data" "deploy_settings" {
     google_monitoring_alert_policy.workflow_failures,
     google_logging_metric.stray_payments,
     google_monitoring_alert_policy.stray_payments,
+    google_logging_metric.operator_needed,
+    google_monitoring_alert_policy.operator_needed,
   ]
 }
