@@ -10,7 +10,7 @@ For new SDK and CLI vaults, [external ECDSA signing](docs/PQB.md#external-ecdsa-
 
 - `src/`: React application: encrypted local backups, wallet integration, and staged signing and recovery flows.
 - `server/`: the API (`server/app.ts`), the Workflows coordinator (a Cloud Run service), Firestore storage, chain and miner clients, and the exact-submit checks.
-- [SDK examples](examples/sdk/README.md) include a runnable offline reference wallet, provider line counts and a live read-only rate query. Run `npm ci` and `npm run demo:sdk` with Node.js 22.13+.
+- [SDK examples](examples/sdk/README.md) include a runnable offline reference wallet with seed-derived, native 2-of-3 and MPC-shaped vaults, provider line counts and a live read-only rate query. Run `npm ci` and `npm run demo:sdk` with Node.js 22.13+.
 - [`sdk/`](sdk/README.md): TypeScript SDK and `qsb` CLI for the same API. Key material, recovery storage, signing and credential management are supplied by external caller-owned providers.
 - `src/pqb-core/`: the pinned MIT PQB generator and CPU reference; [PQB support](docs/PQB.md) describes custody, stages, completed-work accounting and release requirements.
 - [`worker/gpu/`](worker/gpu/README.md): the GPU worker image, upstream's PQB grinder behind a Runpod serverless handler, built by `.github/workflows/grinder-image.yml` ([app / grinder boundary](docs/GRINDER.md)).

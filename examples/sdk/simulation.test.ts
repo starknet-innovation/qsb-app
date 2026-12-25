@@ -1,4 +1,7 @@
 import { expect, it, vi } from "vitest";
+import { hex } from "@scure/base";
+import { Script, Transaction } from "@scure/btc-signer";
+import { mpcStandIn, nativeQuorum } from "./cosigners";
 import { journal } from "./journal";
 import { pending } from "./pending";
 import { login } from "./credentials";
@@ -13,13 +16,28 @@ vi.mock("../../sdk/public-runtime", async (load) => {
 });
 vi.mock("../../src/lib/pqb", async (load) => {
   const real = await load<typeof import("../../src/lib/pqb")>();
-  return { ...real, assemblePqb: async (...args: Parameters<typeof real.assemblePqb>) => {
+  const { verifyPolicySignatures } = await import("../../src/pqb-core/policy");
+  const { legacySighashAll } = await import("../../src/pqb-core/tx");
+  return { ...real, assemblePqb: async (...[state, m, hit, signatures]: Parameters<typeof real.assemblePqb>) => {
+    // Imported on call: the fixture itself imports this mocked module.
     const { localQsb } = await import("../../tests/sdk-fixture");
-    return localQsb().qsb.assembleQsb(...args);
+    const { policy } = JSON.parse(state);
+    const placeholder = await localQsb().qsb.assembleQsb(state, m, hit);
+    if (!policy) return placeholder;
+    verifyPolicySignatures(policy, legacySighashAll(real.pqbTransaction(m, hit.sequence, hit.locktime), 0,
+      hex.decode(real.adoptPqb(state).scriptHex)), signatures!);
+    // Real co-signatures in the layout the service checks, still without a PQB witness.
+    const pushes = signatures!.map(s => hex.decode(s));
+    const tx = Transaction.fromRaw(hex.decode(placeholder), { allowUnknownInputs: true, allowUnknownOutputs: true });
+    tx.updateInput(0, { finalScriptSig: Script.encode(policy.kind === "native"
+      ? ["OP_0", ...pushes] : [...pushes, hex.decode(policy.groupKey)]) }, true);
+    return hex.encode(tx.toBytes(true, false));
   } };
 });
 
-it("simulates withdrawal review and submission with a placeholder witness", async () => {
+it.each([
+  ["seed-derived", undefined], ["native 2-of-3", nativeQuorum()], ["MPC group key", mpcStandIn()],
+] as const)("simulates withdrawal review and submission with a placeholder witness: %s", async (_name, cosigners) => {
   const submissions = await scenario(async ({ app, jobId, destination, outputValue, fee }) => {
     await expect(app.withdraw(jobId, () => false)).rejects.toThrow("not approved");
     let txid = "";
@@ -30,8 +48,19 @@ it("simulates withdrawal review and submission with a placeholder witness", asyn
     });
     expect(result).toEqual({ txid, status: "submitted" });
     console.log("Simulated approval and local submission passed. Placeholder witness, no GPU or broadcast.");
-  });
+  }, cosigners);
   expect(submissions).toBe(2);
+});
+
+it("refuses to co-sign a digest that differs from the approved transaction", async () => {
+  const cosigners = nativeQuorum(), sign = vi.spyOn(cosigners, "sign");
+  await scenario(async ({ app, custody, jobId }) => {
+    const authorize = custody.authorizeWithdrawal;
+    vi.spyOn(custody, "authorizeWithdrawal").mockImplementation(request =>
+      authorize({ ...request, pqbCosign: { ...request.pqbCosign!, sighashAll: "00".repeat(32) } }));
+    await expect(app.withdraw(jobId, () => false)).rejects.toThrow("deep-equal");
+  }, cosigners);
+  expect(sign).not.toHaveBeenCalled();
 });
 
 it("refuses a second pending deposit and keeps the original bytes", async () => {

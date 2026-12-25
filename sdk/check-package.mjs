@@ -22,7 +22,7 @@ try {
   const [packed] = JSON.parse(run("npm", ["pack", "--json", "--pack-destination", work, "-w", name], { cwd: root }));
   const files = packed.files.map((f) => f.path).sort();
   const manifest = JSON.parse(readFileSync(path.join(root, "public", "qsb", "manifest.json"), "utf8"));
-  const required = ["package.json", "README.md", "LICENSE", "dist/index.js", "dist/cli.js", "dist/types/sdk/index.d.ts",
+  const required = ["package.json", "README.md", "CHANGELOG.md", "LICENSE", "dist/index.js", "dist/cli.js", "dist/types/sdk/index.d.ts",
     "public/pqb/LICENSE", "public/pqb/THIRD_PARTY_NOTICES.md", "public/pqb/provenance.json",
     "public/qsb/manifest.json", "public/qsb/LICENSE", ...Object.keys(manifest).map((f) => `public/qsb/${f}`)];
   for (const file of required) if (!files.includes(file)) fail(`the tarball lacks ${file}`);

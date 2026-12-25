@@ -5,12 +5,13 @@ import type { AuthorizationStore, ExternalCustody, VaultDescriptor } from "@star
 import { adoptPqb, assemblePqb, generatePqb, pqbTransaction } from "../../src/lib/pqb";
 import { canonicalManifest } from "../../src/lib/model";
 import { outputScript } from "../../src/lib/transactions";
-import { serializeTx } from "../../src/pqb-core/tx";
+import { legacySighashAll, serializeTx } from "../../src/pqb-core/tx";
+import type { Cosigners } from "./cosigners";
 
 type Approval = { txid: string; amount: bigint; destination: string; fee: bigint };
 
-export async function createVault(store: AuthorizationStore, approve: () => Approval) {
-  const { stateJson, ...fields } = generatePqb();
+export async function createVault(store: AuthorizationStore, approve: () => Approval, cosigners?: Cosigners) {
+  const { stateJson, ...fields } = generatePqb(cosigners?.policy);
   const descriptor: VaultDescriptor = { config: "PQB", ...fields };
   const id = "manager:" + fields.scriptHash;
   // Disposable simulation. A real manager must retain this key independently of the backup.
@@ -34,7 +35,7 @@ export async function createVault(store: AuthorizationStore, approve: () => Appr
     async confirmVault(vault) {
       await recover(vault);
     },
-    async authorizeWithdrawal({ vault, solved, transaction, fundingPreviousTxHex }) {
+    async authorizeWithdrawal({ vault, solved, transaction, fundingPreviousTxHex, pqbCosign }) {
       const state = await recover(vault);
       const m = canonicalManifest(solved.manifest);
       const expected = approve();
@@ -52,11 +53,14 @@ export async function createVault(store: AuthorizationStore, approve: () => Appr
       const { solution } = solved;
       const template = pqbTransaction(m, solution.sequence, solution.locktime);
       assert.equal(transaction, hex.encode(serializeTx(template)));
+      // Rebuild the co-signing digest from the approved transaction. Never sign the supplied one unchecked.
+      const digest = legacySighashAll(template, 0, hex.decode(fields.scriptHex));
+      assert.deepEqual(pqbCosign, cosigners && { policy: cosigners.policy, sighashAll: hex.encode(digest) });
       await store.claim(id + ":intent", JSON.stringify(m));
       await store.claim(id + ":assembly", JSON.stringify({ transaction, solution }));
       const saved = await store.get(id + ":raw");
       if (saved) return saved;
-      const raw = await assemblePqb(state, m, solution);
+      const raw = await assemblePqb(state, m, solution, await cosigners?.sign(digest));
       await store.claim(id + ":raw", raw);
       return raw;
     },

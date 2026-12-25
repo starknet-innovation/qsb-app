@@ -2,19 +2,21 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { ExternalCustody } from "@starknet-innovation/qsb-sdk";
 import { world, wallet as fundedOwner, solve } from "../../tests/sdk-fixture";
 import { grinderRelease } from "../../src/lib/releases/registry.generated";
 import { fundingFeeForRate, withdrawalFeeForRate, outputScript, parseFeeRate } from "../../src/lib/transactions";
 import { wallet } from "./wallet";
 import { depositSigner } from "./signer";
 import { createVault } from "./custody";
+import type { Cosigners } from "./cosigners";
 import { login, origin } from "./credentials";
 import { journal } from "./journal";
 import { pending } from "./pending";
 
 export async function scenario(finish: (context: {
-  app: ReturnType<typeof wallet>; jobId: string; destination: string; outputValue: string; fee: string;
-}) => Promise<void>) {
+  app: ReturnType<typeof wallet>; custody: ExternalCustody; jobId: string; destination: string; outputValue: string; fee: string;
+}) => Promise<void>, cosigners?: Cosigners) {
   process.env.SOLVER_RELEASE_ID = grinderRelease.id;
   const dir = mkdtempSync(join(tmpdir(), "qsb-demo-"));
   const manager = journal(join(dir, "manager.db"));
@@ -29,12 +31,12 @@ export async function scenario(finish: (context: {
 
     const rate = parseFeeRate(feeRate);
     const destination = owner.address;
-    const payout = withdrawalFeeForRate(null, outputScript(destination).length, rate, "PQB");
-    let depositId: string | undefined;
+    let depositId: string | undefined, payout: { fee: bigint };
     const { descriptor, custody } = await createVault(manager.authorizations, () => {
       assert(depositId);
       return { txid: depositId, amount, destination, fee: payout.fee };
-    });
+    }, cosigners);
+    payout = withdrawalFeeForRate(null, outputScript(destination).length, rate, "PQB", descriptor.publicStateJson);
     const { scriptHex } = descriptor;
     const { fee } = fundingFeeForRate([value], false, scriptHex.length / 2, amount, rate);
     const signer = depositSigner(owner.privateKey, { txid: owner.fundingTxid, value, amount, scriptHex, fee });
@@ -44,7 +46,7 @@ export async function scenario(finish: (context: {
     });
     const app = connect();
     const { vault } = await app.register("Disposable demo", descriptor);
-    console.log("2. Recovered the encrypted PQB backup and registered its public descriptor.");
+    console.log("2. Recovered the encrypted PQB backup and registered its public descriptor. Co-signing: " + (cosigners?.policy.kind ?? "seed-derived key") + ".");
 
     const prepared = await app.prepareDeposit(vault.id, amount, feeRate, [{ txid: owner.fundingTxid, vout: 0 }]);
     assert.equal(BigInt(prepared.fee), fee);
@@ -69,7 +71,7 @@ export async function scenario(finish: (context: {
     console.log("4. Reopened SQLite and resumed the same local job. No GPU work requested.");
 
     await solve(local.store, owner.address, job.id);
-    await finish({ app: resumed, jobId: job.id, destination, outputValue: String(amount - payout.fee), fee: String(payout.fee) });
+    await finish({ app: resumed, custody, jobId: job.id, destination, outputValue: String(amount - payout.fee), fee: String(payout.fee) });
     return local.minerSubmissions.length;
   } finally {
     manager.db.close();
