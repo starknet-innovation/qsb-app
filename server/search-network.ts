@@ -29,8 +29,9 @@ export type SearchEvent = {
 
 /**
  * Seconds to wait after each failed network check in a row; the check after the last one pauses the
- * withdrawal. About five minutes in all: a pause cancels the running chunks and waits for the owner,
- * while waiting costs nothing, and Runpod keeps a finished chunk's result for 30 minutes.
+ * withdrawal. Five to seven minutes in all, with the checks' own time: a pause cancels the running
+ * chunks and waits for the owner, while a wait sends no new paid work, and Runpod keeps a finished
+ * chunk's result for 30 minutes.
  */
 export const CHAIN_WAITS_SECONDS = [15, 30, 60, 60, 60, 60] as const;
 
