@@ -1006,7 +1006,10 @@ describe("owner limits", () => {
     vi.stubEnv("QSB_OWNER_MAX_GPU_SECONDS", "36000");
     await seed();
     await withBudget(36000 - UNIT + 1);
-    expect(await handler(event)).toMatchObject({ done: true });
+    const paused = await handler(event);
+    expect(paused).toMatchObject({ done: true });
+    // The owner's budget isn't this withdrawal's cap: no operator is alerted.
+    expect(paused).not.toHaveProperty("operatorNeeded");
     expect(mocks.prepareRun).not.toHaveBeenCalled();
     expect(mocks.run).not.toHaveBeenCalled();
     expect(await saved()).toMatchObject({ status: "paused", error: OWNER_GPU_BUDGET_REACHED, gpuBudgetReservedSeconds: 0 });

@@ -981,6 +981,35 @@ describe("a provider that doesn't answer", () => {
     expect(short).toMatchObject({ done: false, providerUnavailableSince: since });
   });
 
+  it("doesn't end the outage on a tick with no time left for a finished chunk's image read", async () => {
+    await seed({ status: "searching", grinderImage: mocks.image, parallelSlots: [slot(0)] });
+    let remaining = 90_000;
+    mocks.status.mockImplementationOnce(async () => { remaining = 30_000; return output("pinning", 0); });
+    expect(await handler({ ...event, providerUnavailableSince: since }, { remainingMs: () => remaining }))
+      .toMatchObject({ done: false, providerUnavailableSince: since });
+    expect(mocks.endpointImage).not.toHaveBeenCalled();
+  });
+
+  it("doesn't end the outage on a tick with no time left to cancel a running chunk", async () => {
+    await seed({ status: "paused", parallelSlots: [slot(0)] });
+    let remaining = 90_000;
+    const status = mocks.status.getMockImplementation()!;
+    mocks.status.mockImplementation(async (...args: unknown[]) => { remaining = 20_000; return status(...args); });
+    expect(await handler({ ...event, providerUnavailableSince: since }, { remainingMs: () => remaining }))
+      .toMatchObject({ done: false, providerUnavailableSince: since });
+    expect(mocks.cancel).not.toHaveBeenCalled();
+  });
+
+  it("doesn't end the outage on a tick with no time left for the configuration read", async () => {
+    await seed({ status: "searching", parallelSlots: [slot(0)] });
+    let remaining = 90_000;
+    const status = mocks.status.getMockImplementation()!;
+    mocks.status.mockImplementation(async (...args: unknown[]) => { remaining = 50_000; return status(...args); });
+    expect(await handler({ ...event, providerUnavailableSince: since }, { remainingMs: () => remaining }))
+      .toMatchObject({ done: false, providerUnavailableSince: since });
+    expect(mocks.confirm).not.toHaveBeenCalled();
+  });
+
   it("ends the outage on a tick the provider only rate limits", async () => {
     await seed({ status: "searching", parallelSlots: [slot(0)] });
     states.c0 = down();

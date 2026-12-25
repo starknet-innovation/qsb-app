@@ -118,7 +118,10 @@ export async function handler(event: Event, request?: TickClock) {
     });
   }
 }
-/** A pause at the withdrawal's own GPU cap: a resume is accepted but pauses again until an operator raises the cap (server/raise-gpu-cap.ts). */
+/**
+ * A pause at the withdrawal's own GPU cap, or for GPU accounting that doesn't add up: a resume is accepted but
+ * pauses again until an operator raises the cap (server/raise-gpu-cap.ts) or repairs the accounting.
+ */
 function pausedAtGpuCap(job: Job) {
   const phase = withdrawalPhase(job);
   return phase.status === "paused" && phase.cause.kind === "gpu_limit" && !job.error?.includes(OWNER_GPU_BUDGET_REACHED);
