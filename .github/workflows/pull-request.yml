@@ -105,6 +105,7 @@ jobs:
         run: |
           npm run build -w @starknet-innovation/qsb-sdk
           node sdk/check-package.mjs
+          npm run demo:sdk
       - name: Fail if the build changed the tree
         run: |
           git status --porcelain

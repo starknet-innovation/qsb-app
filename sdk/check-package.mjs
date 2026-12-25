@@ -2,7 +2,7 @@
 // project outside this repository and use it there. Run `npm run build -w @starknet-innovation/qsb-sdk` first.
 // It publishes nothing. The install fetches the SDK's npm dependencies from the registry.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { constants, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,7 +22,7 @@ try {
   const [packed] = JSON.parse(run("npm", ["pack", "--json", "--pack-destination", work, "-w", name], { cwd: root }));
   const files = packed.files.map((f) => f.path).sort();
   const manifest = JSON.parse(readFileSync(path.join(root, "public", "qsb", "manifest.json"), "utf8"));
-  const required = ["package.json", "README.md", "dist/index.js", "dist/cli.js", "dist/types/sdk/index.d.ts",
+  const required = ["package.json", "README.md", "LICENSE", "dist/index.js", "dist/cli.js", "dist/types/sdk/index.d.ts",
     "public/pqb/LICENSE", "public/pqb/THIRD_PARTY_NOTICES.md", "public/pqb/provenance.json",
     "public/qsb/manifest.json", "public/qsb/LICENSE", ...Object.keys(manifest).map((f) => `public/qsb/${f}`)];
   for (const file of required) if (!files.includes(file)) fail(`the tarball lacks ${file}`);
@@ -102,6 +102,9 @@ try {
     void client.vaults.create({ name: "external", descriptor });
     // @ts-expect-error recovery secrets do not enter this API
     void client.vaults.create({ name: "secret", passphrase: "p", stateJson: "{}" });`);
+  const examples = ["quote.ts", "wallet.ts"];
+  for (const file of examples)
+    copyFileSync(path.join(root, "examples", "sdk", file), path.join(consumer, file));
   const consumers = {
     bundler: { module: "ESNext", moduleResolution: "Bundler", skipLibCheck: true },
     nodenext: { module: "NodeNext", moduleResolution: "NodeNext", skipLibCheck: false },
@@ -110,7 +113,7 @@ try {
     writeFileSync(path.join(consumer, `tsconfig.${label}.json`), JSON.stringify({
       compilerOptions: { target: "ES2022", lib: ["ES2022"], strict: true, noEmit: true, ...options,
         types: ["node"], typeRoots: [path.join(root, "node_modules", "@types")] },
-      files: ["use.ts"],
+      files: ["use.ts", ...examples],
     }));
     try {
       run(path.join(root, "node_modules", ".bin", "tsc"), ["-p", `tsconfig.${label}.json`], { cwd: consumer, stdio: "pipe" });
@@ -119,6 +122,7 @@ try {
     }
   }
 
+  if (process.argv[2]) copyFileSync(path.join(work, packed.filename), path.resolve(process.argv[2], packed.filename), constants.COPYFILE_EXCL);
   console.log(`SDK package check passed: ${files.length} files, ${(packed.size / 1024).toFixed(0)} KiB packed. ` +
     "Installed outside the repository, it validated a public vault in Pyodide without exposing secret APIs, ran qsb, and type-checked for " +
     "bundler and NodeNext consumers.");

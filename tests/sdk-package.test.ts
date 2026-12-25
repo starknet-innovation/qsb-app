@@ -6,10 +6,11 @@ const root = json("../package.json");
 const sdk = json("../sdk/package.json");
 
 describe("SDK workspace package", () => {
-  it("stays private until the project has a licence", () => {
-    // npm refuses to publish a private package; lift this only with a licence chosen and reviewed.
-    expect(sdk.private).toBe(true);
-    expect(sdk.license).toBeUndefined();
+  it("publishes only the MIT SDK workspace", () => {
+    expect(root.private).toBe(true);
+    expect(sdk.private).toBeUndefined();
+    expect(sdk.publishConfig.access).toBe("public");
+    expect(sdk.license).toBe("MIT");
     expect(root.workspaces).toEqual(["sdk"]);
   });
 

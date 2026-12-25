@@ -1,8 +1,16 @@
 # QSB TypeScript SDK and `qsb` CLI
 
-Research software; the npm workspace `@starknet-innovation/qsb-sdk` is private. The deployment's mainnet switches govern operations. QSB deploys on mainnet only.
+Research prerelease for Node.js 22+. Original SDK distribution code and SDK examples are MIT licensed. Bundled upstream licenses and notices are under `public/qsb` and `public/pqb`. The deployment's mainnet switches govern operations. QSB deploys on mainnet only.
 
 The SDK plans and validates public transactions and calls the service API. **All vault key material, wallet keys, recovery backups, passphrases, credential storage and durable one-time authorization live in caller-owned components outside qsb-app.** PQB seeds never enter the SDK or CLI. A signed withdrawal intentionally contains its selected HORS preimages, menu signatures and either one ECDSA co-signature and public key or two native co-signatures.
+
+Install the [GitHub prerelease](https://github.com/starknet-innovation/qsb-app/releases/tag/sdk-v0.1.0-rc.1) directly.
+
+```sh
+npm install https://github.com/starknet-innovation/qsb-app/releases/download/sdk-v0.1.0-rc.1/starknet-innovation-qsb-sdk-0.1.0-rc.1.tgz
+```
+
+[Run the reference wallet](https://github.com/starknet-innovation/qsb-app/tree/sdk-v0.1.0-rc.1/examples/sdk) from the source checkout. The demo uses disposable local providers. No private-key signer or demo wallet ships inside the SDK package.
 
 ## External providers
 
@@ -102,6 +110,6 @@ The adapter responds with exactly `{"result": value}` and exits zero. Nonzero ex
 
 The public SDK has no `login()`, `token`, `apiKey`, `qsb`, backup or passphrase options. Move those responsibilities into the external providers. A vault already authorized through a backup-based client must have its existing intent and assembly bindings migrated to the shared external journal before use; never start it with an empty journal. Recovery verification and migration belong to the external manager.
 
-Build with `npm run build -w @starknet-innovation/qsb-sdk`; run `node sdk/check-package.mjs` to pack, install outside the repository and check consumer declarations. The package includes public Config A validation sources and PQB notices. The public JavaScript entry points expose no secret-generation, seed-import, backup-decryption or test-key APIs and do not bundle local recovery helpers. Config A ships the shared manifest-checked Python sources, including generator internals, behind a facade that only validates public state, prepares public spends and reconstructs disclosed witness material. The API is handwritten; see [API.md](../docs/API.md) for routes not wrapped by the SDK. Publishing requires a licence decision and npm scope access.
+Build with `npm run build -w @starknet-innovation/qsb-sdk`; run `node sdk/check-package.mjs` to pack, install outside the repository and check consumer declarations. The package includes public Config A validation sources and PQB notices. The public JavaScript entry points expose no secret-generation, seed-import, backup-decryption or test-key APIs and do not bundle local recovery helpers. Config A ships the shared manifest-checked Python sources, including generator internals, behind a facade that only validates public state, prepares public spends and reconstructs disclosed witness material. The API is handwritten; see [API.md](https://github.com/starknet-innovation/qsb-app/blob/sdk-v0.1.0-rc.1/docs/API.md) for routes not wrapped by the SDK. Pass an existing empty directory to `node sdk/check-package.mjs` to retain the exact tested tarball.
 
 Tests use a fake chain/miner, public synthetic material and, for orchestration flows, a public-planner double instead of an actual GPU solution. PQB public hit rejection and witness checks have separate component coverage, including seed-free replay of the archived public synthetic full solution. Config A facade coverage uses the real selected-preimage extraction and exact reconstruction with only the expensive puzzle predicate replaced; it rejects missing or altered preimages and edited scriptSig bytes. These tests are not a real solve, consensus acceptance, mainnet inclusion or an end-to-end funded withdrawal.
