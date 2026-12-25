@@ -12,6 +12,7 @@ For new SDK and CLI vaults, [external ECDSA signing](docs/PQB.md#external-ecdsa-
 
 - `src/`: React application: encrypted local backups, wallet integration, and staged signing and recovery flows.
 - `server/`: the API (`server/app.ts`), the Workflows coordinator (a Cloud Run service), Firestore storage, chain and miner clients, and the exact-submit checks.
+- [SDK examples](examples/sdk/README.md) include a runnable offline reference wallet with seed-derived, native 2-of-3 and MPC-shaped vaults, provider line counts and a live read-only rate query. Run `npm ci` and `npm run demo:sdk` with Node.js 22.13+.
 - [`sdk/`](sdk/README.md): TypeScript SDK and `qsb` CLI for the same API. Key material, recovery storage, signing and credential management are supplied by external caller-owned providers.
 - `src/pqb-core/`: the pinned MIT PQB generator and CPU reference; [PQB support](docs/PQB.md) describes custody, stages, completed-work accounting and release requirements.
 - [`worker/gpu/`](worker/gpu/README.md): the GPU worker image, upstream's PQB grinder behind a Runpod serverless handler, built by `.github/workflows/grinder-image.yml` ([app / grinder boundary](docs/GRINDER.md)).
@@ -71,6 +72,6 @@ Unit and browser tests stub the wallet, chain, miner and GPU; they don't run a G
 
 ## Licensing and provenance
 
-See [third-party notices](THIRD_PARTY_NOTICES.md). No project-wide license has been selected for original application code yet. Existing third-party licenses remain in their respective directories. Public visibility alone does not provide a broad reuse license for the original application code.
+The [MIT license](sdk/LICENSE) covers original code in the SDK distribution and [SDK examples](examples/sdk/). See [third-party notices](THIRD_PARTY_NOTICES.md). No project-wide license has been selected for original application code yet. Existing third-party licenses remain in their respective directories. Public visibility alone does not provide a broad reuse license for the original application code.
 
 Deployment settings, credentials, inventories, plans, customer data, signed transactions and wallet material are kept out of Git. The worker image contains upstream's prebuilt grinder binary; see the [third-party notices](THIRD_PARTY_NOTICES.md). The archived solver descriptor (`src/lib/releases/qsb-config-a-ranked-v2.json`) names a placeholder registry account, `000000000000`, and is not a deployable image.
