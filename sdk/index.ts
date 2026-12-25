@@ -20,6 +20,7 @@ export { SERVICE_FEE_USD, type ServiceFeeQuote } from "../src/lib/service-fee";
 export type { Credentials, ExternalCustody, VaultDescriptor, WithdrawalSigningRequest, CreateWithdrawal } from "./custody";
 export { publicApi } from "./client";
 export type { Signer } from "./signer";
+export { QsbExit, exitWithdrawalSchema, type ExitProblem, type ExitStage, type ExitTerms, type ExitWithdrawal } from "./exit";
 export { QsbError, qsbErrorCodes, type QsbErrorCode, type QsbErrorDetails } from "./errors";
 
 export { publicRuntime } from "./public-runtime";
