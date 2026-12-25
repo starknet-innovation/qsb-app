@@ -22,6 +22,7 @@ describe("SDK workspace package", () => {
       const versions = [...text(file).matchAll(/sdk-v(\d+\.\d+\.\d+(?:-[a-z]+\.\d+)?)/g)].map(m => m[1]);
       expect(new Set(versions)).toEqual(new Set([sdk.version]));
     }
+    expect(text("../sdk/README.md")).toContain(`/sdk-v${sdk.version}/starknet-innovation-qsb-sdk-${sdk.version}.tgz\n`);
     // npm shows this README outside the repository, where a relative link leads nowhere.
     expect(text("../sdk/README.md")).not.toMatch(/\]\(\.\.?\//);
   });
