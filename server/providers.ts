@@ -113,6 +113,8 @@ export class MinerHttpError extends Error {
 }
 /** The miner definitively refused a submission (HTTP 400, status "error"); nothing was accepted. */
 export class MinerRejection extends Error {}
+/** How long the rates read reuses one miner credential. */
+const RATES_CREDENTIAL_MS = 60_000;
 export class Slipstream {
   constructor(
     private base = minerBase,
@@ -176,8 +178,27 @@ export class Slipstream {
       return response.json();
     });
   }
+  /**
+   * The rates read is anonymous on the API, so it reuses one credential for RATES_CREDENTIAL_MS rather
+   * than read the secret on every call. A failed read isn't kept. Every other request reads it afresh,
+   * and the quote itself is never reused.
+   */
+  private ratesCredential?: { at: number; value: Promise<MinerCredential> };
   async rates() {
-    return slipstreamRatesSchema.parse(await this.request("/api/rates"));
+    const now = Date.now();
+    if (!this.ratesCredential || now - this.ratesCredential.at >= RATES_CREDENTIAL_MS) {
+      const entry = { at: now, value: this.credential() };
+      this.ratesCredential = entry;
+      entry.value.catch(() => { if (this.ratesCredential === entry) this.ratesCredential = undefined; });
+    }
+    const entry = this.ratesCredential;
+    try {
+      return slipstreamRatesSchema.parse(await this.request("/api/rates", undefined, await entry.value));
+    } catch (error) {
+      // A refused credential, after a rotation say, is read again on the next call.
+      if (error instanceof MinerAuthenticationError && this.ratesCredential === entry) this.ratesCredential = undefined;
+      throw error;
+    }
   }
   async status(id: string, credential?: MinerCredential) {
     minerTxid.parse(id);

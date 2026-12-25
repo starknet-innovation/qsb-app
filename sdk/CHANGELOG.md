@@ -10,6 +10,7 @@ Changes to `@starknet-innovation/qsb-sdk` and the `qsb` CLI. Releases are GitHub
 - `withdrawals.feeStatus(jobId)` and `qsb withdraw fee` compare a withdrawal's fixed fee rate with the miner's minimum.
 - `account.requireSignedWithdrawals(required)`, `account.signedWithdrawals()` and `qsb account signed-withdrawals [--require on|off]`: an owner can require their wallet's BIP-322 signature on each new withdrawal, so a session or API key alone can't create one. `Signer.signMessage` (agent operation `wallet.signMessage`) is optional and used only then. `withdrawals.create` signs when the service asks. It needs a service with `/account/signed-withdrawals`.
 - `QsbError` with stable codes (`qsbErrorCodes`) for fee, resume, cancel and submission outcomes.
+- `qsb deposit prepare --service-fee-address <address>` refuses a service-fee quote that pays any other address, as `serviceFee.address` already does in the SDK.
 - `QsbExit` and `qsb exit start|problem|hits|restart|assemble` finish a PQB withdrawal without the hosted service, on your own GPU and miner connection ([guide](https://github.com/starknet-innovation/qsb-app/blob/main/docs/EXIT-ROUTE.md)). Its own error codes start with `exit_`. `exit.start` takes the deposit from the journal's deposit record when there is one, and refuses another `deposit`, or a saved intent with another deposit (`funding_mismatch`).
 
 ### Changed
@@ -18,6 +19,7 @@ Changes to `@starknet-innovation/qsb-sdk` and the `qsb` CLI. Releases are GitHub
 - **Breaking for authorization stores that check key shapes, and custody managers that read the intent key:** cancelling and replacing an intent uses new keys, `qsb-intent:mainnet:<scriptHash>:cancelled`, then `…:1`, `…:1:cancelled` and so on. The current intent is the last one without a `:cancelled` record. The assembly key is unchanged: a vault still authorizes one transaction. Upgrade every process that shares the store before cancelling: an older SDK refuses a replaced intent.
 - `withdrawals.create` with the vault id alone returns a withdrawal the service already has, even if the fee minimum or solver release has changed since.
 - `withdrawals.submit` checks the miner's minimum again after approval.
+- The CLI writes control, invisible and direction-changing characters in what it prints as `\uXXXX` escapes, so text from the service can't change what the terminal shows. JSON output keeps the same value. Nothing changes for custodians upgrading.
 - `vaults.list()` reads `GET /vaults` a page at a time (`?limit=50&after=…`), and always returns `resendable`, `noDeposit` and `strayPayments`. Calls that need one vault read only that one (`?id=…`). An older server ignores these parameters and still works.
 
 ## 0.1.0-rc.2
