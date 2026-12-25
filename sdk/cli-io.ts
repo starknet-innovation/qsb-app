@@ -17,6 +17,16 @@ export type CliIo = {
   fetch?: typeof fetch;
 };
 
+/**
+ * Text with every character a terminal could act on written as a \\uXXXX escape: C0 controls other than
+ * newline, DEL, C1 controls, and the invisible and direction-changing format characters (Cf, U+2028,
+ * U+2029). JSON output stays valid JSON with the same value.
+ */
+export function terminalSafe(text: string): string {
+  return text.replace(/(?!\n)[\u0000-\u001f\u007f-\u009f\u2028\u2029\p{Cf}]/gu,
+    // An astral character is written as its two UTF-16 escapes, as JSON spells it.
+    (ch) => Array.from({ length: ch.length }, (_, i) => `\\u${ch.charCodeAt(i).toString(16).padStart(4, "0")}`).join(""));
+}
 /** Only the diagnostic is printed; paths and file contents stay out of errors shown by the CLI. */
 export class UsageError extends Error {
   constructor(message: string, readonly diagnostic = message) { super(message); }

@@ -455,7 +455,7 @@ It reads the vault rows with one query and creates only `SCRIPT#` rows. Its repo
 
 ## Service fee
 
-The optional USD 200 service fee is the user's choice. The webapp offers it as a checkbox on the deposit, and the SDK and CLI as `serviceFee: { maxSats }` and `--service-fee <max sats>`. The deposit then pays it as output 1. Nothing enforces it: an unpaid fee changes nothing, and nothing records whether a vault's deposit paid it. The fee address is the Cloud KMS key's P2WPKH address, the same for every payment, so payments to it are public and linkable on chain. The price is Coinbase's BTC-USD spot price, which each API instance reuses for a minute after a successful read; if Coinbase is down, `GET /v1/service-fee` answers 503 and the webapp offers to deposit without the fee.
+The optional USD 200 service fee is the user's choice. The webapp offers it as a checkbox on the deposit, and the SDK and CLI as `serviceFee: { maxSats, address? }` and `--service-fee <max sats> [--service-fee-address <address>]`; the address, when given, pins the fee address. The deposit then pays it as output 1. Nothing enforces it: an unpaid fee changes nothing, and nothing records whether a vault's deposit paid it. The fee address is the Cloud KMS key's P2WPKH address, the same for every payment, so payments to it are public and linkable on chain. The price is Coinbase's BTC-USD spot price, which each API instance reuses for a minute after a successful read; if Coinbase is down, `GET /v1/service-fee` answers 503 and the webapp offers to deposit without the fee.
 
 **Turn it on or off.** See [terraform/README.md](../../terraform/README.md#service-fee-key): a project owner creates the key, then `service_fee_enabled` adds its public key to the API.
 

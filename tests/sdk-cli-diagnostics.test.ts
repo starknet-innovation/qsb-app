@@ -76,3 +76,22 @@ it("describes a withdrawal without a helper as the vault's only input, for every
   expect(text).not.toMatch(/helper is required/i);
   expect(fetcher).not.toHaveBeenCalled();
 });
+it("escapes characters a terminal could act on in what the service returns, keeping the JSON value", async () => {
+  const { io } = setup();
+  const stdout = { text: "" }; (io.stdout as PassThrough).on("data", c => stdout.text += c);
+  const config = { note: "a\u001b[2Jb\u009bc\u202ed\u{E0041}e" };
+  io.fetch = vi.fn(async () => new Response(JSON.stringify(config))) as typeof fetch;
+  expect(await runCli(["config"], io)).toBe(0);
+  expect(stdout.text).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202e]|\udb40/);
+  expect(JSON.parse(stdout.text)).toEqual(config);
+});
+it("refuses a service-fee address pin without a service-fee limit, before any request", async () => {
+  const { io, output, fetcher } = setup();
+  expect(await runCli(["deposit", "prepare", crypto.randomUUID(), "--amount", "0.001", "--fee-rate", "2",
+    "--utxo", `${"ab".repeat(32)}:0`, "--out", "p.json", "--service-fee-address", "bc1qexample"], io)).toBe(2);
+  expect(output.text).toContain("--service-fee-address needs --service-fee");
+  expect(await runCli(["deposit", "prepare", crypto.randomUUID(), "--amount", "0.001", "--fee-rate", "2",
+    "--utxo", `${"ab".repeat(32)}:0`, "--out", "q.json", "--service-fee", "1000", "--service-fee-address", ""], io)).toBe(2);
+  expect(output.text).toContain("--service-fee-address is empty");
+  expect(fetcher).not.toHaveBeenCalled();
+});
