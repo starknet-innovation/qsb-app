@@ -20,10 +20,10 @@ curl https://qsbvault.app/v1/config
 
 1. **Sign in.** `POST /auth/challenge` with your address, sign the returned `message` with BIP-322, and exchange the signature at `POST /auth/verify` for a session token that lasts one hour.
 2. **Register the vault.** Generate it on your side, back it up, then send its public record to `POST /vaults`.
-3. **Deposit.** Pick a confirmed output from `GET /payment-utxos`, build and sign a transaction whose output 0 pays the vault script, and send it to `POST /vaults/{id}/fund/submit`. Poll `GET /vaults/{id}/funding` until `status.confirmed` is true.
+3. **Deposit.** Pick a confirmed output from `GET /payment-utxos`, build and sign a transaction whose output 0 pays the vault script, and send it to `POST /vaults/{id}/fund/submit`. A 201 is not acceptance: read `submission`. On `uncertain`, resend the same bytes; on `rejected`, the vault is unfunded again. Otherwise poll `GET /vaults/{id}/funding` until `status.confirmed` is true.
 4. **Request the withdrawal.** `POST /jobs` with the destination, the output value and the fee. This starts the GPU search.
 5. **Wait.** Follow [events](#events-and-webhooks) or poll `GET /jobs/{id}/status` until the job is `awaiting_authorization`.
-6. **Authorize and submit.** Read `GET /jobs/{id}/solved-result`, assemble and sign locally, and send the transaction to `POST /jobs/{id}/submit`. Submit once; then poll `GET /jobs/{id}/status` until it is `confirmed`.
+6. **Authorize and submit.** Read `GET /jobs/{id}/solved-result`, assemble and sign locally, and send the transaction to `POST /jobs/{id}/submit`. Then poll `GET /jobs/{id}/status` until it is `confirmed`. If the submission fails or its outcome is `uncertain`, follow [the retry rule](#errors).
 
 ## Request headers
 
@@ -47,7 +47,7 @@ Every error the API returns has a JSON body with a message and a code:
 - A code isn't tied to one HTTP status. For example, `vault_not_found` is a 404 from the vault routes and a 409 from deposit submission.
 - Errors produced in front of the API, such as a load balancer timeout or a route that doesn't exist, have no `code` and may not be JSON.
 
-**Never treat a 502 or 503 from a submission as a refusal.** On `POST /vaults/{id}/fund/submit`, `POST /vaults/{id}/fund/resubmit` and `POST /jobs/{id}/submit`, an earlier attempt may have reached the miner. Keep the signed bytes. Resend a deposit only as those same bytes. For a withdrawal, check its status instead of submitting again. The SDK treats only these refusals as final: `submit_disabled` for a withdrawal, the owner limit codes, and `vault_script_registered` or `vault_not_served` for a deposit.
+**Never treat a 502 or 503 from a submission as a refusal.** On `POST /vaults/{id}/fund/submit`, `POST /vaults/{id}/fund/resubmit` and `POST /jobs/{id}/submit`, an earlier attempt may have reached the miner. Keep the signed bytes. Resend a deposit only as those same bytes. For a withdrawal, read `GET /jobs/{id}/status` first. If the job has a `txid`, the submission is recorded: never submit again. If it is still `awaiting_authorization` with no `txid`, nothing was sent, and you can submit the same signed bytes again. The SDK treats only these refusals as final: `submit_disabled` for a withdrawal, the owner limit codes, and `vault_script_registered` or `vault_not_served` for a deposit.
 
 When a provider behind the API fails:
 
@@ -79,15 +79,15 @@ The `ApiErrorCode` schema in [`openapi.json`](api/openapi.json) gives each code'
 
 ## Per-owner limits
 
-A deployment can limit what one owner, the signed-in wallet address, may do. `GET /config` reports the limits as `ownerLimits`: whether there is an allowlist and whether you are on it, `maxActiveJobs` and `maxGpuSeconds`. A null value means no limit. A refusal writes nothing and starts nothing.
+A deployment can limit what one owner, the signed-in wallet address, may do. `GET /config` reports the limits as `ownerLimits`: whether there is an allowlist and whether you are on it, `maxActiveJobs` and `maxGpuSeconds`. Null for either of those two means no limit. `allowlisted` is null when there is no allowlist or when you sent no credential, so send yours to see your own standing. A refusal writes nothing and starts nothing.
 
-- **Allowlist.** Other owners get 403 `owner_not_allowlisted` when they register a vault, deposit, create or resume a withdrawal, or register a webhook.
+- **Allowlist.** Other owners get 403 `owner_not_allowlisted` when they register a vault, deposit, export a signed deposit (`GET /vaults/{id}/fund/signed`), create or resume a withdrawal, or register a webhook.
 - **Active withdrawals.** `maxActiveJobs` is the most withdrawals you can have queued or searching. Over it, creating or resuming one returns 429 `owner_active_withdrawal_limit`. Pausing a withdrawal frees a slot.
 - **GPU budget.** `maxGpuSeconds` covers all your withdrawals together. Once it can't cover another submission, `POST /jobs` returns 429 `owner_gpu_budget_reached`, and running withdrawals pause.
 
 If two requests race for the last slot, the loser gets 409 `state_conflict`. 503 `owner_limits_invalid` means the deployment's limits are misconfigured, and `ownerLimits` is then null: contact the service operator.
 
-Sign-in, reads, pausing and `POST /jobs/{id}/submit` always stay open, so a limit can't stop you from submitting a withdrawal that is already solved.
+Sign-in, all other reads, pausing and `POST /jobs/{id}/submit` always stay open, so a limit can't stop you from submitting a withdrawal that is already solved.
 
 ## Vault registration
 
@@ -130,7 +130,7 @@ A deployment may offer an optional, fixed USD 200 service fee, paid in BTC. Payi
 
 `GET /config` reports `serviceFeeAddress`, or null when no fee is offered. `GET /service-fee` returns the quote: `usd`, `btcUsd` (the Coinbase spot price), `sats`, `address` and `quotedAt`. It returns 404 `service_fee_not_offered` or 503 `service_fee_price_unavailable` when there is none.
 
-To pay it, add it to the vault's one deposit as output 1, after the vault output and before any change. Before you do, check that `address` equals the configured `serviceFeeAddress` and that `sats` is USD 200 at the quoted `btcUsd`. The SDK makes both checks and refuses a quote above your `maxSats`.
+To pay it, add it to the vault's one deposit as output 1, after the vault output and before any change. Before you do, check that `address` equals the configured `serviceFeeAddress` and that `sats` is USD 200 at the quoted `btcUsd`, rounded up to a whole satoshi. The SDK makes both checks and refuses a quote above your `maxSats`.
 
 ## Withdrawal status
 
@@ -140,9 +140,9 @@ A job's `status` is `queued`, `searching`, `paused`, `failed`, `awaiting_authori
 - `phase.cause.unknownSubmission`: a paid GPU request has no recorded outcome. Resume returns 409 `reconcile_required` until an operator settles it.
 - `phase.cause.operatorReview`, or `reviewHeld` on the job: resume returns 409 `operator_review_required` until an operator has reviewed it.
 
-In the last two cases, contact the service operator. In other cases try `POST /jobs/{id}/resume`, unless `phase.cause.kind` is `gpu_limit`: the withdrawal has reached its [GPU cap](#withdrawal-gpu-fields) and only an operator can raise it. Any resume that needs an operator first returns `operator_review_required` or `reconcile_required`.
+In the last two cases, contact the service operator. In other cases try `POST /jobs/{id}/resume`. The exception is a `phase.cause.kind` of `gpu_limit`: the withdrawal reached its [GPU cap](#withdrawal-gpu-fields), or your account its [GPU budget](#per-owner-limits), and `error` says which. A resume is accepted but the withdrawal pauses again until the operator changes the limit, so contact the operator first.
 
-`POST /jobs/{id}/submit` returns `submitted`, `confirmed`, `conflict` or `uncertain`. On `uncertain`, don't submit again and don't sign a replacement. Keep the helper input unspent, and read `GET /transactions/{txid}/status`.
+`POST /jobs/{id}/submit` returns `submitted`, `confirmed`, `conflict` or `uncertain`. On `uncertain`, don't submit again and don't sign a replacement. Keep the helper input unspent, and read `GET /transactions/{txid}/status`. `conflict` means a different transaction spent the deposit, so this one can never confirm: contact the service operator, and don't submit again or spend the helper input.
 
 ## Withdrawal GPU fields
 

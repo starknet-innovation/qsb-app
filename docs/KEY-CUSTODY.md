@@ -82,7 +82,7 @@ After signing, the web app drops its references to the decrypted material. JavaS
 
 ## What your custody manager must guarantee
 
-The service can't check any of this for you:
+The service can't guarantee any of this for you. It catches a reused seed only among the vaults registered to the same address:
 
 - **Recovery.** Prove that the exact vault can be recovered before you register it and before you fund it.
 - **One journal.** Every device that can use a vault must share one durable journal, and claims in it must be atomic. Never expire, overwrite or restore an earlier copy.
