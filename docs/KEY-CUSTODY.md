@@ -57,7 +57,7 @@ Submission can fail or stay uncertain, and acceptance by MARA is not a confirmat
 | --- | --- |
 | You | Choose the destination and fee rate, and a helper output from your wallet if you use one. The payout is the whole deposit plus the helper, minus the fee: there is no partial withdrawal. |
 | Browser | Saves a `-withdrawal` backup that binds that copy to this withdrawal. It can't bind older copies of your backup. |
-| SDK | Writes the exact intent to your shared journal before any paid work starts. A retry resumes the same intent. It replaces an intent only after the service confirms that it has no withdrawal for it and will never create one. The cancelled intent stays in the journal. |
+| SDK | Writes the exact intent to your shared journal before any paid work starts. A retry resumes the same intent. It replaces an intent only after the service confirms that it has no withdrawal for it and will never create one. The cancelled intent stays in the journal. SDK 0.1.0-rc.2 can't cancel yet ([availability](API.md#cancel-a-withdrawal-that-was-never-created)). |
 | Sent to the service | The withdrawal request: destination, amount, fee, the deposit outpoint and any helper outpoint. To cancel an intent the service has no withdrawal for, only its id. |
 | Service | Reserves those outpoints and runs the search on Runpod. Re-checks every hit on its own CPU, then returns the public solution. |
 
