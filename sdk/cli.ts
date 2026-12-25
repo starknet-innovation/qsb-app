@@ -63,8 +63,8 @@ Without the service (no API, sign-in or network call; you run the GPU search and
   --help
 
 The agent must independently approve exact transactions and durably enforce, for each vault and across
-every device, one active intent (replaced only after a recorded cancellation) and one assembly. --approve-txid bypasses the terminal approval prompt; use it only after
-your own approval gate. See sdk/README.md for the agent protocol.
+every device, one active intent (replaced only after a recorded cancellation) and one assembly.
+--approve-txid bypasses the terminal approval prompt; use it only after your own approval gate. See sdk/README.md for the agent protocol.
 `;
 const options = {
   api: { type: "string" }, "base-path": { type: "string" }, agent: { type: "string" },
