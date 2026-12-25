@@ -150,6 +150,16 @@ export type QsbClientOptions = {
 };
 
 const uuid = z.string().uuid();
+/** What `GET /vaults` answers: every vault, one, or a page of them. */
+interface VaultList {
+  vaults: PublicVault[];
+  resendable?: string[];
+  /** Vaults that take no deposit: another vault on the deployment holds their script. */
+  noDeposit?: string[];
+  strayPayments?: StrayPayments[];
+  /** On a page, the next one's cursor. */
+  next?: string | null;
+}
 function id(value: string, label: "vault" | "job"): string {
   if (!uuid.safeParse(value).success) throw new Error(`Invalid ${label} id.`);
   return value;
@@ -363,14 +373,8 @@ export class QsbClient {
   readonly vaults = {
     /** Register public material only, after the external manager confirms durable recoverability. */
     create: (input: { name: string; descriptor: VaultDescriptor }) => this.createVault(input),
-    list: () =>
-      this.session.api<{
-        vaults: PublicVault[];
-        resendable?: string[];
-        /** Vaults that take no deposit: another vault on the deployment holds their script. */
-        noDeposit?: string[];
-        strayPayments?: StrayPayments[];
-      }>("/vaults"),
+    /** Every vault of this address, read a page at a time. */
+    list: () => this.listVaults(),
   };
   readonly deposits = {
     /**
@@ -434,9 +438,27 @@ export class QsbClient {
       this.submitWithdrawal(signed, input),
   };
 
+  private async listVaults(): Promise<Omit<VaultList, "next">> {
+    const all = { vaults: [] as PublicVault[], resendable: [] as string[], noDeposit: [] as string[], strayPayments: [] as StrayPayments[] };
+    let after: string | undefined;
+    do {
+      const page: VaultList = await this.session.api(`/vaults?limit=50${after === undefined ? "" : `&after=${after}`}`);
+      all.vaults.push(...page.vaults);
+      all.resendable.push(...(page.resendable ?? []));
+      all.noDeposit.push(...(page.noDeposit ?? []));
+      all.strayPayments.push(...(page.strayPayments ?? []));
+      // Pages are in id order, so a cursor that doesn't advance would never end.
+      if (page.next != null && id(page.next, "vault") <= (after ?? "")) throw new Error("The API's vault pages don't advance.");
+      after = page.next ?? undefined;
+    } while (after !== undefined);
+    return all;
+  }
+  /** One vault's record and what the API says about it, without reading the others. */
+  private vaultRecord(vaultId: string): Promise<VaultList> {
+    return this.session.api(`/vaults?id=${id(vaultId, "vault")}`);
+  }
   private async vault(vaultId: string): Promise<PublicVault> {
-    id(vaultId, "vault");
-    const vault = (await this.vaults.list()).vaults.find((v) => v.id === vaultId);
+    const vault = (await this.vaultRecord(vaultId)).vaults.find((v) => v.id === vaultId);
     if (!vault) throw new Error("Vault not found for this address.");
     return vault;
   }
@@ -594,8 +616,7 @@ export class QsbClient {
       throw new Error("Deposits are submitted to MARA Slipstream, which is switched off right now. Nothing was prepared.");
     if (await this.pending.get(vaultId))
       throw new Error("A signed deposit for this vault is waiting for MARA. Resubmit it; do not deposit again.");
-    id(vaultId, "vault");
-    const listed = await this.vaults.list();
+    const listed = await this.vaultRecord(vaultId);
     const vault = listed.vaults.find((v) => v.id === vaultId);
     if (!vault) throw new Error("Vault not found for this address.");
     if (vault.config !== "PQB") throw new Error(`${CONFIG_A_NO_DEPOSIT} Nothing was prepared; don't pay into its script.`);

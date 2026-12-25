@@ -69,7 +69,7 @@ const offline = () =>
   });
 
 /** The only query parameters in the document. */
-const queryParameters: Record<string, string[]> = { "get /events": ["after", "limit"] };
+const queryParameters: Record<string, string[]> = { "get /events": ["after", "limit"], "get /vaults": ["id", "after", "limit"] };
 /**
  * Path parameters match the template; query parameters are exactly those listed above, all
  * optional strings; the only other parameter is the optional Idempotency-Key header.
@@ -237,7 +237,7 @@ describe("OpenAPI document", () => {
       expect(refs).toContain(`#/components/schemas/${id}`);
   });
 
-  it("refuses a query parameter anywhere but GET /events's after and limit", () => {
+  it("refuses a query parameter that isn't listed above", () => {
     const params = (method: string, path: string) =>
       (document.paths[path][method].parameters ?? []) as Json[];
     const stray = { name: "stray", in: "query", required: false, schema: { type: "string", pattern: "^x$" } };
@@ -248,6 +248,12 @@ describe("OpenAPI document", () => {
       checkParameters("get", "/events", params("get", "/events").map((p) => ({ ...p, required: true }))),
     ).toThrow();
     checkParameters("get", "/events", params("get", "/events"));
+  });
+
+  it("describes each route's page limit in its own words", () => {
+    const limit = (path: string) => (document.paths[path].get.parameters as Json[]).find((p) => p.name === "limit");
+    expect(JSON.stringify(limit("/vaults"))).toContain("Vaults per page");
+    expect(JSON.stringify(limit("/events"))).toContain("Events per page");
   });
 
   it("requires a session exactly where the server does", async () => {

@@ -13,6 +13,8 @@ export interface Store {
   put(row: Row, expected?: number, options?: { signal?: AbortSignal }): Promise<void>;
   delete(pk: string, sk: string, expected: number): Promise<void>;
   list(pk: string, prefix: string): Promise<Row[]>;
+  /** The first `limit` rows of `list`, by sort key, after the sort key `prefix + after` when given. */
+  listPage(pk: string, prefix: string, page: { after?: string; limit: number }): Promise<Row[]>;
   reservationRows(): Promise<Row[]>;
   atomicPut(writes: AtomicWrite[]): Promise<void>;
 }
@@ -212,6 +214,12 @@ export class MemoryStore implements Store {
     return [...this.rows.values()]
       .filter((r) => r.pk === pk && r.sk.startsWith(prefix))
       .map((r) => structuredClone(r));
+  }
+  async listPage(pk: string, prefix: string, { after, limit }: { after?: string; limit: number }) {
+    return (await this.list(pk, prefix))
+      .filter((row) => after === undefined || row.sk > prefix + after)
+      .sort((a, b) => (a.sk < b.sk ? -1 : 1))
+      .slice(0, limit);
   }
   async reservationRows(): Promise<Row[]> {
     return [...this.rows.values()]
@@ -450,11 +458,19 @@ export class FirestoreStore implements Store {
   }
   /** A partition's rows whose sort key starts with `prefix`, by sort key; expired rows included. Index (pk, sk). */
   async list(pk: string, prefix: string) {
+    return (await this.rows(this.prefixQuery(pk, prefix))).filter((row) => row.pk === pk && row.sk.startsWith(prefix));
+  }
+  /** Same index as `list`; reads only the page's rows. */
+  async listPage(pk: string, prefix: string, { after, limit }: { after?: string; limit: number }) {
+    return this.rows(this.prefixQuery(pk, prefix, after).limit(limit));
+  }
+  private prefixQuery(pk: string, prefix: string, after?: string): Query {
     let query: Query = this.records.where("pk", "==", pk);
     const end = prefixEnd(prefix);
-    if (prefix) query = query.where("sk", ">=", prefix);
+    if (after !== undefined) query = query.where("sk", ">", prefix + after);
+    else if (prefix) query = query.where("sk", ">=", prefix);
     if (prefix && end) query = query.where("sk", "<", end);
-    return (await this.rows(query.orderBy("sk"))).filter((row) => row.pk === pk && row.sk.startsWith(prefix));
+    return query.orderBy("sk");
   }
   /** Every outpoint reservation. Index (sk, pk). */
   async reservationRows(): Promise<Row[]> {

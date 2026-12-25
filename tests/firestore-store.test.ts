@@ -52,6 +52,17 @@ describe("Firestore record layout", () => {
     expect(Object.keys(doc(db, "WEBHOOK#a", "WEBHOOKS")!).sort()).toEqual(["body", "pk", "sk", "version", "writeId"]);
   });
 
+  it("reads one page of a prefix at a time, in sort-key order, like MemoryStore", async () => {
+    for (const store of [firestore().store, new MemoryStore()]) {
+      const row = (sk: string, pk = "OWNER#a") => ({ pk, sk, version: 0 });
+      for (const sk of ["VAULT#c", "VAULT#a", "VAULT#b", "JOB#a", "VAULU#a"]) await store.put(row(sk));
+      await store.put(row("VAULT#d", "OWNER#b"));
+      expect(await store.listPage("OWNER#a", "VAULT#", { limit: 2 })).toEqual([row("VAULT#a"), row("VAULT#b")]);
+      expect(await store.listPage("OWNER#a", "VAULT#", { after: "b", limit: 2 })).toEqual([row("VAULT#c")]);
+      expect(await store.listPage("OWNER#a", "VAULT#", { after: "c", limit: 2 })).toEqual([]);
+    }
+  });
+
   it("hides an expired row from get, as the TTL policy will delete it, but list still returns it", async () => {
     const { store } = firestore();
     const expired = { pk: "OWNER#a", sk: "IDEMPOTENCY#k", version: 0, expiresAt: Math.floor(Date.now() / 1000) - 1 };

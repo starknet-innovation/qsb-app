@@ -60,7 +60,13 @@ export type EventType = (typeof EVENT_TYPES)[number];
 export const eventType = z.enum(EVENT_TYPES);
 /** GET /api/events query parameters, as strings. */
 export const eventsCursorParam = z.string().regex(/^[A-Za-z0-9_-]{1,120}$/);
-export const eventsLimitParam = z.string().regex(/^(?:[1-9]\d?|100)$/);
+/** `limit` of a paged GET, 1 to 100. */
+export const pageLimitParam = z.string().regex(/^(?:[1-9]\d?|100)$/);
+/** GET /api/vaults query parameters, as strings. */
+export const vaultsQuery = z
+  .object({ id: z.string().uuid(), after: z.string().uuid(), limit: pageLimitParam })
+  .partial()
+  .refine((query) => query.id === undefined || (query.after === undefined && query.limit === undefined), "Use id alone.");
 export const webhookRequest = z
   .object({
     url: z.string().max(2048),

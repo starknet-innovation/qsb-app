@@ -3702,6 +3702,7 @@
       "get": {
         "operationId": "listVaults",
         "summary": "The owner's vaults",
+        "description": "A vault record is about 43 KB. Without parameters this returns every vault, so an owner with many should page: pass `limit`, then `next` as `after` until it is null. Pages are ordered by vault id, and `resendable`, `noDeposit` and `strayPayments` cover the vaults of the page.",
         "security": [
           {
             "session": []
@@ -3712,6 +3713,40 @@
             ]
           }
         ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "query",
+            "required": false,
+            "description": "Only this vault: `vaults` has one entry, or none if the owner has no such vault. Not combined with `after` or `limit`.",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "description": "A `next` cursor from a previous page.",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Vaults per page, 1 to 100. Default 50 when `after` is given.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[1-9]\\d?|100)$"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "The vaults.",
@@ -3719,6 +3754,29 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ListVaultsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request: `invalid_request`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorResponse"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "invalid_request"
+                          ]
+                        }
+                      }
+                    }
+                  ]
                 }
               }
             }
@@ -7579,6 +7637,13 @@
               "$ref": "#/components/schemas/StrayPayments"
             },
             "description": "One record per vault with flagged stray payments, as last checked by `GET /api/vaults/{id}/funding`."
+          },
+          "next": {
+            "description": "Only on a page: the cursor of the next one, or null on the last.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [

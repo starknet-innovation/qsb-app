@@ -955,6 +955,28 @@ describe("a deployment that serves PQB vaults only", () => {
     expect(await f.store.reservationRows()).toEqual([]);
   });
 
+  it("lists vaults a page at a time, one by id, or all, and refuses a malformed query", async () => {
+    const f = await setup();
+    const ids = Array.from({ length: 5 }, (_, i) => `00000000-0000-4000-8000-00000000000${i}`);
+    for (const id of [...ids].reverse()) await f.store.put({ pk, sk: `VAULT#${id}`, version: 0, vault: configAVault({ ...confirmedVault, id }) });
+    const get = async (query: string) => answer(await f.call("GET", `/vaults${query}`));
+    const listed = (result: Awaited<ReturnType<typeof get>>) =>
+      [(result.body as { vaults: { id: string }[] }).vaults.map((v) => v.id), (result.body as { next?: string | null }).next];
+    expect(listed(await get("?limit=2"))).toEqual([ids.slice(0, 2), ids[1]]);
+    expect(listed(await get(`?limit=2&after=${ids[1]}`))).toEqual([ids.slice(2, 4), ids[3]]);
+    expect(listed(await get(`?limit=2&after=${ids[3]}`))).toEqual([ids.slice(4), null]);
+    // A last page that is exactly full says so.
+    expect(listed(await get("?limit=5"))).toEqual([ids, null]);
+    expect(listed(await get(`?after=${ids[0]}`))).toEqual([ids.slice(1), null]);
+    expect(listed(await get(`?id=${ids[3]}`))).toEqual([[ids[3]], undefined]);
+    expect(listed(await get(`?id=${other}`))).toEqual([[], undefined]);
+    const all = await get("");
+    expect((all.body as { vaults: unknown[] }).vaults).toHaveLength(5);
+    expect(all.body).not.toHaveProperty("next");
+    for (const query of ["?limit=0", "?limit=101", "?limit=x", "?after=x", "?id=x", `?id=${ids[0]}&limit=2`, `?id=${ids[0]}&after=${ids[1]}`])
+      expect(await get(query), query).toMatchObject({ status: 400, body: { code: "invalid_request" } });
+  });
+
   it("keeps existing Config A vault and job rows listable and readable", async () => {
     const f = await setup();
     const existing = configAVault(confirmedVault);

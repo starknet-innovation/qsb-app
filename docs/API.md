@@ -103,6 +103,15 @@ What this doesn't cover:
 - An unreserved vault row's first deposit write claims its script even when another unreserved row on that script already has a deposit: the deposit routes don't ask the chain. The backfill reports such a pair.
 - The reservation is for one exact script. HORS secrets reused in a different script (part of a state, or reordered) aren't refused by the server. The SDK refuses a public descriptor whose commitments a vault script of the signed-in address already pushes. The external manager must enforce one-time material uniqueness across all wallets and deployments ([SDK](../sdk/README.md#pqb-external-custody)).
 
+## Listing vaults
+
+A vault record is about 43 KB, mostly its public state, so an owner with many vaults should page or read one:
+- `GET /api/vaults?limit=<1-100>&after=<cursor>` returns one page in vault-id order, with `next`: pass it as `after` until it is `null`. The default page is 50 when only `after` is given. A vault registered while you page can be missed if its id sorts before the cursor.
+- `GET /api/vaults?id=<vault id>` returns that vault alone in `vaults`, or an empty list. It can't be combined with `limit` or `after`.
+- Without parameters it returns every vault and no `next`.
+
+`resendable`, `noDeposit` and `strayPayments` cover the vaults in the response. The SDK's `vaults.list()` reads page by page, and its other calls read only their own vault, except `vaults.create`, which compares the new vault with every existing one.
+
 ## Stray payments
 
 A vault takes exactly one deposit, its recorded `funding`. Someone can still pay the vault's script from outside the app. `GET /api/vaults/:id/funding` looks up the script's unspent outputs on the chain API (Esplora's `/scripthash/<scriptHash>/utxo`; a vault's `scriptHash` is the SHA-256 of its script, which is what Esplora indexes it by). It counts the confirmed outputs other than `funding`, and each time that count grows it records it on the vault row ([`server/stray-outputs.ts`](../server/stray-outputs.ts)):

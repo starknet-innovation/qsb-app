@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Job, PublicVault } from "../src/lib/model";
-import { EVENT_TYPES, eventsCursorParam, eventsLimitParam, type EventType } from "./api-schemas";
+import { EVENT_TYPES, eventsCursorParam, pageLimitParam, type EventType } from "./api-schemas";
 import { Conflict, type AtomicWrite, type Row, type Store } from "./store";
 import { deliverDue, enqueueDeliveries, within, type Delivery } from "./webhooks";
 
@@ -219,6 +219,11 @@ export function recordOwnerEvents(inner: Store, seen: StatusMemory = new Map()):
       rows.forEach(remember);
       return rows;
     },
+    async listPage(pk, prefix, page) {
+      const rows = await inner.listPage(pk, prefix, page);
+      rows.forEach(remember);
+      return rows;
+    },
     reservationRows: () => inner.reservationRows(),
     delete: (pk, sk, expected) => inner.delete(pk, sk, expected),
     async put(row, expected, options) {
@@ -306,7 +311,7 @@ export function eventQuery(
     position = Buffer.from(after, "base64url").toString("utf8");
     if (!CURSOR.test(position)) return;
   }
-  if (limit !== undefined && !eventsLimitParam.safeParse(limit).success) return;
+  if (limit !== undefined && !pageLimitParam.safeParse(limit).success) return;
   return { after: position, limit: limit === undefined ? 50 : Number(limit) };
 }
 const cursor = (sk: string) => Buffer.from(sk.slice("EVENT#".length)).toString("base64url");

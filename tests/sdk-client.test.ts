@@ -301,9 +301,13 @@ it.each(["native", "mpc"] as const)("pins the %s policy and sends custody the ex
   const { vault } = await client.vaults.create({ name: kind, descriptor: { config: "PQB", ...descriptor } });
   const pin = `qsb-policy:mainnet:${vault.scriptHash}`;
   expect(manager.rows.get(pin)).toBe(vault.configuration.publicStateHash);
+  const before = w.requests.length;
   const prepared = await client.deposits.prepare(vault.id, {
     amount: 200000n, feeRate: "2", utxos: [{ txid: owner.fundingTxid, vout: 0 }],
   });
+  // One vault is read on its own, never the whole list.
+  expect(w.requests.slice(before).map(r => r.url).filter(url => /\/vaults(\?|$)/.test(url)))
+    .toEqual([expect.stringMatching(new RegExp(`/vaults\\?id=${vault.id}$`))]);
   const signed = await manager.signer.signPsbt(owner.address, prepared.psbt, prepared.signInputs);
   const deposit = await client.deposits.submit(prepared, signed, { costAccepted: true });
   w.chain.mine(deposit.txid);
@@ -320,7 +324,7 @@ it.each(["native", "mpc"] as const)("pins the %s policy and sends custody the ex
     const state = JSON.parse(descriptor.publicStateJson);
     delete state.policy;
     const stripped = withVaultConfiguration({ ...vault, publicStateJson: JSON.stringify(state) });
-    vi.spyOn(client.vaults, "list").mockResolvedValueOnce({ vaults: [stripped] });
+    vi.spyOn(client as unknown as { vaultRecord(id: string): Promise<{ vaults: unknown[] }> }, "vaultRecord").mockResolvedValueOnce({ vaults: [stripped] });
     await expect(client.withdrawals.create(input)).rejects.toThrow("Recovery descriptor mismatch");
     expect(confirm).toHaveBeenCalledWith(stripped);
     expect(manager.rows.size).toBe(0);
@@ -339,4 +343,24 @@ it.each(["native", "mpc"] as const)("pins the %s policy and sends custody the ex
   expect(request.pqbCosign).toEqual({ policy, sighashAll: hex.encode(hash256(concat(tx.toBytes(true, false), u32le(1)))) });
   expect(manager.rows.has(`qsb-assembly:mainnet:${vault.scriptHash}`)).toBe(true);
   for (const r of w.requests) expect(r.body).not.toContain(JSON.parse(stateJson).seed);
+});
+
+it("reads the vault list a page at a time", async () => {
+  const w = world(), manager = await managedProviders(w, wallet(w.chain));
+  const client = new QsbClient({ baseUrl: API, fetch: w.fetch, ...manager.providers });
+  const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const pages: Record<string, object> = {
+    "/vaults?limit=50": { vaults: [{ id: uuid(1) }], resendable: [uuid(1)], noDeposit: [], strayPayments: [], next: uuid(1) },
+    [`/vaults?limit=50&after=${uuid(1)}`]: { vaults: [{ id: uuid(2) }], resendable: [], noDeposit: [uuid(2)], strayPayments: [], next: null },
+  };
+  vi.spyOn((client as unknown as { session: { api(path: string): Promise<unknown> } }).session, "api").mockImplementation(async (path) => pages[path]);
+  expect(await client.vaults.list()).toEqual({
+    vaults: [{ id: uuid(1) }, { id: uuid(2) }], resendable: [uuid(1)], noDeposit: [uuid(2)], strayPayments: [],
+  });
+  // A server without paging answers with every vault and no cursor.
+  pages["/vaults?limit=50"] = { vaults: [{ id: uuid(1) }, { id: uuid(2) }] };
+  expect((await client.vaults.list()).vaults).toHaveLength(2);
+  pages["/vaults?limit=50"] = { vaults: [], next: uuid(1) };
+  pages[`/vaults?limit=50&after=${uuid(1)}`] = { vaults: [], next: uuid(1) };
+  await expect(client.vaults.list()).rejects.toThrow("don't advance");
 });
