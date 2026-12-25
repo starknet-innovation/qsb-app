@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as btc from "@scure/btc-signer";
 import { hex } from "@scure/base";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
+import { attachedApiErrorCode } from "../server/api-errors";
 import { Esplora } from "../server/chain";
 import { MemoryStore } from "../server/store";
 import { checkFunding } from "../server/transaction-checks";
@@ -389,6 +390,17 @@ describe("chain provider requests", () => {
       expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).not.toContain(id);
     });
   });
+  it.each([new Error("out of time"), undefined])("fail at once when the caller's time is already up (%s)", async (reason) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const chain = new Esplora(["https://first.invalid", "https://second.invalid"], async (_url, init) => {
+      init!.signal!.throwIfAborted();
+      return new Response("000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f");
+    });
+    const error = await chain.assertNetwork(AbortSignal.abort(reason)).catch((e: unknown) => e);
+    expect(attachedApiErrorCode(error)).toBe("chain_unavailable");
+    await expect(chain.assertNetwork()).resolves.toBeUndefined();
+    vi.restoreAllMocks();
+  }, 2000);
   it("stop at the caller's deadline when an answer stalls part-way, even after a garbage collection", async () => {
     // A real server and real signals: a mocked body would hide a signal that was collected.
     setFlagsFromString("--expose_gc");

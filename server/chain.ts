@@ -134,7 +134,8 @@ export class Esplora {
         let started = 0, failed = 0;
         let failure: unknown;
         const startNext = () => {
-          if (started === this.providers.length || time.signal.aborted) return;
+          // The first is started even when the time is already up: its rejection ends the lookup.
+          if (started === this.providers.length || (started > 0 && time.signal.aborted)) return;
           const index = (first + started++) % this.providers.length;
           let followed = false;
           const follow = () => {
