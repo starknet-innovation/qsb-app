@@ -712,6 +712,16 @@ describe("deposit routes", () => {
     expect(((await f.row())!.vault as PublicVault).status).toBe("confirmed");
   });
 
+  it("GET /funding falls back to the stored bytes when only the lookup of the bytes answers 404", async () => {
+    const f = await app(async () => ({ confirmed: false, confirmations: 0 }),
+      () => Promise.reject(new ChainNotFound("Chain lookup failed (404). Retry before signing.")));
+    const raw = deposit();
+    await f.call(`/vaults/${f.vault.id}/fund/submit`, { rawTxHex: raw, amount: "50000", costAccepted: true });
+    const response = await f.call(`/vaults/${f.vault.id}/funding`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ status: { confirmed: false }, previousTxHex: raw, vault: { status: "submitted" } });
+  });
+
   it("GET /funding propagates a provider failure and leaves the status alone", async () => {
     const failing = () => Promise.reject(new ChainError("Chain lookup failed (500). Retry before signing."));
     const f = await app(failing, failing);
