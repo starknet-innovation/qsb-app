@@ -5,6 +5,7 @@ import { apiErrorCodes } from "../server/api-errors";
 import { parseBtc } from "../src/lib/model";
 import { ApiRequestError, QsbClient, preparedDepositSchema, publicApi } from "./client";
 import { ExternalAgentError, externalAgent } from "./agent";
+import { QsbError, qsbErrorCodes } from "./errors";
 import { Prompter, UsageError, assertOutputs, filePendingDeposits, readPsbtFile, readTextFile,
   writePublicFile, type CliIo } from "./cli-io";
 
@@ -24,6 +25,10 @@ No backups, passphrases, seeds, raw keys or session caches are accepted by this 
                   [--solver <id>]
                   Without --helper the vault is the only input.
                   Retry with the vault id and --accept-costs only: the agent retains the exact intent.
+  withdraw cancel <vault>
+                  Releases a saved intent the service has no withdrawal for, so another can be created.
+  withdraw fee <job>
+                  Compares the withdrawal's fixed fee rate with the miner's current minimum.
   withdraw list | withdraw status <job> | withdraw pause <job> | withdraw resume <job>
   withdraw prepare <job> --out <public signing request JSON>
   withdraw assemble <job> --out <signed result JSON>
@@ -123,6 +128,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         arity(3); print(await client.withdrawals.create({ vaultId: identifier(), costAccepted: cost(),
           ...(v.helper ? { helper: point(v.helper) } : {}), ...(v.destination ? { destination: v.destination } : {}),
           ...(v["fee-rate"] ? { feeRate: v["fee-rate"] } : {}), ...(v.solver ? { solverReleaseId: v.solver } : {}) })); return 0;
+      case "withdraw cancel": arity(3); print(await client.withdrawals.cancel(identifier())); return 0;
+      case "withdraw fee": arity(3); print(await client.withdrawals.feeStatus(identifier())); return 0;
       case "withdraw list": arity(2); print(await client.withdrawals.list()); return 0;
       case "withdraw status": case "withdraw pause": case "withdraw resume":
         arity(3); print(await client.withdrawals[action as "status" | "pause" | "resume"](identifier())); return 0;
@@ -164,9 +171,15 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         "wallet.signPsbt": "External wallet signing failed. Check the wallet connection and exact PSBT approval.",
       };
       diagnostic = messages[error.operation];
-    } else if (api?.code && Object.hasOwn(apiErrorCodes, api.code))
-      diagnostic = `API ${api.code}: ${apiErrorCodes[api.code as keyof typeof apiErrorCodes]}`;
-    else if (api?.status === 401) diagnostic = "API authentication failed. Refresh credentials in the external provider.";
+    } else {
+      const lines = [
+        ...(error instanceof QsbError ? [`${error.code}: ${qsbErrorCodes[error.code]}`] : []),
+        ...(api?.code && Object.hasOwn(apiErrorCodes, api.code)
+          ? [`API ${api.code}: ${apiErrorCodes[api.code as keyof typeof apiErrorCodes]}`] : []),
+      ];
+      if (lines.length) diagnostic = lines.join("\n");
+      else if (api?.status === 401) diagnostic = "API authentication failed. Refresh credentials in the external provider.";
+    }
     io.stderr.write(diagnostic + "\n");
     return usageError ? 2 : 1;
   } finally { prompts.close(); }

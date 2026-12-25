@@ -72,6 +72,9 @@ export const apiErrorCodes = {
     "The withdrawal doesn't match the vault's deposit, or its destination or amounts don't balance.",
   solver_not_served:
     "The requested solver release, or any solver for the vault's protocol, isn't served by this deployment. Nothing was reserved.",
+  withdrawal_cancelled:
+    "This withdrawal id was cancelled before a job was created, so no job can be created with it. Nothing was reserved.",
+  withdrawal_exists: "A withdrawal job with this id exists, so it can't be cancelled. Nothing was changed.",
   solved_result_unavailable: "No solved result is available for this job.",
   reconcile_required:
     "An unknown compute submission must be reconciled before the job can resume.",

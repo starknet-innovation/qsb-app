@@ -58,7 +58,7 @@ Errors produced in front of the app have no `code`. That includes errors from th
 | Idempotency | `idempotency_conflict`, `idempotency_in_progress` |
 | Owner limits | `owner_not_allowlisted`, `owner_active_withdrawal_limit`, `owner_gpu_budget_reached`, `owner_limits_invalid` |
 | Vaults and deposits | `vault_invalid`, `vault_not_served`, `vault_script_registered`, `vault_script_paid`, `vault_secrets_reused`, `vault_not_found`, `vault_not_funded`, `vault_not_confirmed`, `funding_intent_exists`, `funding_transaction_invalid`, `signed_deposit_not_found` |
-| Withdrawal jobs | `job_not_found`, `job_unsupported`, `job_state_invalid`, `withdrawal_invalid`, `solver_not_served`, `solved_result_unavailable`, `reconcile_required`, `operator_review_required` |
+| Withdrawal jobs | `job_not_found`, `job_unsupported`, `job_state_invalid`, `withdrawal_invalid`, `withdrawal_cancelled`, `withdrawal_exists`, `solver_not_served`, `solved_result_unavailable`, `reconcile_required`, `operator_review_required` |
 | Withdrawal submission | `intent_not_found`, `intent_conflict`, `exact_spend_mismatch`, `consensus_rejected`, `inclusion_check_failed` |
 | Inputs | `input_not_found`, `input_mismatch`, `input_unconfirmed`, `input_spent` |
 | Chain and miner | `chain_transaction_not_found`, `chain_unavailable`, `chain_error`, `miner_unavailable`, `miner_request_failed`, `miner_rate_unavailable` |
@@ -78,7 +78,7 @@ Three deployment switches limit what one owner, the signed-in wallet address, ca
 
 A malformed value, including a GPU budget smaller than one submission's reservation, refuses these routes with 503 `owner_limits_invalid`, and `GET /api/config` then reports `ownerLimits: null`. A creation or resume that races another for the last slot, or a creation that races for the last of the GPU budget, gets 409 `state_conflict` and writes nothing.
 
-Sign-in, reads and pause stay open, and so does `POST /api/jobs/:id/submit`: it sends the owner's own solved withdrawal and uses no GPU. Replaying an `idempotencyKey` returns the existing job and takes no slot.
+Sign-in, reads, cancel and pause stay open, and so does `POST /api/jobs/:id/submit`: it sends the owner's own solved withdrawal and uses no GPU. Replaying an `idempotencyKey` returns the existing job and takes no slot.
 
 `GET /api/config` reports `ownerLimits`: `allowlist` (whether one is set), `allowlisted` (the caller's standing, from its session or API key, or `null` without either or without an allowlist), `maxActiveJobs` and `maxGpuSeconds`. It never returns the list.
 
@@ -219,6 +219,8 @@ These POSTs accept an optional `Idempotency-Key` header, 8 to 128 characters fro
 
 `POST /jobs` keeps the manifest's `idempotencyKey`, and its reuse for a different withdrawal is also `idempotency_conflict`. The stored manifest is the request with `funding.txid` and any `helper.txid` lowercased, however the request spelled them; the response `manifest`, its `manifestHash` and the replay comparison all cover that stored form, so hash the lowercase manifest when comparing (the SDK sends lowercase already). A replay that arrives while the first request is still starting the withdrawal's search gets 409 `state_conflict`: retry it a little later. Other routes ignore the header. That includes `POST /webhooks`: its response carries the webhook's signing secret, which is never stored for a replay, so a retried registration registers a second webhook. List and delete the extra one.
 
+**Cancelling an uncreated withdrawal.** When the outcome of `POST /jobs` is unknown, `POST /jobs/:id/cancel` with that `idempotencyKey` settles it. If the job exists, the answer is 409 `withdrawal_exists` and nothing changes: replay `POST /jobs` or resume the job. Otherwise the answer is `{ "id": …, "cancelled": true }`, and no job can ever be created with that id: the original request, even one still on its way, gets 409 `withdrawal_cancelled` (or `state_conflict` if the two meet, and `withdrawal_cancelled` on a retry). Creation and cancellation each write the same create-only row, `OWNER#<owner>` / `JOBID#<id>`, creation in the transaction that writes the job and its reservations, so exactly one of them succeeds. The row is kept for good. Repeat a cancellation whose answer was lost; it returns the same result. The route ignores the mainnet switches and owner limits, since it only prevents a job. A created job, whatever its status, keeps its vault outpoint reserved and can't be cancelled.
+
 A key names one attempt. It belongs to one owner and one route, and for 24 hours it is bound to its first request's path and body. A retry with the same key gets:
 
 - **the same request, after a 2xx that settled the outcome**, including a deposit MARA refused (`submission: "rejected"`): the stored status and body, with `Idempotency-Replayed: true`. The handler doesn't run.
@@ -267,7 +269,7 @@ A bearer with any other prefix isn't a key, so the request is unauthenticated
 
 - `read`: every authenticated `GET` except `/api/api-keys`, plus `POST /api/payment-input` (a chain lookup that writes nothing).
 - `vaults`: `POST /api/vaults`, `POST /api/vaults/:id/fund`, `/fund/submit`, `/fund/resubmit`.
-- `withdrawals`: `POST /api/jobs`, `POST /api/jobs/:id/pause`, `/resume`.
+- `withdrawals`: `POST /api/jobs`, `POST /api/jobs/:id/cancel`, `/pause`, `/resume`.
 - `submit`: `POST /api/jobs/:id/submit`.
 
 `routeScopes` in `server/scoped-keys.ts` is the single table. A request needs

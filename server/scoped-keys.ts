@@ -49,6 +49,7 @@ export const routeScopes: Readonly<Record<string, ApiKeyScope | null>> = {
   "POST /api/vaults/:id/fund/submit": "vaults",
   "POST /api/vaults/:id/fund/resubmit": "vaults",
   "POST /api/jobs": "withdrawals",
+  "POST /api/jobs/:id/cancel": "withdrawals",
   "POST /api/jobs/:id/pause": "withdrawals",
   "POST /api/jobs/:id/resume": "withdrawals",
   "POST /api/jobs/:id/submit": "submit",

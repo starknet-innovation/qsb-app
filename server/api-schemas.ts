@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { sats, txid } from "../src/lib/model";
+import { sats, txid, withdrawalSchema } from "../src/lib/model";
 
 // Request bodies and path parameters the handlers in app.ts parse. The OpenAPI
 // document (server/openapi.ts) is built from these same objects. The vault and
@@ -34,6 +34,8 @@ export const fundResubmitRequest = z.object({}).strict();
 export const submitRequest = z
   .object({ rawTxHex: z.string().max(150000) })
   .strict();
+/** The id a cancellation reserves: the uncreated withdrawal's `idempotencyKey`. */
+export const withdrawalIdParam = withdrawalSchema.shape.idempotencyKey;
 export const transactionIdParam = z.string().regex(/^[a-f0-9]{64}$/);
 
 /**

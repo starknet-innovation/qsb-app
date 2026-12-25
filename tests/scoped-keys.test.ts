@@ -361,6 +361,7 @@ describe("API key authorization", () => {
     expect(routeScopes["POST /api/jobs/:id/submit"]).toBe("submit");
     for (const route of [
       "POST /api/jobs",
+      "POST /api/jobs/:id/cancel",
       "POST /api/jobs/:id/pause",
       "POST /api/jobs/:id/resume",
     ])

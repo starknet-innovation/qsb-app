@@ -51,7 +51,8 @@ export interface ExternalCustody {
 }
 
 /**
- * Caller-owned, durable and shared by EVERY device using this vault. claim must atomically insert
+ * Caller-owned, durable and shared by EVERY device using this vault. Treat keys as opaque: a vault
+ * whose intent was cancelled gets further keys. claim must atomically insert
  * if absent, succeed unchanged for an identical value, and reject a different value. Never expire,
  * overwrite or roll back claims. A resolved write must survive process/host failure.
  */

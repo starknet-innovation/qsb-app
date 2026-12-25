@@ -68,6 +68,7 @@ import { fundResubmitRequest, fundSubmitRequest, submitRequest } from "../server
 import type { Wallet } from "../src/lib/wallet";
 
 import { apiBase, isLoopback, signerWallet, type Signer } from "./signer";
+import { QsbError } from "./errors";
 
 export { ApiRequestError };
 export type { CoordinatorSignedResult as SignedWithdrawal };
@@ -214,7 +215,7 @@ function refused(error: ApiRequestError, what: string, next = ""): Error {
     error.code === "owner_limits_invalid"
       ? "the deployment's per-owner limits are misconfigured; contact the operator"
       : error.message.replace(/\.$/, "");
-  return new Error(`The deployment refused ${what} (${error.code}): ${reason}. Nothing was written or sent by this request.${next}`, {
+  return new QsbError("refused_by_service", `The deployment refused ${what} (${error.code}): ${reason}. Nothing was written or sent by this request.${next}`, {
     cause: error,
   });
 }
@@ -400,6 +401,14 @@ export class QsbClient {
   readonly withdrawals = {
     /** Persist the exact intent externally before starting paid work; resume it unchanged after a crash. */
     create: (input: CreateWithdrawal) => this.createWithdrawal(input),
+    /**
+     * Cancel the vault's saved intent when the service has no withdrawal for it, so another can be
+     * created. Safe when the outcome of `create` is unknown: the service either has the withdrawal and
+     * refuses, or records that this intent can never become one, even if its request arrives later.
+     */
+    cancel: (vaultId: string) => this.cancelWithdrawal(vaultId),
+    /** What the withdrawal pays, at least, against the miner's current minimum. Its fee is fixed at creation. */
+    feeStatus: (jobId: string) => this.withdrawalFeeStatus(jobId),
     list: async () => (await this.session.api<{ jobs: Job[] }>("/jobs")).jobs,
     status: (jobId: string) =>
       this.session.api<{ job: Job; [field: string]: unknown }>(`/jobs/${id(jobId, "job")}/status`),
@@ -447,15 +456,24 @@ export class QsbClient {
     try {
       return minerMinimumRate(await this.rates());
     } catch {
-      throw new Error(
+      throw new QsbError(
+        "miner_quote_unavailable",
         "MARA's fee quote is unavailable, so the rate can't be checked against its minimum. Nothing was submitted; try again shortly.",
       );
     }
   }
-  private async assertMinerFloor(milliSatPerVb: bigint) {
+  private async assertMinerFloor(milliSatPerVb: bigint, what = "The fee rate", next = ""): Promise<number> {
     const floor = await this.minerFloor();
     if (belowMinerFloor(milliSatPerVb, floor))
-      throw new Error(`The fee rate is below MARA's current minimum of ${floor} sat/vB. Nothing was submitted.`);
+      throw new QsbError("fee_below_minimum", `${what} is below MARA's current minimum of ${floor} sat/vB. Nothing was submitted.${next}`,
+        { details: { feeRate: Number(milliSatPerVb) / 1000, minimumFeeRate: floor } });
+    return floor;
+  }
+  /** The least the withdrawal can pay, in millisatoshis per vB: its fixed fee over its largest possible size. */
+  private withdrawalRate(manifest: Withdrawal, vault: PublicVault): bigint {
+    const vsize = withdrawalVsize(manifest.helper ? nestedPaymentAddress(this.wallet.address) : null,
+      manifest.outputScript.length / 2, vaultScriptSigBound(vault.config, vault.publicStateJson));
+    return (BigInt(manifest.fee) * 1000n) / BigInt(vsize);
   }
   private async fundingInput(point: Point): Promise<FundingInput> {
     const { previousTxHex } = await this.session.api<{ previousTxHex: string }>(
@@ -510,6 +528,22 @@ export class QsbClient {
 
   private intentKey(vault: PublicVault) { return `qsb-intent:${NETWORK_ID}:${vault.scriptHash}`; }
   private assemblyKey(vault: PublicVault) { return `qsb-assembly:${NETWORK_ID}:${vault.scriptHash}`; }
+
+  /**
+   * The vault's current intent, or the free key for its next one. The journal is never rewritten: a
+   * cancellation is a record beside its intent, and the next intent takes the next key. The assembly
+   * key has no such sequence, so one vault still authorizes one transaction, whatever is cancelled.
+   */
+  private async currentIntent(vault: PublicVault): Promise<{ key: string; text?: string }> {
+    for (let n = 0; ; n++) {
+      const key = n ? `${this.intentKey(vault)}:${n}` : this.intentKey(vault);
+      const text = await this.authorizations.get(key);
+      if (text === undefined) return { key };
+      const cancelled = await this.authorizations.get(`${key}:cancelled`);
+      if (cancelled === undefined) return { key, text };
+      if (cancelled !== digest(text)) throw new Error("The journal's cancellation record doesn't match its intent.");
+    }
+  }
 
   private async createVault(input: { name: string; descriptor: VaultDescriptor }) {
     // Strict schemas prevent unknown/private fields from being projected into a request.
@@ -767,22 +801,24 @@ export class QsbClient {
     assertOwnerAllowed(config);
     const vault = await this.vault(input.vaultId);
     await this.checkedVault(vault);
-    const savedText = await this.authorizations.get(this.intentKey(vault));
-    const saved = savedText === undefined ? undefined : withdrawalSchema.parse(JSON.parse(savedText));
-    const other = (await this.withdrawals.list()).find(
-      (job) => job.vaultId === vault.id && job.id !== saved?.idempotencyKey,
-    );
-    if (other) throw new Error(`This vault already has a withdrawal request (${other.id}). Resume that one.`);
+    const intent = await this.currentIntent(vault);
+    const saved = intent.text === undefined ? undefined : withdrawalSchema.parse(JSON.parse(intent.text));
+    const jobs = (await this.withdrawals.list()).filter((job) => job.vaultId === vault.id);
+    const other = jobs.find((job) => job.id !== saved?.idempotencyKey);
+    if (other)
+      throw new QsbError("withdrawal_exists", `This vault already has a withdrawal request (${other.id}). Resume that one.`,
+        { details: { jobId: other.id } });
+    // The service already has this withdrawal, so resuming only replays it: its fee and solver are settled.
+    const created = jobs.length > 0;
     const funded = await this.depositStatus(vault.id);
     if (!funded.status.confirmed || !funded.vault.funding) throw new Error("Wait for the deposit to confirm.");
     const funding = funded.vault.funding;
-    if (config.solverProtocol !== vault.configuration.protocol)
+    if (!created && config.solverProtocol !== vault.configuration.protocol)
       throw new Error("The deployment serves a different vault protocol. Nothing was created.");
-    if (!config.solverReleaseId)
+    if (!created && !config.solverReleaseId)
       throw new Error("The deployment serves no solver right now. Nothing was created.");
     if (input.solverReleaseId !== undefined && input.solverReleaseId !== config.solverReleaseId)
       throw new Error("The deployment solver differs from the requested one. Nothing was created.");
-    const nested = nestedPaymentAddress(this.wallet.address);
     let manifest: Withdrawal;
     if (saved) {
       // Resume the saved intent exactly: its payout and one-time keys are already bound.
@@ -792,15 +828,18 @@ export class QsbClient {
           (!saved.helper || input.helper.txid.toLowerCase() !== saved.helper.txid || input.helper.vout !== saved.helper.vout)) ||
         input.feeRate !== undefined
       )
-        throw new Error("This vault already authorizes a withdrawal. Resume it unchanged; do not reuse its one-time keys.");
-      if (saved.solverReleaseId !== config.solverReleaseId)
-        throw new Error("The saved intent uses a different solver. Keep its external authorization and contact the operator; do not create a new intent.");
+        throw new QsbError("withdrawal_intent_exists",
+          "This vault already authorizes a withdrawal. Resume it unchanged with the vault id only, or cancel it with withdrawals.cancel before creating another.");
+      if (!created && saved.solverReleaseId !== config.solverReleaseId)
+        throw new QsbError("withdrawal_solver_changed",
+          "The saved intent uses a different solver, which the deployment no longer serves. Nothing was created. Cancel it with withdrawals.cancel, then create another.");
       if ((["txid", "vout", "value"] as const).some((field) => saved.funding[field] !== funding[field]))
         throw new Error("The saved intent spends a different deposit.");
-      const vsize = withdrawalVsize(saved.helper ? nested : null, saved.outputScript.length / 2, vaultScriptSigBound(vault.config, vault.publicStateJson));
-      await this.assertMinerFloor((BigInt(saved.fee) * 1000n) / BigInt(vsize));
+      if (!created)
+        await this.assertMinerFloor(this.withdrawalRate(saved, vault), "The saved intent's fee rate",
+          " Resume it when the minimum falls, or cancel it with withdrawals.cancel and create another.");
       manifest = saved;
-      await this.authorizations.claim(this.intentKey(vault), JSON.stringify(canonicalManifest(saved)));
+      await this.authorizations.claim(intent.key, JSON.stringify(canonicalManifest(saved)));
     } else {
       // A PQB vault may be the only input: its co-signature then fixes the outputs and the fee.
       if (!input.destination || !input.feeRate || (!input.helper && vault.config !== "PQB"))
@@ -811,7 +850,7 @@ export class QsbClient {
       const script = outputScript(input.destination);
       const rate = parseFeeRate(input.feeRate);
       await this.assertMinerFloor(rate);
-      const fee = withdrawalFeeForRate(helper ? nested : null, script.length, rate, vault.config, vault.publicStateJson).fee;
+      const fee = withdrawalFeeForRate(helper ? nestedPaymentAddress(this.wallet.address) : null, script.length, rate, vault.config, vault.publicStateJson).fee;
       const outputValue = BigInt(funding.value) + BigInt(helper?.value ?? 0) - fee;
       if (outputValue <= 0n) throw new Error("The miner fee exceeds the available amount.");
       manifest = withdrawalSchema.parse({
@@ -827,7 +866,7 @@ export class QsbClient {
         solverReleaseId: config.solverReleaseId,
       });
       // The external store must atomically refuse a conflicting claim, across all processes/devices.
-      await this.authorizations.claim(this.intentKey(vault), JSON.stringify(canonicalManifest(manifest)));
+      await this.authorizations.claim(intent.key, JSON.stringify(canonicalManifest(manifest)));
     }
     const manifestHash = digest(JSON.stringify(manifest));
     let job: Job;
@@ -835,11 +874,52 @@ export class QsbClient {
       ({ job } = await this.session.api<{ job: Job }>("/jobs", manifest));
     } catch (error) {
       if (ownerRefusal(error)) throw refused(error, "to create the search", " Resume the externally saved intent unchanged.");
-      throw new Error("The search outcome is unconfirmed. Retry withdrawals.create with the vault id only; the external journal retains the exact intent.", { cause: error });
+      if (error instanceof ApiRequestError && error.code === "withdrawal_cancelled")
+        throw new QsbError("withdrawal_cancelled",
+          "This intent was cancelled at the service, and nothing was created. Finish with withdrawals.cancel, then create another.", { cause: error });
+      throw new QsbError("withdrawal_unconfirmed",
+        "The search outcome is unconfirmed. Retry withdrawals.create with the vault id only; the external journal retains the exact intent. withdrawals.cancel releases it only if the service has no withdrawal for it.", { cause: error });
     }
     if (job.id !== manifest.idempotencyKey || job.manifestHash !== manifestHash)
       throw new Error("The server returned a different withdrawal. Keep the external authorization and check withdrawals.list.");
     return { job };
+  }
+
+  private async cancelWithdrawal(vaultId: string): Promise<{ cancelled: Withdrawal }> {
+    await this.assertServerNetwork();
+    const vault = await this.checkedVault(await this.vault(vaultId));
+    const { key, text } = await this.currentIntent(vault);
+    if (text === undefined)
+      throw new QsbError("withdrawal_intent_missing", "This vault has no saved withdrawal intent to cancel. Nothing was changed.");
+    const saved = withdrawalSchema.parse(JSON.parse(text));
+    if (await this.authorizations.get(this.assemblyKey(vault)) !== undefined)
+      throw new QsbError("withdrawal_authorized",
+        "This vault's one-time authorization is already bound to a transaction, so its withdrawal can't be cancelled. Nothing was changed.");
+    // The service decides, in one atomic write, between this cancellation and the intent's creation.
+    // The journal releases the intent only after it: an unanswered cancellation releases nothing.
+    let answer: unknown;
+    try {
+      answer = await this.session.api<unknown>(`/jobs/${saved.idempotencyKey}/cancel`, {});
+    } catch (error) {
+      if (error instanceof ApiRequestError && error.code === "withdrawal_exists")
+        throw new QsbError("withdrawal_exists",
+          `The service already has this withdrawal (${saved.idempotencyKey}), so it can't be cancelled. Resume it with withdrawals.create and the vault id only.`,
+          { cause: error, details: { jobId: saved.idempotencyKey } });
+      throw new QsbError("withdrawal_cancel_unconfirmed",
+        "The cancellation is unconfirmed, so the saved intent stays in force. Try withdrawals.cancel again.", { cause: error });
+    }
+    if (!z.object({ id: z.literal(saved.idempotencyKey), cancelled: z.literal(true) }).safeParse(answer).success)
+      throw new QsbError("withdrawal_cancel_unconfirmed",
+        "The service's answer to the cancellation was not recognized, so the saved intent stays in force. Try withdrawals.cancel again.");
+    await this.authorizations.claim(`${key}:cancelled`, digest(text));
+    return { cancelled: saved };
+  }
+
+  private async withdrawalFeeStatus(jobId: string) {
+    const { job } = await this.withdrawals.status(jobId);
+    const rate = this.withdrawalRate(canonicalManifest(job.manifest), await this.vault(job.vaultId));
+    const minimumFeeRate = await this.minerFloor();
+    return { feeRate: Number(rate) / 1000, minimumFeeRate, sufficient: !belowMinerFloor(rate, minimumFeeRate) };
   }
 
   private async prepareWithdrawal(jobId: string): Promise<WithdrawalSigningRequest> {
@@ -850,7 +930,7 @@ export class QsbClient {
     const funding = await this.depositStatus(job.vaultId);
     const vault = await this.checkedVault(funding.vault);
     const manifest = canonicalManifest(solved.manifest);
-    if (await this.authorizations.get(this.intentKey(vault)) !== JSON.stringify(manifest))
+    if ((await this.currentIntent(vault)).text !== JSON.stringify(manifest))
       throw new Error("The job differs from the externally authorized withdrawal intent.");
     const prepared = await this.runtime.prepare(vault, manifest, solved.solution);
     const policy = vault.config === "PQB" ? validatePqbPublicState(vault.publicStateJson).policy : undefined;
@@ -938,7 +1018,7 @@ export class QsbClient {
     const signed = coordinatorSignedResultSchema.parse(input);
     const config = await this.assertOperations();
     if (config.exactSubmitEnabled !== true)
-      throw new Error("Submission is disabled. Keep the signed result; nothing was broadcast.");
+      throw new QsbError("submission_disabled", "Submission is disabled. Keep the signed result; nothing was broadcast.");
     const { job } = await this.withdrawals.status(signed.jobId);
     if (job.txid) throw new Error(`This withdrawal was already submitted as ${job.txid}. Check its status; do not submit again.`);
     if (
@@ -960,7 +1040,7 @@ export class QsbClient {
     )
       throw new Error("The withdrawal's stored intent differs from the one bound at assembly. Nothing was submitted.");
     const request = await this.prepareWithdrawal(job.id);
-    if (JSON.stringify(manifest) !== await this.authorizations.get(this.intentKey(request.vault)))
+    if (JSON.stringify(manifest) !== (await this.currentIntent(request.vault)).text)
       throw new Error("The signed result differs from the externally approved intent.");
     verifyWithdrawalCommitment(signed.rawTxHex, manifest, job.solution);
     const actual = btc.Transaction.fromRaw(hex.decode(signed.rawTxHex), opts);
@@ -1000,9 +1080,9 @@ export class QsbClient {
     }
     const vsize = transactionVsize(signed.rawTxHex);
     const milliSatPerVb = (BigInt(manifest.fee) * 1000n) / BigInt(vsize);
-    const floor = await this.minerFloor();
-    if (belowMinerFloor(milliSatPerVb, floor))
-      throw new Error(`The signed fee rate is below MARA's current minimum of ${floor} sat/vB. Nothing was submitted.`);
+    const checkFloor = () => this.assertMinerFloor(milliSatPerVb, "The signed fee rate",
+      " The fee can't change after the search. Keep the signed result and submit it when the minimum falls.");
+    const floor = await checkFloor();
     const review: WithdrawalReview = Object.freeze({
       network: NETWORK_ID,
       jobId: job.id,
@@ -1017,6 +1097,8 @@ export class QsbClient {
     });
     if ((await options.approve(review)) !== review.txid)
       throw new Error("The withdrawal was not approved. Nothing was submitted.");
+    // Approval can take hours, and the one submission attempt can't be repeated if MARA turns it down.
+    await checkFloor();
     let response: { txid: string; status: string };
     try {
       response = await this.session.api<{ txid: string; status: string }>(
@@ -1025,10 +1107,12 @@ export class QsbClient {
       );
     } catch (error) {
       if (submitDisabled(error))
-        throw new Error("Submission is disabled. Keep the signed result; no submission was accepted.");
+        throw new QsbError("submission_disabled", "Submission is disabled. Keep the signed result; no submission was accepted.", { cause: error });
       const detail = error instanceof Error ? ` ${error.message}` : "";
-      throw new Error(
+      throw new QsbError(
+        "submission_uncertain",
         `The submission outcome is uncertain. Keep the signed result and check withdrawals.status; do not submit again.${detail}`,
+        { cause: error },
       );
     }
     // The funding outpoint was spent by another transaction, so this one can never confirm.
@@ -1037,7 +1121,7 @@ export class QsbClient {
         "Funding outpoint was spent by a different transaction. Contact the operator; do not resubmit or spend the helper output, if it has one.",
       );
     if (response.txid !== signed.txid || !["submitted", "uncertain", "confirmed"].includes(response.status))
-      throw new Error("Unexpected submission response. Check withdrawals.status; do not submit again.");
+      throw new QsbError("submission_uncertain", "Unexpected submission response. Check withdrawals.status; do not submit again.");
     return response;
   }
 }

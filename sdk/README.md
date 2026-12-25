@@ -73,9 +73,40 @@ For Config A, the SDK rebuilds public state from commitments, verifies the solut
 
 `AuthorizationStore.get(key)` reads a public record. `claim(key, value)` must atomically insert it only if absent, succeed unchanged for an identical value, and reject a different value. A resolved claim must survive crashes. **Every device/process using the vault must share this store; never expire, overwrite or restore it to an earlier snapshot.** There is no in-memory default.
 
-Keys bind the mainnet script hash to an exact canonical withdrawal intent (`qsb-intent:mainnet:<hash>`), public transaction/solution (`qsb-assembly:mainnet:<hash>`), and returned assembly bytes (`…:raw`). The intent is durable before starting paid search work; the public assembly is bound before the manager releases material; the raw assembly is bound before helper signing, or before a one-input transaction is returned. An unanswered operation retains its claims. The manager must enforce equivalent bindings at its own signing boundary even if another client bypasses the SDK. Claims alone are not permission to disclose secrets.
+Treat keys as opaque. They bind the mainnet script hash to an exact canonical withdrawal intent (`qsb-intent:mainnet:<hash>`), public transaction/solution (`qsb-assembly:mainnet:<hash>`), and returned assembly bytes (`…:raw`). The intent is durable before starting paid search work; the public assembly is bound before the manager releases material; the raw assembly is bound before helper signing, or before a one-input transaction is returned. An unanswered operation retains its claims. The manager must enforce equivalent bindings at its own signing boundary even if another client bypasses the SDK. Claims alone are not permission to disclose secrets.
 
-A conflicting claim stops the operation. Resume the original intent/assembly; do not reset claims to authorize a replacement. Provider errors before search creation keep the saved intent available for an identical retry. Unknown withdrawal submission outcomes require operator reconciliation and must never be resubmitted. Deposit retries resend only their original signed bytes. Each vault takes one deposit; stray payments are never spent or recovered through this app. A Config A vault takes none: `deposits.prepare` and `deposits.submit` refuse it before anything is signed or sent, and a server refusal (`vault_not_served`) of a deposit or resend is final.
+A cancelled intent keeps its record. The cancellation is a new record (`…:cancelled`), and the replacement intent takes the next key (`qsb-intent:mainnet:<hash>:1`, then `:2`). The assembly key has no such sequence: a vault authorizes one transaction, however many intents were cancelled before it.
+
+A conflicting claim stops the operation. Resume the original intent/assembly; never delete or reset claims to authorize a replacement. `withdrawals.cancel` is the only way to replace an intent ([below](#when-a-withdrawal-cant-proceed)). Provider errors before search creation keep the saved intent available for an identical retry. Unknown withdrawal submission outcomes require operator reconciliation and must never be resubmitted. Deposit retries resend only their original signed bytes. Each vault takes one deposit; stray payments are never spent or recovered through this app. A Config A vault takes none: `deposits.prepare` and `deposits.submit` refuse it before anything is signed or sent, and a server refusal (`vault_not_served`) of a deposit or resend is final.
+
+## When a withdrawal can't proceed
+
+The SDK throws a `QsbError` for each state below. Branch on its `code`, not its message: `qsbErrorCodes` lists every code and its meaning. `details` carries the rates or the job id, and `cause` the service's `ApiRequestError`, when there is one. Other failures, such as a refused signature check, are plain errors that stop the operation.
+
+**`withdrawals.create` got no answer** (`withdrawal_unconfirmed`). The service may or may not have the withdrawal. Call `create` again with the vault id only. If the service has it, that returns it, whatever the fee minimum or solver release is now. If it doesn't, the saved intent is sent again, unless its terms no longer hold:
+
+- `fee_below_minimum`: the miner's minimum rose above the intent's fee. Wait, or replace the intent.
+- `withdrawal_solver_changed`: the service moved to another solver release. Replace the intent.
+
+**Replacing an intent.** Cancel it, then create another:
+
+```ts
+try {
+  await qsb.withdrawals.create({ vaultId, costAccepted: true });
+} catch (error) {
+  if (!(error instanceof QsbError) || !["fee_below_minimum", "withdrawal_solver_changed"].includes(error.code)) throw error;
+  await qsb.withdrawals.cancel(vaultId);
+  await qsb.withdrawals.create({ vaultId, helper, destination, feeRate: "6", costAccepted: true });
+}
+```
+
+You don't need to know whether the first request arrived. The service either has the withdrawal and refuses to cancel (`withdrawal_exists`), or permanently refuses that intent, even if the request arrives later. The journal releases the intent only after the service's confirmation, so repeat a cancellation that got no answer (`withdrawal_cancel_unconfirmed`). Cancelling is refused once the vault's one-time authorization is bound to a transaction (`withdrawal_authorized`). A service without the cancel route answers `withdrawal_cancel_unconfirmed`, and the intent stays in force.
+
+**A withdrawal the service has can't be cancelled or replaced.** Its deposit stays reserved to it, and its destination, amount and fee are fixed before the search because the solution commits to them.
+
+**The miner's minimum rises after the search** (`fee_below_minimum` from `withdrawals.submit`). Nothing is sent and the approval isn't used. The signed withdrawal doesn't expire: keep it, and submit the same bytes when the minimum falls to its rate. The SDK checks the minimum before asking for approval and again after it, because the service makes one submission attempt. `withdrawals.feeStatus(jobId)` returns `feeRate`, `minimumFeeRate` and `sufficient`, so you can check before you gather signers. `feeRate` there assumes the largest possible transaction; the signed one may pay slightly more. There is no way to raise the fee, so choose a `feeRate` with room above the minimum: a search can take hours.
+
+**`withdrawals.submit` got no answer** (`submission_uncertain`). Never submit again. Check `withdrawals.status`.
 
 ## CLI and agent protocol
 
@@ -96,7 +127,7 @@ The adapter responds with exactly `{"result": value}` and exits zero. Nonzero ex
 | `custody.authorizeWithdrawal` | `WithdrawalSigningRequest` | Vault-authorized raw transaction hex: helper unsigned, or complete without a helper |
 | `wallet.signPsbt` | `{ address, psbt, inputs }` | Signed PSBT as base64; never broadcast |
 
-`qsb --help` lists commands. `vault create --descriptor <file>` registers a public descriptor; `withdraw prepare <job> --out <file>` exports a public signing request; `withdraw assemble` obtains external authorizations. The CLI accepts no backup, seed, passphrase, raw-key or credential options and creates no session cache. `--home` stores only public pending-deposit records. Files are owner-only, flushed before success, and never overwritten. Exit codes: 0 success, 1 failed/refused/uncertain, 2 usage. `withdraw submit` displays the exact destination, payout, fee and txid and requires that txid as approval. `--approve-txid` bypasses terminal interaction and requires your own approval gate first. Non-interactive callers must supply it; the CLI never waits on their stdin for approval. Usage failures identify missing options or output-path problems, API failures expose only allowlisted public codes, and agent failures identify the failed operation without printing response payloads or stderr.
+`qsb --help` lists commands. `vault create --descriptor <file>` registers a public descriptor; `withdraw prepare <job> --out <file>` exports a public signing request; `withdraw assemble` obtains external authorizations. `withdraw cancel <vault>` and `withdraw fee <job>` are `withdrawals.cancel` and `withdrawals.feeStatus`. The CLI accepts no backup, seed, passphrase, raw-key or credential options and creates no session cache. `--home` stores only public pending-deposit records. Files are owner-only, flushed before success, and never overwritten. Exit codes: 0 success, 1 failed/refused/uncertain, 2 usage. `withdraw submit` displays the exact destination, payout, fee and txid and requires that txid as approval. `--approve-txid` bypasses terminal interaction and requires your own approval gate first. Non-interactive callers must supply it; the CLI never waits on their stdin for approval. Usage failures identify missing options or output-path problems, SDK and API failures expose only their public codes and fixed descriptions, and agent failures identify the failed operation without printing response payloads or stderr.
 
 ## Compatibility and validation
 
