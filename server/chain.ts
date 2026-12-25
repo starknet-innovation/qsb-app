@@ -72,6 +72,34 @@ const pause = (ms: number, signal: AbortSignal) =>
     signal.addEventListener("abort", done);
     if (signal.aborted) done();
   });
+/**
+ * A signal that aborts after `ms` or with `outer`. Its own timer and listener hold it: a signal
+ * from AbortSignal.any or AbortSignal.timeout can be garbage-collected while a body is being read,
+ * and then never aborts it.
+ */
+function deadline(ms: number, outer?: AbortSignal) {
+  const controller = new AbortController();
+  const end = () => controller.abort(outer?.reason);
+  const timer = setTimeout(() => controller.abort(new DOMException("Chain lookup timed out.", "TimeoutError")), ms);
+  outer?.addEventListener("abort", end);
+  if (outer?.aborted) end();
+  return {
+    signal: controller.signal,
+    clear: () => {
+      clearTimeout(timer);
+      outer?.removeEventListener("abort", end);
+    },
+  };
+}
+/** `work`, or `signal`'s reason as soon as it aborts, even if the work doesn't notice. */
+function unlessAborted<T>(signal: AbortSignal, work: Promise<T>): Promise<T> {
+  return withApiErrorCode("chain_unavailable", () => new Promise<T>((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort);
+    if (signal.aborted) abort();
+    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  }));
+}
 type Provider = { base: string; networkCheckedAt?: number };
 /** Whether the provider passed a network check that can still be reused. */
 function networkChecked({ networkCheckedAt }: Provider) {
@@ -96,8 +124,14 @@ export class Esplora {
    * seconds, which cover every request and wait.
    */
   private async read(path: string, signal?: AbortSignal) {
-    const timeout = AbortSignal.timeout(15000);
-    const ended = signal ? AbortSignal.any([timeout, signal]) : timeout;
+    const whole = deadline(15000, signal);
+    try {
+      return await this.lookup(path, whole.signal);
+    } finally {
+      whole.clear();
+    }
+  }
+  private async lookup(path: string, ended: AbortSignal) {
     let asked = this.providers.map((_, i) => (this.current + i) % this.providers.length);
     const slow = new Set<number>();
     for (let retry = 0; ; retry++) {
@@ -108,10 +142,11 @@ export class Esplora {
       for (const [position, index] of asked.entries()) {
         const provider = this.providers[index]!;
         const last = position === asked.length - 1 && !limited.length;
-        const cap = last || slow.has(index) ? undefined : AbortSignal.timeout(FAILOVER_AFTER_MS);
+        const cap = last || slow.has(index) ? undefined : deadline(FAILOVER_AFTER_MS, ended);
         this.current = index;
         try {
-          return await this.ask(provider, path, cap ? AbortSignal.any([ended, cap]) : ended);
+          const signal = cap?.signal ?? ended;
+          return await unlessAborted(signal, this.ask(provider, path, signal));
         } catch (error) {
           if (error instanceof ChainNotFound) throw error;
           this.current = (index + 1) % this.providers.length;
@@ -122,7 +157,7 @@ export class Esplora {
           // A failure that can pass is the one to report: callers retry it.
           if (failure === undefined || (failure instanceof ChainError && failure.code !== "chain_unavailable")) failure = error;
           if (ended.aborted) throw failure;
-          if (cap?.aborted) {
+          if (cap?.signal.aborted) {
             slow.add(index);
             cutOff.push(index);
             continue;
@@ -131,6 +166,8 @@ export class Esplora {
           if (wait === undefined) continue;
           limited.push(index);
           longest = Math.max(longest, wait);
+        } finally {
+          cap?.clear();
         }
       }
       asked = [...limited, ...cutOff];

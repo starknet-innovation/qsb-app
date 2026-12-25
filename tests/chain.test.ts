@@ -1,3 +1,7 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as btc from "@scure/btc-signer";
 import { hex } from "@scure/base";
@@ -273,12 +277,6 @@ describe("chain provider requests", () => {
       const hangs: Answer = (_path, signal) => new Promise((_, reject) => { signal.addEventListener("abort", () => reject(signal.reason)); });
       beforeEach(() => {
         vi.useFakeTimers();
-        // Fake timers don't drive AbortSignal.timeout.
-        vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
-          const deadline = new AbortController();
-          setTimeout(() => deadline.abort(new DOMException("timed out", "TimeoutError")), ms);
-          return deadline.signal;
-        });
       });
 
       it("is asked after three seconds", async () => {
@@ -293,10 +291,12 @@ describe("chain provider requests", () => {
 
       it("is asked first by the next lookup when the caller's time ran out", async () => {
         const { chain, requests } = providers(hangs, healthy);
-        const checked = expect(chain.assertNetwork(AbortSignal.timeout(1000))).rejects.toThrow("timed out");
+        const caller = new AbortController();
+        const checked = expect(chain.assertNetwork(caller.signal)).rejects.toThrow("out of time");
         await vi.advanceTimersByTimeAsync(1000);
+        caller.abort(new Error("out of time"));
         await checked;
-        await chain.assertNetwork(AbortSignal.timeout(1000));
+        await chain.assertNetwork();
         expect(requests).toEqual(["first /block-height/0", "second /block-height/0"]);
       });
 
@@ -335,6 +335,35 @@ describe("chain provider requests", () => {
       });
     });
 
+    it("is asked first only while it is the one that answered last", async () => {
+      vi.useFakeTimers();
+      let limited = true;
+      const { chain, requests } = providers((path, signal) => {
+        const answer = limited ? new Response("", { status: 429 }) : healthy(path, signal);
+        limited = false;
+        return answer;
+      }, () => new Response("", { status: 500 }));
+      const checked = chain.assertNetwork();
+      await vi.advanceTimersByTimeAsync(500);
+      await checked;
+      await chain.status(id);
+      expect(requests).toEqual([
+        "first /block-height/0", "second /block-height/0", "first /block-height/0", `first /tx/${id}/status`,
+      ]);
+    });
+
+    it("waits for the longer of two Retry-After values", async () => {
+      vi.useFakeTimers();
+      const after = (seconds: string): Answer => () => new Response("", { status: 429, headers: { "retry-after": seconds } });
+      const { chain, requests } = providers(after("4"), after("2"));
+      const checked = expect(chain.assertNetwork()).rejects.toMatchObject({ code: "chain_unavailable" });
+      await vi.advanceTimersByTimeAsync(3999);
+      expect(requests).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(11001);
+      await checked;
+      expect(requests.length).toBeGreaterThan(2);
+    });
+
     it("only asks the rate-limited one again, and logs no transaction", async () => {
       vi.useFakeTimers();
       const { chain, requests } = providers(() => new Response("", { status: 500 }), () => new Response("", { status: 429 }));
@@ -347,5 +376,25 @@ describe("chain provider requests", () => {
       ]);
       expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).not.toContain(id);
     });
+  });
+  it("stop at the caller's deadline when an answer stalls part-way, even after a garbage collection", async () => {
+    // A real server and real signals: a mocked body would hide a signal that was collected.
+    setFlagsFromString("--expose_gc");
+    const gc = runInNewContext("gc") as () => void;
+    const server = createServer((_request, response) => { response.writeHead(200); response.write("0000"); });
+    await new Promise<void>((resolve) => { server.listen(0, "127.0.0.1", resolve); });
+    const collect = setInterval(gc, 20);
+    const quiet = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const chain = new Esplora(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+      const started = Date.now();
+      await expect(chain.assertNetwork(AbortSignal.timeout(500))).rejects.toMatchObject({ name: "TimeoutError" });
+      expect(Date.now() - started).toBeLessThan(3000);
+    } finally {
+      clearInterval(collect);
+      quiet.mockRestore();
+      server.closeAllConnections();
+      server.close();
+    }
   });
 });

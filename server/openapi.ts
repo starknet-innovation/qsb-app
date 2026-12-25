@@ -619,10 +619,11 @@ const reservations = source(
 );
 // Any chain read first needs a check of the provider's network, at most ten
 // minutes old. A request that fails before any response, or an error status,
-// from every provider is a 503 chain_unavailable. An answer that doesn't parse is a 502 chain_error; one that is too large or
-// fails a check (another network, inconsistent) a 409 chain_error.
+// from every provider is a 503 chain_unavailable. An answer that doesn't parse
+// is a 502 chain_error; one that is too large or fails a check (another
+// network, inconsistent) a 409 chain_error.
 const chainRead = source(
-  ["chain.ts | ask", "chain.ts | fetchText", "chain.ts | answer"],
+  ["chain.ts | unlessAborted", "chain.ts | ask", "chain.ts | fetchText", "chain.ts | answer"],
   {
     409: ["chain_error"],
     502: ["chain_error"],
