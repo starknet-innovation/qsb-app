@@ -327,7 +327,8 @@ it.each(["native", "mpc"] as const)("pins the %s policy and sends custody the ex
     vi.spyOn(client as unknown as { vaultRecord(id: string): Promise<{ vaults: unknown[] }> }, "vaultRecord").mockResolvedValueOnce({ vaults: [stripped] });
     await expect(client.withdrawals.create(input)).rejects.toThrow("Recovery descriptor mismatch");
     expect(confirm).toHaveBeenCalledWith(stripped);
-    expect(manager.rows.size).toBe(0);
+    // Only the deposit's record: nothing about the withdrawal was journaled.
+    expect([...manager.rows.keys()]).toEqual([`qsb-deposit:mainnet:${vault.scriptHash}`]);
     expect(w.requests.some(r => r.method === "POST" && r.url.endsWith("/jobs"))).toBe(false);
   }
   confirm.mockClear();

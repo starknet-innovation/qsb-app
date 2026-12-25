@@ -22,8 +22,9 @@ No backups, passphrases, seeds, raw keys or session caches are accepted by this 
   deposit submit --prepared <file> --signed <PSBT file> --accept-costs
   deposit status <vault> | deposit resubmit <vault>
   withdraw create <vault> [--helper <txid:vout>] --destination <address> --fee-rate <sat/vB> --accept-costs
-                  [--solver <id>]
+                  [--solver <id>] [--funding <txid:vout>]
                   Without --helper the vault is the only input.
+                  --funding names your deposit when the agent's store has none recorded and no saved intent.
                   Retry with the vault id and --accept-costs only: the agent retains the exact intent.
   withdraw cancel <vault>
                   Releases a saved intent the service has no withdrawal for, so another can be created.
@@ -52,7 +53,7 @@ const options = {
   name: { type: "string" }, descriptor: { type: "string" }, amount: { type: "string" },
   "fee-rate": { type: "string" }, utxo: { type: "string", multiple: true }, out: { type: "string" },
   prepared: { type: "string" }, signed: { type: "string" }, "accept-costs": { type: "boolean" },
-  "service-fee": { type: "string" }, helper: { type: "string" }, destination: { type: "string" },
+  "service-fee": { type: "string" }, helper: { type: "string" }, funding: { type: "string" }, destination: { type: "string" },
   solver: { type: "string" }, "approve-txid": { type: "string" }, help: { type: "boolean", short: "h" },
 } as const;
 function point(value: string) {
@@ -126,7 +127,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       }
       case "withdraw create":
         arity(3); print(await client.withdrawals.create({ vaultId: identifier(), costAccepted: cost(),
-          ...(v.helper ? { helper: point(v.helper) } : {}), ...(v.destination ? { destination: v.destination } : {}),
+          ...(v.helper ? { helper: point(v.helper) } : {}), ...(v.funding ? { funding: point(v.funding) } : {}), ...(v.destination ? { destination: v.destination } : {}),
           ...(v["fee-rate"] ? { feeRate: v["fee-rate"] } : {}), ...(v.solver ? { solverReleaseId: v.solver } : {}) })); return 0;
       case "withdraw cancel": arity(3); print(await client.withdrawals.cancel(identifier())); return 0;
       case "withdraw fee": arity(3); print(await client.withdrawals.feeStatus(identifier())); return 0;

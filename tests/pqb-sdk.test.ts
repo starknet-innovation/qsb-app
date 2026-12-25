@@ -29,7 +29,10 @@ it("registers and funds a public PQB descriptor, then journals its pinned withdr
   await expect(client.deposits.prepare(vault.id, { amount: 1000n, feeRate: "2", utxos: [{ txid: owner.fundingTxid, vout: 1 }] })).rejects.toThrow("already has a deposit");
   const input = { vaultId: vault.id, destination: owner.address, helper: { txid: owner.fundingTxid, vout: 1 }, feeRate: "2", costAccepted: true as const };
   // An unavailable solver must leave just the descriptor confirmed at registration.
-  const confirmed = new Map([[`qsb-policy:mainnet:${vault.scriptHash}`, vault.configuration.publicStateHash]]);
+  const confirmed = new Map([
+    [`qsb-policy:mainnet:${vault.scriptHash}`, vault.configuration.publicStateHash],
+    [`qsb-deposit:mainnet:${vault.scriptHash}`, JSON.stringify({ txid: submitted.txid, vout: 0 })],
+  ]);
   vi.stubEnv("SOLVER_RELEASE_ID", retiredFixture.id);
   await expect(client.withdrawals.create(input)).rejects.toThrow("different vault protocol");
   expect(manager.rows).toEqual(confirmed);

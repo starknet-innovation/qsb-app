@@ -27,6 +27,12 @@ export const qsbErrorCodes = {
     "One-time material may already be disclosed for this intent, so it can't be cancelled. Continue with the authorized withdrawal.",
   withdrawal_cancel_unconfirmed:
     "It isn't known whether the service cancelled the intent. Nothing was released: cancel again, or resume the intent.",
+  deposit_recorded:
+    "The authorization store already records a signed deposit for this vault. A vault takes one deposit: don't sign another. Resend the recorded one, or check the chain for it.",
+  funding_unrecorded:
+    "The authorization store has no deposit for this vault and no saved intent names one, so the SDK can't tell which output is yours. Pass the deposit's outpoint as funding: { txid, vout }. Nothing was created.",
+  funding_mismatch:
+    "The service's funding for this vault isn't the deposit the authorization store records. Nothing was created. Don't authorize a withdrawal of it.",
   submission_disabled: "Submission to the miner is switched off. The signed withdrawal wasn't accepted; keep it.",
   submission_uncertain:
     "It isn't known whether the signed withdrawal reached the miner. Keep it, check its status, and never submit it again.",

@@ -69,6 +69,12 @@ export interface Credentials {
 export type CreateWithdrawal = {
   vaultId: string;
   helper?: { txid: string; vout: number };
+  /**
+   * The vault's deposit outpoint. Needed only when the authorization store has no deposit for the
+   * vault (one paid without this SDK, or before it recorded deposits) and no saved intent supplies
+   * it. It is recorded for good once it matches the deposit the service reports.
+   */
+  funding?: { txid: string; vout: number };
   destination?: string;
   feeRate?: string;
   solverReleaseId?: string;
