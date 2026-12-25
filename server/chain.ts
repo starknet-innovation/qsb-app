@@ -37,22 +37,60 @@ export class ChainNotFound extends ChainError {
 const transactionLookup = /^\/tx\/[0-9a-f]{64}\/(?:hex|status)$/i;
 /** Parse a provider's answer. A malformed one keeps its error and reports chain_error. */
 const answer = <T>(parse: () => T): T => withApiErrorCode("chain_error", parse);
+/** How long a passed network check is reused. The provider's address never changes in a process. */
+const NETWORK_CHECK_REUSE_MS = 10 * 60_000;
+/** The waits before asking a rate-limited (429) provider again, when it names none. */
+const RATE_LIMIT_WAITS_MS = [500, 1500];
+/** The longest wait a provider can ask for (`Retry-After`) and still be asked again. */
+const RATE_LIMIT_MAX_WAIT_MS = 5000;
+/** Milliseconds to wait before asking again after `retry` earlier retries, or undefined to give up. */
+function rateLimitWait(response: Response, retry: number): number | undefined {
+  const wait = RATE_LIMIT_WAITS_MS[retry];
+  if (wait === undefined) return undefined;
+  const asked = response.headers.get("retry-after");
+  if (asked === null) return wait;
+  const ms = /^\d+$/.test(asked.trim()) ? Number(asked) * 1000 : Date.parse(asked) - Date.now();
+  if (Number.isNaN(ms)) return wait;
+  return ms > RATE_LIMIT_MAX_WAIT_MS ? undefined : Math.max(ms, wait);
+}
+/** Resolves after `ms`, or as soon as `signal` aborts. */
+const pause = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener("abort", done);
+    if (signal.aborted) done();
+  });
 export class Esplora {
+  private networkCheckedAt?: number;
   constructor(
     private base = chainBase,
     private request: typeof fetch = fetch,
   ) {}
-  /** `signal` can end the request sooner than its own 15 seconds. */
+  /**
+   * One lookup, asked again up to twice if the provider answers 429. `signal` can end it sooner
+   * than its own 15 seconds, which cover every attempt and the waits between them.
+   */
   private async read(path: string, signal?: AbortSignal) {
-    // A request that fails before a response (DNS, refused, timeout) keeps its error and
-    // reports chain_unavailable, like an error status.
     const timeout = AbortSignal.timeout(15000);
-    const r = await withApiErrorCode("chain_unavailable", () =>
-      this.request(`${this.base}${path}`, {
-        redirect: "error",
-        signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
-      }),
-    );
+    const ended = signal ? AbortSignal.any([timeout, signal]) : timeout;
+    let r: Response;
+    for (let retry = 0; ; retry++) {
+      // A request that fails before a response (DNS, refused, timeout) keeps its error and
+      // reports chain_unavailable, like an error status.
+      r = await withApiErrorCode("chain_unavailable", () =>
+        this.request(`${this.base}${path}`, { redirect: "error", signal: ended }),
+      );
+      const wait = r.status === 429 ? rateLimitWait(r, retry) : undefined;
+      if (wait === undefined) break;
+      await r.body?.cancel().catch(() => {});
+      await pause(wait, ended);
+      if (ended.aborted) break;
+    }
     if (!r.ok) {
       const message = `Chain lookup failed (${r.status}). Retry before signing.`;
       throw r.status === 404 && transactionLookup.test(path)
@@ -64,13 +102,17 @@ export class Esplora {
       throw new ChainError("Chain response exceeds limit.");
     return text;
   }
+  /** Checks that the provider serves this network. Only a passed check is reused. */
   async assertNetwork(signal?: AbortSignal) {
     const expected = NETWORK_CONFIG.genesisHash;
-    // Check each operation; do not cache a provider's identity across requests.
+    const age = this.networkCheckedAt === undefined ? Infinity : Date.now() - this.networkCheckedAt;
+    if (age >= 0 && age < NETWORK_CHECK_REUSE_MS) return;
+    this.networkCheckedAt = undefined;
     if ((await this.read("/block-height/0", signal)).trim() !== expected)
       throw new ChainError(
         `Chain provider is not Bitcoin ${NETWORK_ID}. Signing and submission are blocked.`,
       );
+    this.networkCheckedAt = Date.now();
   }
   async raw(id: string) {
     await this.assertNetwork();
