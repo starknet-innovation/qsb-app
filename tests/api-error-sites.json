@@ -25,6 +25,7 @@
   "app.ts | POST /api/webhooks | 400 | webhook_url_invalid | e.message",
   "app.ts | POST /api/webhooks | 409 | webhook_limit_reached | e.message",
   "app.ts | POST /api/webhooks/:id/delete | 404 | webhook_not_found | Webhook not found.",
+  "app.ts | GET /api/vaults | 400 | invalid_request | Use a vault id, or a cursor from a previous page and a limit from 1 to 100.",
   "app.ts | POST /api/vaults | 403 | owner_not_allowlisted | This wallet is not on this deployment's allowlist.",
   "app.ts | POST /api/vaults | 409 | vault_not_served | This deployment serves PQB vaults only: a Config A vault takes no deposit and its withdrawals are not searched.",
   "app.ts | POST /api/vaults | 400 | vault_invalid | Invalid vault ownership or funding state.",

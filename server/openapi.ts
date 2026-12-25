@@ -13,7 +13,7 @@ import {
   challengeRequest,
   eventType,
   eventsCursorParam,
-  eventsLimitParam,
+  pageLimitParam,
   fundRequest,
   fundResubmitRequest,
   fundSubmitRequest,
@@ -873,7 +873,13 @@ export const apiRoutes: readonly ApiRoute[] = [
     path: "/api/vaults",
     operationId: "listVaults",
     summary: "The owner's vaults",
+    description: "A vault record is about 43 KB. Without parameters this returns every vault, so an owner with many should page: pass `limit`, then `next` as `after` until it is null. Pages are ordered by vault id, and `resendable`, `noDeposit` and `strayPayments` cover the vaults of the page.",
     auth: true,
+    query: {
+      id: describe(z.string().uuid(), "Only this vault: `vaults` has one entry, or none if the owner has no such vault. Not combined with `after` or `limit`."),
+      after: describe(z.string().uuid(), "A `next` cursor from a previous page."),
+      limit: describe(pageLimitParam.clone(), "Vaults per page, 1 to 100. Default 50 when `after` is given."),
+    },
     responses: {
       200: {
         description: "The vaults.",
@@ -891,10 +897,14 @@ export const apiRoutes: readonly ApiRoute[] = [
             z.array(strayPayments),
             "One record per vault with flagged stray payments, as last checked by `GET /api/vaults/{id}/funding`.",
           ),
+          next: describe(
+            z.string().nullable().optional(),
+            "Only on a page: the cursor of the next one, or null on the last.",
+          ),
         }),
       },
     },
-    errors: {},
+    errors: { 400: ["invalid_request"] },
   },
   {
     method: "post",
@@ -1282,7 +1292,7 @@ export const apiRoutes: readonly ApiRoute[] = [
     auth: true,
     query: {
       after: describe(eventsCursorParam, "A `next` cursor from a previous page."),
-      limit: describe(eventsLimitParam, "Events per page, 1 to 100. Default 50."),
+      limit: describe(pageLimitParam.clone(), "Events per page, 1 to 100. Default 50."),
     },
     responses: {
       200: { description: "A page of events.", schema: eventsResponse },

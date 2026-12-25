@@ -112,6 +112,15 @@ A solved result has eight `round1` and nine `round2` indices from one 109-entry 
 
 The older Config A protocol is read-only: its existing vaults and jobs stay listed, and its deposits (`vault_not_served`) and withdrawals (`solver_not_served`) are refused.
 
+## Listing vaults
+
+A vault record is about 43 KB, mostly its public state, so an owner with many vaults should page or read one:
+- `GET /api/vaults?limit=<1-100>&after=<cursor>` returns one page in vault-id order, with `next`: pass it as `after` until it is `null`. The default page is 50 when only `after` is given. A vault registered while you page can be missed if its id sorts before the cursor.
+- `GET /api/vaults?id=<vault id>` returns that vault alone in `vaults`, or an empty list. It can't be combined with `limit` or `after`.
+- Without parameters it returns every vault and no `next`.
+
+`resendable`, `noDeposit` and `strayPayments` cover the vaults in the response. The SDK's `vaults.list()` reads page by page, and its other calls read only their own vault, except `vaults.create`, which compares the new vault with every existing one.
+
 ## Stray payments
 
 A vault takes exactly one deposit, its recorded `funding`. **Never pay a vault's script a second time.** No withdrawal spends such a payment, and the service offers no way to recover it.

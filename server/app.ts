@@ -25,6 +25,7 @@ import {
   fundSubmitRequest,
   submitRequest,
   transactionIdParam,
+  vaultsQuery,
   verifyRequest,
   webhookRequest,
   withdrawalIdParam,
@@ -204,6 +205,7 @@ export function createApp(
     put: (row, expected, options) => records.put(row, expected, options),
     delete: (pk, sk, expected) => records.delete(pk, sk, expected),
     list: (pk, prefix) => records.list(pk, prefix),
+    listPage: (pk, prefix, page) => records.listPage(pk, prefix, page),
     reservationRows: () => records.reservationRows(),
     atomicPut: (writes) => records.atomicPut(writes),
     recordDropped: () => {},
@@ -216,6 +218,7 @@ export function createApp(
     put: (row, expected, options) => current().put(row, expected, options),
     delete: (pk, sk, expected) => current().delete(pk, sk, expected),
     list: (pk, prefix) => current().list(pk, prefix),
+    listPage: (pk, prefix, page) => current().listPage(pk, prefix, page),
     reservationRows: () => current().reservationRows(),
     atomicPut: (writes) => current().atomicPut(writes),
     recordDropped: (owner, vaultId) => current().recordDropped(owner, vaultId),
@@ -623,7 +626,24 @@ export function createApp(
   installApiKeyRoutes(app, store, apiKeys);
   app.get("/api/vaults", async (c) => {
     const owner = c.get("owner");
-    const rows = await store.list(`OWNER#${owner}`, "VAULT#");
+    const query = vaultsQuery.safeParse(c.req.query());
+    if (!query.success)
+      return apiError(c, 400, "invalid_request", "Use a vault id, or a cursor from a previous page and a limit from 1 to 100.");
+    const { id, after, limit } = query.data;
+    const paged = after !== undefined || limit !== undefined;
+    const size = Number(limit ?? 50);
+    let rows: Row[], next: string | null = null;
+    if (id !== undefined) {
+      const row = await store.get(`OWNER#${owner}`, `VAULT#${id}`);
+      rows = row ? [row] : [];
+    } else if (paged) {
+      // One more row than the page tells whether another page follows.
+      rows = await store.listPage(`OWNER#${owner}`, "VAULT#", { after, limit: size + 1 });
+      if (rows.length > size) {
+        rows = rows.slice(0, size);
+        next = rows.at(-1)!.sk.slice("VAULT#".length);
+      }
+    } else rows = await store.list(`OWNER#${owner}`, "VAULT#");
     // Vaults that take no deposit, because another vault holds their script: the deposit routes
     // refuse them, so clients refuse before anything is signed.
     const held = await Promise.all(rows.map((r) => scriptHeldElsewhere(owner, r.vault as PublicVault)));
@@ -646,6 +666,7 @@ export function createApp(
       noDeposit,
       // Payments to a vault's script beyond its recorded deposit, as last checked. Never spent.
       strayPayments: rows.flatMap((r) => strayPaymentsOf(r) ?? []),
+      ...(paged ? { next } : {}),
     });
   });
   app.get("/api/payment-utxos", async (c) =>
