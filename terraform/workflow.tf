@@ -49,7 +49,7 @@ locals {
           next = "waitForCompute"
         } },
         { waitForCompute = { call = "sys.sleep", args = { seconds = "$${state.waitSeconds}" }, next = "coordinateSearch" } },
-        { saveContinuation = { assign = [{ continuation = { owner = "$${state.owner}", jobId = "$${state.jobId}", revision = "$${state.revision}", chainReadFailures = "$${state.chainReadFailures}", polls = 0 } }] } },
+        { saveContinuation = { assign = [{ continuation = { owner = "$${state.owner}", jobId = "$${state.jobId}", revision = "$${state.revision}", chainReadFailures = "$${state.chainReadFailures}", providerUnavailableSince = "$${map.get(state, \"providerUnavailableSince\")}", polls = 0 } }] } },
         { continueSearch = {
           call = "http.post"
           args = {

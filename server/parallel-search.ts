@@ -343,7 +343,7 @@ export async function parallelTick(
   // A refused image read counts too: it holds finished results back just as an unanswered one does.
   let unavailable: Error | undefined, answered = false;
   // Decided once, so the whole tick agrees on it.
-  const outageOver = event.providerUnavailableSince !== undefined &&
+  const outageOver = typeof event.providerUnavailableSince === "string" &&
     Date.now() - Date.parse(event.providerUnavailableSince) >= PROVIDER_OUTAGE_LIMIT_MS;
   // Called once the tick has saved its progress.
   const trackOutage = () => {

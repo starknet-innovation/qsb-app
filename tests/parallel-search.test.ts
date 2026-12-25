@@ -952,6 +952,12 @@ describe("a provider that doesn't answer", () => {
   });
 
   const since = "2026-12-01T11:50:00.000Z";
+  it("starts an outage after a workflow continuation that carried none", async () => {
+    await seed({ status: "searching", parallelSlots: [slot(0)] });
+    states.c0 = down();
+    expect(await tick({ ...event, providerUnavailableSince: null })).toMatchObject({ providerUnavailableSince: "2026-12-01T12:00:00.000Z" });
+  });
+
   it("ends the outage on an answered paused drain", async () => {
     await seed({ status: "paused", parallelSlots: [slot(0)] });
     const drained = await tick({ ...event, providerUnavailableSince: since });
