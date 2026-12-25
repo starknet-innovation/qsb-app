@@ -201,4 +201,87 @@ describe("chain provider requests", () => {
       expect(request).toHaveBeenCalledTimes(1);
     });
   });
+  describe("with a second provider", () => {
+    const genesis = "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f";
+    const FIRST = "https://first.invalid", SECOND = "https://second.invalid";
+    const unmined = () => Response.json({ confirmed: false });
+    type Answer = (path: string, signal: AbortSignal) => Response | Promise<Response>;
+    /** Two providers and the requests they got, in order. */
+    const providers = (first: Answer, second: Answer) => {
+      const requests: string[] = [];
+      const chain = new Esplora([FIRST, SECOND], (async (url: string, init: RequestInit) => {
+        const { origin, pathname } = new URL(url);
+        requests.push(`${origin === FIRST ? "first" : "second"} ${pathname}`);
+        return (origin === FIRST ? first : second)(pathname, init.signal!);
+      }) as unknown as typeof fetch);
+      return { chain, requests };
+    };
+    const healthy: Answer = (path) => (path === "/block-height/0" ? new Response(genesis) : unmined());
+    beforeEach(() => { vi.spyOn(console, "warn").mockImplementation(() => {}); });
+    afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+    it.each<[string, Answer]>([
+      ["429", () => new Response("", { status: 429 })],
+      ["429 asking for an hour", () => new Response("", { status: 429, headers: { "retry-after": "3600" } })],
+      ["500", () => new Response("", { status: 500 })],
+      ["no answer", () => Promise.reject(new TypeError("fetch failed"))],
+    ])("asks it at once when the first fails (%s), and keeps using it", async (_name, first) => {
+      const { chain, requests } = providers(first, healthy);
+      expect(await chain.status(id)).toEqual({ confirmed: false, confirmations: 0 });
+      expect(await chain.status(id)).toEqual({ confirmed: false, confirmations: 0 });
+      expect(requests).toEqual([
+        "first /block-height/0", "second /block-height/0", `second /tx/${id}/status`, `second /tx/${id}/status`,
+      ]);
+    });
+
+    it("checks its network before using it part-way through, and refuses another network", async () => {
+      let limited = false;
+      const first: Answer = (path) => (limited ? new Response("", { status: 429 }) : healthy(path, new AbortController().signal));
+      const good = providers(first, healthy);
+      await good.chain.assertNetwork();
+      limited = true;
+      await good.chain.status(id);
+      expect(good.requests.slice(1)).toEqual([
+        `first /tx/${id}/status`, "second /block-height/0", `second /tx/${id}/status`,
+      ]);
+      limited = false;
+      const wrong = providers(first, () => new Response("ff".repeat(32)));
+      await wrong.chain.assertNetwork();
+      limited = true;
+      await expect(wrong.chain.status(id)).rejects.toMatchObject({ code: "chain_error", message: expect.stringContaining("not Bitcoin") });
+      expect(wrong.requests).not.toContain(`second /tx/${id}/status`);
+    });
+
+    it("isn't asked about a transaction the first doesn't know", async () => {
+      const { chain, requests } = providers(
+        (path) => (path === "/block-height/0" ? new Response(genesis) : new Response("", { status: 404 })), healthy);
+      await expect(chain.raw(id)).rejects.toMatchObject({ code: "chain_transaction_not_found" });
+      expect(requests).toEqual(["first /block-height/0", `first /tx/${id}/hex`]);
+    });
+
+    it("is asked when the first hangs", async () => {
+      const deadline = new AbortController();
+      const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => (ms === 5000 ? deadline.signal : new AbortController().signal));
+      const { chain, requests } = providers(
+        (_path, signal) => new Promise((_, reject) => { signal.addEventListener("abort", () => reject(signal.reason)); }), healthy);
+      const checked = chain.assertNetwork();
+      deadline.abort();
+      await checked;
+      expect(requests).toEqual(["first /block-height/0", "second /block-height/0"]);
+      expect(timeout).toHaveBeenCalledWith(5000);
+    });
+
+    it("only asks the rate-limited one again, and logs no transaction", async () => {
+      vi.useFakeTimers();
+      const { chain, requests } = providers(() => new Response("", { status: 500 }), () => new Response("", { status: 429 }));
+      const checked = expect(chain.status(id)).rejects.toMatchObject({ code: "chain_unavailable" });
+      await vi.advanceTimersByTimeAsync(2000);
+      await checked;
+      expect(requests.map((r) => r.split(" ")[0])).toEqual(["first", "second", "second", "second"]);
+      expect(vi.mocked(console.warn).mock.calls[0]).toEqual([
+        JSON.stringify({ chainProvider: "unavailable", host: "first.invalid", httpStatus: 500 }),
+      ]);
+      expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).not.toContain(id);
+    });
+  });
 });

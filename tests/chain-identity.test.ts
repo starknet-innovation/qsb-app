@@ -1,7 +1,7 @@
 import {afterEach,describe,it,expect,vi} from 'vitest';
 const MAIN='000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f',TEST='00000000da84f2bafbbc53dee25a72ae507ff4914b867c565be350b0da8bf043';
 afterEach(()=>{vi.restoreAllMocks();vi.resetModules();vi.doUnmock('../src/lib/network');});
-async function load(network:'mainnet'){vi.resetModules();vi.doMock('../src/lib/network',async()=>{const btc=await import('@scure/btc-signer');return{NETWORK_ID:network,BITCOIN_NETWORK:network==='mainnet'?btc.NETWORK:btc.TEST_NETWORK,NETWORK_CONFIG:{chainUrl:'https://example.invalid',minerUrl:'https://example.invalid',genesisHash:network==='mainnet'?MAIN:TEST}}});return import('../server/chain');}
+async function load(network:'mainnet'){vi.resetModules();vi.doMock('../src/lib/network',async()=>{const btc=await import('@scure/btc-signer');return{NETWORK_ID:network,BITCOIN_NETWORK:network==='mainnet'?btc.NETWORK:btc.TEST_NETWORK,NETWORK_CONFIG:{chainUrls:['https://example.invalid'],minerUrl:'https://example.invalid',genesisHash:network==='mainnet'?MAIN:TEST}}});return import('../server/chain');}
 // TEST, the testnet4 genesis, stands in for a provider serving another chain.
 describe.each(['mainnet'] as const)('%s configured chain identity',network=>{
  it('checks exact genesis, reuses a passed check for ten minutes, then checks again',async()=>{

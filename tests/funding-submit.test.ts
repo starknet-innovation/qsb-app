@@ -483,7 +483,10 @@ describe("miner secret", () => {
 describe("chain lookup errors", () => {
   // The funding status fallback trusts only a definitive 404, never a provider failure.
   const read = (status: number, path = "/tx/" + "00".repeat(32) + "/status") =>
-    (new Esplora("https://chain.test", async () => new Response("", { status })) as unknown as {
+    (new Esplora("https://chain.test", async (url) =>
+      String(url).endsWith("/block-height/0") && path !== "/block-height/0"
+        ? new Response("000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f")
+        : new Response("", { status })) as unknown as {
       read(path: string): Promise<string>;
     }).read(path);
   it("raises ChainNotFound for a 404 from the transaction lookup", async () => {

@@ -19,7 +19,7 @@ export const API_BASE_PATH: ApiBasePath = "/v1";
 export const BITCOIN_NETWORK = btc.NETWORK;
 export const NETWORK_CONFIG = {
   label: "Bitcoin mainnet",
-  chainUrl: "https://blockstream.info/api",
+  chainUrls: ["https://blockstream.info/api", "https://mempool.space/api"],
   minerUrl: "https://slipstream.mara.com",
   explorerUrl: "https://mempool.space",
   genesisHash: "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f",
