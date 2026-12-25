@@ -48,6 +48,7 @@ import {
   type ApiKeyMetadata,
   type ApiKeyScope,
 } from "./scoped-keys";
+import { signedWithdrawalsRequest } from "./signed-withdrawals";
 import { MAX_RAISED_JOB_USD_CEILING } from "./gpu-spend";
 import { idempotencyKey, idempotentPosts } from "./idempotency";
 import type { Esplora } from "./chain";
@@ -549,6 +550,7 @@ export type ApiRoute = {
   body?: z.ZodType;
   /** The handler accepts a missing body. */
   bodyOptional?: true;
+
   responses: Partial<
     Record<SuccessStatus, { description: string; schema: z.ZodType }>
   >;
@@ -761,6 +763,23 @@ const ownerLimitsRead = source(
 );
 // Routes that check the owner allowlist (QSB_OWNER_ALLOWLIST).
 const allowlisted = merge(ownerLimitsRead, { 403: ["owner_not_allowlisted"] });
+const unsignedWithdrawal = source(["signed-withdrawals.ts | checkWithdrawalSignature", "signed-withdrawals.ts | noOrigin"], {
+  403: ["withdrawal_signature_required", "withdrawal_signature_invalid"],
+  503: ["app_origin_unavailable"],
+});
+const settingChange = source(["signed-withdrawals.ts | POST /api/account/signed-withdrawals", "signed-withdrawals.ts | noOrigin"], {
+  403: ["setting_signature_invalid"],
+  409: ["setting_changed"],
+  503: ["app_origin_unavailable"],
+});
+const signedWithdrawalsView = component(
+  "SignedWithdrawals",
+  z.object({
+    required: describe(z.boolean(), "Whether each new withdrawal needs the owner's wallet signature."),
+    nextChange: describe(z.number().int(), "The number to sign in the next change of this setting."),
+  }),
+  "The owner's signed-withdrawal setting.",
+);
 // The owner's single webhook row: a registration or deletion that keeps losing its version race.
 const webhookRow = source(["webhooks.ts | update"], { 409: ["state_conflict"] });
 
@@ -1103,14 +1122,14 @@ export const apiRoutes: readonly ApiRoute[] = [
     operationId: "createJob",
     summary: "Create a withdrawal job",
     description:
-      "Checks both inputs on the chain, reserves them atomically and starts the coordinator. `idempotencyKey` is the job id: the same manifest again returns the existing job (200); a different one is `idempotency_conflict`.",
+      "Checks both inputs on the chain, reserves them atomically and starts the coordinator. `idempotencyKey` is the job id: the same manifest again returns the existing job (200); a different one is `idempotency_conflict`. When the owner requires signed withdrawals, a new job needs the owner's BIP-322 signature of its withdrawal message in `X-Qsb-Withdrawal-Signature` (docs/API.md); returning an existing job doesn't.",
     auth: true,
     body: withdrawalSchema,
     responses: {
       200: { description: "The existing job.", schema: jobResponse },
       201: { description: "The job was created.", schema: jobResponse },
     },
-    errors: merge(inputCheck, writes, reservations, allowlisted, {
+    errors: merge(inputCheck, writes, reservations, allowlisted, unsignedWithdrawal, {
       429: ["owner_active_withdrawal_limit", "owner_gpu_budget_reached"],
       400: ["withdrawal_invalid"],
       404: ["vault_not_found"],
@@ -1282,6 +1301,26 @@ export const apiRoutes: readonly ApiRoute[] = [
       200: { description: "The revoked key.", schema: apiKeyResponse },
     },
     errors: merge(writes, apiKeyRevoke),
+  },
+  {
+    method: "get",
+    path: "/api/account/signed-withdrawals",
+    operationId: "getSignedWithdrawals",
+    summary: "Whether new withdrawals need the owner's wallet signature",
+    auth: true,
+    responses: { 200: { description: "The setting.", schema: signedWithdrawalsView } },
+    errors: {},
+  },
+  {
+    method: "post",
+    path: "/api/account/signed-withdrawals",
+    operationId: "setSignedWithdrawals",
+    summary: "Require, or stop requiring, the owner's wallet signature on new withdrawals",
+    description: "Takes the owner's BIP-322 signature of the setting message for `required` and `change` (`nextChange` from the GET), so a session or API key alone can't change it. See docs/API.md.",
+    auth: true,
+    body: signedWithdrawalsRequest,
+    responses: { 200: { description: "The setting now.", schema: signedWithdrawalsView } },
+    errors: merge(writes, settingChange),
   },
   {
     method: "get",

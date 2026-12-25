@@ -17,6 +17,9 @@ No backups, passphrases, seeds, raw keys or session caches are accepted by this 
 
   config | rates | service-fee
   utxos | vault list
+  account signed-withdrawals [--require on|off]
+                  Shows, or changes with a wallet signature, whether each new withdrawal needs the owner's
+                  wallet signature (the agent's wallet.signMessage). withdraw create then has it signed.
   vault create --name <name> --descriptor <public JSON file>
   deposit prepare <vault> --amount <BTC> --fee-rate <sat/vB> --utxo <txid:vout>... --out <file>
                   [--service-fee <max sats>]
@@ -72,7 +75,7 @@ const options = {
   "service-fee": { type: "string" }, helper: { type: "string" }, funding: { type: "string" }, destination: { type: "string" },
   solver: { type: "string" }, "funding-tx": { type: "string" }, "helper-tx": { type: "string" }, "vault-id": { type: "string" },
   deposit: { type: "string" }, state: { type: "string" }, hits: { type: "string" }, queue: { type: "string" }, "approve-txid": { type: "string" },
-  "approve-payout": { type: "string" }, help: { type: "boolean", short: "h" },
+  "approve-payout": { type: "string" }, require: { type: "string" }, help: { type: "boolean", short: "h" },
 } as const;
 function point(value: string) {
   const match = /^([0-9a-f]{64}):(\d{1,10})$/i.exec(value);
@@ -171,6 +174,13 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     switch (`${group} ${action ?? ""}`.trim()) {
       case "utxos": arity(1); print(await client.utxos()); return 0;
       case "vault list": arity(2); print(await client.vaults.list()); return 0;
+      case "account signed-withdrawals": {
+        arity(2);
+        const set = v.require;
+        if (set !== undefined && set !== "on" && set !== "off") throw new UsageError("--require is on or off.");
+        print(set === undefined ? await client.account.signedWithdrawals() : await client.account.requireSignedWithdrawals(set === "on"));
+        return 0;
+      }
       case "vault create":
         arity(2); print(await client.vaults.create({ name: need(v.name, "--name"),
           descriptor: JSON.parse(await readTextFile(io, need(v.descriptor, "--descriptor"))) })); return 0;
@@ -236,6 +246,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         "custody.confirmVault": "External recovery confirmation failed. Verify durable recovery for this exact public descriptor.",
         "custody.authorizeWithdrawal": "External withdrawal authorization failed. Review the exact signing request and the manager's one-time authorization state.",
         "wallet.signPsbt": "External wallet signing failed. Check the wallet connection and exact PSBT approval.",
+        "wallet.signMessage": "External message signing failed. The owner requires a wallet signature on new withdrawals; check the wallet connection and the message it showed.",
       };
       diagnostic = messages[error.operation];
     } else {

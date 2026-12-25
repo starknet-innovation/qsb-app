@@ -432,6 +432,16 @@ const cases: [ApiErrorCode, number, (f: Fixture) => Response | Promise<Response>
     await f.putVault({ status: "submitted", funding: manifest.funding });
     return f.call("POST", "/jobs", manifest);
   }],
+  ["withdrawal_signature_required", 403, async (f) => {
+    await f.store.put({ pk, sk: "SETTINGS#SIGNED_WITHDRAWALS", version: 0, required: true });
+    return f.call("POST", "/jobs", manifest);
+  }],
+  ["withdrawal_signature_invalid", 403, async (f) => {
+    await f.store.put({ pk, sk: "SETTINGS#SIGNED_WITHDRAWALS", version: 0, required: true });
+    return f.call("POST", "/jobs", manifest, { headers: { "x-qsb-withdrawal-signature": "aa" } });
+  }],
+  ["setting_changed", 409, (f) => f.call("POST", "/account/signed-withdrawals", { required: true, change: 5, signature: "aa" })],
+  ["setting_signature_invalid", 403, (f) => f.call("POST", "/account/signed-withdrawals", { required: true, change: 0, signature: "aa" })],
   ["withdrawal_invalid", 409, async (f) => {
     await f.putVault({ status: "confirmed", funding: { ...manifest.funding, vout: 1 } });
     return f.call("POST", "/jobs", manifest);
@@ -1031,10 +1041,11 @@ describe("a deployment that serves PQB vaults only", () => {
     const atomicPut = vi.spyOn(f.store, "atomicPut");
     const created = await answer(await f.call("POST", "/jobs", { ...manifest, solverReleaseId: servedRelease.id }, { app: { ownerLimits: ownerOff } }));
     expect(created).toMatchObject({ status: 201, body: { job: { id: jobId, solver: { descriptor: { id: servedRelease.id, schemaVersion: 4 } } } } });
-    // The job row, its id's row, its event and both outpoint reservations commit in one transaction.
+    // The job row, its id's row, its event, both outpoint reservations and the fence on the owner's
+    // signed-withdrawal setting commit in one transaction.
     expect(atomicPut).toHaveBeenCalledOnce();
     expect(atomicPut.mock.calls[0][0].map((write) => `${write.row.pk.split("#")[0]}|${write.row.sk.split("#")[0]}`).sort()).toEqual(
-      ["OUTPOINT|RESERVATION", "OUTPOINT|RESERVATION", "OWNER|EVENT", "OWNER|JOB", "OWNER|JOBID"],
+      ["OUTPOINT|RESERVATION", "OUTPOINT|RESERVATION", "OWNER|EVENT", "OWNER|JOB", "OWNER|JOBID", "OWNER|SETTINGS"],
     );
     for (const point of [manifest.funding, manifest.helper!])
       expect(await f.store.get(`OUTPOINT#${point.txid}:${point.vout}`, "RESERVATION")).toMatchObject({ jobId });

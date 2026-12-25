@@ -29,6 +29,12 @@ export const apiErrorCodes = {
     "The owner already has the maximum number of active API keys. Revoke one first.",
   api_key_not_found: "No unexpired API key with this id for the signed-in owner.",
   api_keys_disabled: "API keys are switched off for this deployment.",
+  withdrawal_signature_required:
+    "The owner requires a wallet signature on each new withdrawal, and the request had none. Nothing was created.",
+  withdrawal_signature_invalid:
+    "The withdrawal signature doesn't verify as the owner's BIP-322 signature of this withdrawal's message. Nothing was created.",
+  setting_changed: "The setting's next change isn't the one signed: it changed meanwhile. Read it, sign the new change and retry.",
+  setting_signature_invalid: "The signature doesn't verify as the owner's BIP-322 signature of this setting change.",
   network_mismatch:
     "The address, vault or API key is for a different Bitcoin network than this deployment.",
   operations_disabled:

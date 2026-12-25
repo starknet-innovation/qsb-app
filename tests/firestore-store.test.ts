@@ -139,6 +139,7 @@ describe.each([
     ["a stale update", [{ row: { pk: "OWNER#a", sk: "JOB#new", version: 0 } }, { row: job(3), expected: 2 }]],
     ["a failed check", [{ row: { pk: "OWNER#a", sk: "JOB#new", version: 0 } }, { row: vault, expected: 2, conditionOnly: true }]],
     ["a check of a missing row", [{ row: { pk: "OWNER#a", sk: "JOB#new", version: 0 } }, { row: { pk: "OWNER#a", sk: "VAULT#none", version: 0 }, expected: 0, conditionOnly: true }]],
+    ["an absence check of a row that exists", [{ row: { pk: "OWNER#a", sk: "JOB#new", version: 0 } }, { row: { ...vault, version: 0 }, conditionOnly: true, absent: true }]],
     ["a stale remove", [{ row: { pk: "OWNER#a", sk: "JOB#new", version: 0 } }, { row: job(0), remove: true }]],
     ["two puts of one row", [{ row: { pk: "OWNER#a", sk: "JOB#new", version: 0 } }, { row: { pk: "OWNER#a", sk: "JOB#new", version: 0 } }]],
     ["a put and a remove of one row", [{ row: job(2), expected: 1 }, { row: job(1), remove: true }]],
@@ -149,6 +150,15 @@ describe.each([
     await store.put(job(1));
     await expect(store.atomicPut(writes)).rejects.toBeInstanceOf(Conflict);
     expect(byKey(await store.list("OWNER#a", ""))).toEqual([job(1), vault]);
+  });
+
+  it("passes an absence check of a missing row and writes nothing for it", async () => {
+    const { store } = make();
+    await store.atomicPut([
+      { row: { pk: "OWNER#a", sk: "JOB#new", version: 0 } },
+      { row: { pk: "OWNER#a", sk: "SETTINGS#x", version: 0 }, conditionOnly: true, absent: true },
+    ]);
+    expect(byKey(await store.list("OWNER#a", ""))).toEqual([{ pk: "OWNER#a", sk: "JOB#new", version: 0 }]);
   });
 
   it("lets a check share a row with its put", async () => {

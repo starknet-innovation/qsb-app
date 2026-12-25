@@ -22,6 +22,8 @@ export const qsbErrorCodes = {
     "It isn't known whether the service created the withdrawal. The intent is saved: resume it, or cancel it, which is refused if the service has it.",
   withdrawal_cancelled:
     "The service has cancelled this intent, but the journal doesn't record it yet. Cancel again to finish, then create another.",
+  withdrawal_signature_required:
+    "The owner requires a wallet signature on each new withdrawal, and the signer can't sign messages or didn't sign. Nothing was created; the journal keeps the intent.",
   withdrawal_intent_missing: "The vault has no saved intent to cancel. A new withdrawal can be created.",
   withdrawal_authorized:
     "One-time material may already be disclosed for this intent, so it can't be cancelled. Continue with the authorized withdrawal.",

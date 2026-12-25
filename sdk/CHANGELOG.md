@@ -8,6 +8,7 @@ Changes to `@starknet-innovation/qsb-sdk` and the `qsb` CLI. Releases are GitHub
 
 - `withdrawals.cancel(vaultId)` and `qsb withdraw cancel` release a saved intent the service has no withdrawal for, so another can be created with a new fee or solver release. It is safe when the outcome of `create` is unknown. It needs a service with `POST /jobs/:id/cancel`.
 - `withdrawals.feeStatus(jobId)` and `qsb withdraw fee` compare a withdrawal's fixed fee rate with the miner's minimum.
+- `account.requireSignedWithdrawals(required)`, `account.signedWithdrawals()` and `qsb account signed-withdrawals [--require on|off]`: an owner can require their wallet's BIP-322 signature on each new withdrawal, so a session or API key alone can't create one. `Signer.signMessage` (agent operation `wallet.signMessage`) is optional and used only then. `withdrawals.create` signs when the service asks. It needs a service with `/account/signed-withdrawals`.
 - `QsbError` with stable codes (`qsbErrorCodes`) for fee, resume, cancel and submission outcomes.
 - `QsbExit` and `qsb exit start|problem|hits|restart|assemble` finish a PQB withdrawal without the hosted service, on your own GPU and miner connection ([guide](https://github.com/starknet-innovation/qsb-app/blob/main/docs/EXIT-ROUTE.md)). Its own error codes start with `exit_`. `exit.start` takes the deposit from the journal's deposit record when there is one, and refuses another `deposit`, or a saved intent with another deposit (`funding_mismatch`).
 

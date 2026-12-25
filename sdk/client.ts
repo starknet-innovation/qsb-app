@@ -5,6 +5,7 @@ import { base64, hex } from "@scure/base";
 import { z } from "zod";
 import { ApiRequestError, CREDENTIAL_HEADER, createSessionClient } from "../src/lib/session";
 import { NETWORK_ID } from "../src/lib/network";
+import { settingMessage, SIGNED_WITHDRAWAL_HEADER, withdrawalMessage } from "../src/lib/signed-withdrawals";
 import { operationsAllowed } from "../src/lib/readiness";
 import { awaitingAuthorization } from "../src/lib/withdrawal-machine";
 import { canonical, assertVaultConfiguration, withVaultConfiguration } from "../src/lib/provenance";
@@ -211,6 +212,9 @@ const ownerRefusals: Record<string, number> = {
   owner_active_withdrawal_limit: 429,
   owner_gpu_budget_reached: 429,
   owner_limits_invalid: 503,
+  // Only from POST /jobs, before anything is reserved.
+  withdrawal_signature_required: 403,
+  withdrawal_signature_invalid: 403,
 };
 function ownerRefusal(error: unknown): error is ApiRequestError {
   return error instanceof ApiRequestError && error.code !== undefined && ownerRefusals[error.code] === error.status;
@@ -311,6 +315,8 @@ function quoteOnly(value: unknown): ServiceFeeQuote {
 export class QsbClient {
   private readonly session: ReturnType<typeof createSessionClient>;
   private readonly signer: Signer;
+  /** The deployment's origin, which signed-withdrawal messages name. */
+  private readonly origin: string;
   private readonly wallet: Wallet;
   private readonly runtime = publicRuntime();
   private readonly custody: ExternalCustody;
@@ -330,6 +336,7 @@ export class QsbClient {
     this.pending = options.pendingDeposits ?? memoryPending();
     this.authorizations = options.authorizations;
     this.session = transport(options);
+    this.origin = apiBase(options.baseUrl).origin;
     this.signing = new VaultSigning({ signer: this.signer, wallet: this.wallet, custody: this.custody,
       authorizations: this.authorizations, runtime: this.runtime });
   }
@@ -396,6 +403,12 @@ export class QsbClient {
     status: (vaultId: string) => this.depositStatus(vaultId),
     /** Resend the same signed deposit: the locally pending bytes, else the server's stored bytes. */
     resubmit: (vaultId: string) => this.resubmitDeposit(vaultId),
+  };
+  readonly account = {
+    /** Whether each new withdrawal needs the owner's wallet signature. */
+    signedWithdrawals: () => this.signedWithdrawals(),
+    /** Require it, or stop: the signer signs the change, so a session or API key alone can't. */
+    requireSignedWithdrawals: (required: boolean) => this.requireSignedWithdrawals(required),
   };
   readonly withdrawals = {
     /** Persist the exact intent externally before starting paid work; resume it unchanged after a crash. */
@@ -914,8 +927,16 @@ export class QsbClient {
     const manifestHash = digest(JSON.stringify(manifest));
     let job: Job;
     try {
-      ({ job } = await this.session.api<{ job: Job }>("/jobs", manifest));
+      try {
+        ({ job } = await this.session.api<{ job: Job }>("/jobs", manifest));
+      } catch (error) {
+        // The owner requires their wallet's signature on each new withdrawal: sign this one and send it again.
+        if (!(error instanceof ApiRequestError && error.code === "withdrawal_signature_required")) throw error;
+        ({ job } = await this.session.api<{ job: Job }>("/jobs", manifest,
+          { [SIGNED_WITHDRAWAL_HEADER]: await this.signWithdrawalMessage(manifest, error) }));
+      }
     } catch (error) {
+      if (error instanceof QsbError) throw error;
       if (ownerRefusal(error)) throw refused(error, "to create the search", " Resume the externally saved intent unchanged.");
       if (error instanceof ApiRequestError && error.code === "withdrawal_cancelled")
         throw new QsbError("withdrawal_cancelled",
@@ -926,6 +947,29 @@ export class QsbClient {
     if (job.id !== manifest.idempotencyKey || job.manifestHash !== manifestHash)
       throw new Error("The server returned a different withdrawal. Keep the external authorization and check withdrawals.list.");
     return { job };
+  }
+
+  private async signWithdrawalMessage(manifest: Withdrawal, cause: unknown) {
+    if (!this.signer.signMessage)
+      throw new QsbError("withdrawal_signature_required",
+        "This owner requires a wallet signature on each new withdrawal, and the signer can't sign messages. Nothing was created; the journal keeps the intent. Retry with a signer that has signMessage.", { cause });
+    try {
+      return await this.signer.signMessage(this.wallet.address, withdrawalMessage(this.origin, this.wallet.address, manifest));
+    } catch (error) {
+      // Nothing was sent: the signature was the only thing missing.
+      throw new QsbError("withdrawal_signature_required",
+        "The wallet didn't sign this withdrawal, which the owner requires. Nothing was created; the journal keeps the intent. Retry withdrawals.create with the vault id.", { cause: error });
+    }
+  }
+
+  private async signedWithdrawals() {
+    return this.session.api<{ required: boolean; nextChange: number }>("/account/signed-withdrawals");
+  }
+  private async requireSignedWithdrawals(required: boolean) {
+    if (!this.signer.signMessage) throw new Error("The signer can't sign messages, so it can't change this setting or sign withdrawals.");
+    const { nextChange } = await this.signedWithdrawals();
+    const signature = await this.signer.signMessage(this.wallet.address, settingMessage(this.origin, this.wallet.address, required, nextChange));
+    return this.session.api<{ required: boolean; nextChange: number }>("/account/signed-withdrawals", { required, change: nextChange, signature });
   }
 
   private async cancelWithdrawal(vaultId: string): Promise<{ cancelled: Withdrawal }> {

@@ -23,6 +23,8 @@ export type AtomicWrite = {
   expected?: number;
   /** Check the row's version without writing it. */
   conditionOnly?: boolean;
+  /** With conditionOnly: check that no such row exists, instead of its version. */
+  absent?: boolean;
   /** Remove the row in the same transaction, under the same version check. */
   remove?: boolean;
 };
@@ -154,12 +156,12 @@ const atomicChanges = (writes: AtomicWrite[]) =>
 /**
  * The conditions of one atomicPut, against the versions stored before it (undefined: no row). A put
  * without `expected` needs no row, any other write the expected version (a remove or a check without
- * one, the row's own). Each row takes at most one put or remove; a check may share a row with one.
+ * one, the row's own); an `absent` check needs no row. Each row takes at most one put or remove; a check may share a row with one.
  * Throws Conflict on the first failed condition, so nothing is written.
  */
 function checkAtomicWrites(writes: AtomicWrite[], version: (key: string) => number | undefined) {
   const seen = new Set<string>();
-  for (const { row, expected, conditionOnly, remove } of writes) {
+  for (const { row, expected, conditionOnly, absent, remove } of writes) {
     const key = rowKey(row.pk, row.sk),
       stored = version(key);
     if (remove) {
@@ -169,8 +171,9 @@ function checkAtomicWrites(writes: AtomicWrite[], version: (key: string) => numb
       continue;
     }
     if (conditionOnly) {
-      if (stored !== (expected ?? row.version))
-        throw new Conflict("Input reserved or concurrent update", versionCheck(row, expected ?? row.version, stored));
+      const wanted = absent ? undefined : (expected ?? row.version);
+      if (stored !== wanted)
+        throw new Conflict("Input reserved or concurrent update", versionCheck(row, wanted, stored));
       continue;
     }
     if (seen.has(key) || (expected === undefined ? stored !== undefined : stored !== expected))

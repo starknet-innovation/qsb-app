@@ -62,6 +62,9 @@ export const routeScopes: Readonly<Record<string, ApiKeyScope | null>> = {
   "GET /api/api-keys": null,
   "POST /api/api-keys": null,
   "POST /api/api-keys/:id/revoke": null,
+  // Changing it takes the owner's wallet signature of the change, whoever sends it.
+  "GET /api/account/signed-withdrawals": "read",
+  "POST /api/account/signed-withdrawals": "withdrawals",
 };
 
 const bearerKey = /^Bearer (qsb_mainnet_[A-Za-z0-9_-]{43})$/;
