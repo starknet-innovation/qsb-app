@@ -350,7 +350,11 @@ it("retains the time budget across a stage transition", async () => {
     attempt: 100,
     gpuBudgetReservedSeconds: CAP,
   });
-  expect(await handler(event)).toMatchObject({ done: true });
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  expect(await handler(event)).toMatchObject({ done: true, operatorNeeded: "gpu_limit" });
+  // The owner's resume would only pause here again, so an operator is alerted.
+  expect(log.mock.calls).toEqual([[JSON.stringify({ severity: "ERROR", operatorNeeded: { jobId: "test-job", reason: "gpu_limit" } })]]);
+  log.mockRestore();
   expect(mocks.prepareRun).not.toHaveBeenCalled();
   expect(mocks.run).not.toHaveBeenCalled();
   expect(await saved()).toMatchObject({

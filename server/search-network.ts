@@ -13,7 +13,7 @@ export type SearchEvent = {
   conflictRetries?: number;
   /**
    * When provider reads or cancellations first went unanswered (ISO time), kept until a tick reaches
-   * the provider with none unanswered (server/parallel-search.ts, PROVIDER_OUTAGE_LIMIT_MS).
+   * the provider with every chunk read and none unanswered (server/parallel-search.ts, PROVIDER_OUTAGE_LIMIT_MS).
    */
   providerUnavailableSince?: string;
   /** Why this execution's withdrawal needs an operator, as last logged (server/coordinator.ts), so each reason is logged once. */

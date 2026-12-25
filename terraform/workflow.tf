@@ -83,7 +83,7 @@ resource "google_workflows_workflow" "withdrawal" {
   # Continuations consume the counter emitted by the coordinator: update its code first.
   depends_on = [terraform_data.release, google_cloud_run_v2_service_iam_member.coordinator_invoker, google_project_iam_member.start, google_project_iam_member.workflow_logs]
 }
-# Alerts: any 5xx from a service, any failed withdrawal execution, any withdrawal paused until an operator acts,
+# Alerts: any 5xx from a service, any failed withdrawal execution, any withdrawal paused that only an operator can get going again,
 # and any stray payment the API flags.
 resource "google_monitoring_alert_policy" "service_errors" {
   for_each     = local.services
@@ -156,7 +156,7 @@ resource "google_monitoring_alert_policy" "stray_payments" {
   notification_channels = var.alert_notification_channels
 }
 # The coordinator logs one JSON line with a top-level operatorNeeded object when a tick finds or leaves a
-# withdrawal paused that its owner can't resume (server/coordinator.ts). That execution ends normally, so
+# withdrawal paused that only an operator can get going again (server/coordinator.ts). That execution ends normally, so
 # workflow_failures doesn't see it.
 resource "google_logging_metric" "operator_needed" {
   name   = "qsb-operator-needed"

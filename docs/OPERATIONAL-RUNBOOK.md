@@ -149,7 +149,7 @@ To give an owner more GPU time, raise the variable and apply, then resume their 
 The stack has Cloud Monitoring alert policies (`terraform/workflow.tf`):
 - `qsb-api errors`, `qsb-coordinator errors`, and `qsb-webhooks errors` when the dispatcher is on: any 5xx response of that service in a 5-minute window. The coordinator and the dispatcher answer 500 whenever their handler fails, so these cover their errors too;
 - `qsb-withdrawal failures`: any failed withdrawal execution;
-- `qsb-withdrawal needs an operator`: a withdrawal is paused and its owner can't resume it ([below](#withdrawals-paused-for-an-operator));
+- `qsb-withdrawal needs an operator`: a withdrawal is paused and only an operator can get it going again ([below](#withdrawals-paused-for-an-operator));
 - `qsb stray payments`: a newly flagged stray payment.
 
 They notify the channels in `alert_notification_channels`; with none set, the policies exist without notifications. The project owners own that routing and its delivery test. No alert watches the Runpod account: Runpod deletes each job at its TTL (37 minutes after submission), and the coordinator never submits a replacement on its own.
@@ -203,15 +203,16 @@ The owner sees the payment in the vault list and gets a `deposit.stray_payment` 
 
 ### Withdrawals paused for an operator
 
-When a tick finds or leaves a withdrawal paused and a resume would be refused, the coordinator logs one JSON line per execution and reason, `{"severity": "ERROR", "operatorNeeded": {"jobId": …, "reason": …}}`. The log-based metric `qsb-operator-needed` counts `qsb-coordinator` entries that have `jsonPayload.operatorNeeded.reason` (`terraform/workflow.tf`), which raises `qsb-withdrawal needs an operator`. The execution itself ends normally, so `qsb-withdrawal failures` doesn't fire. `reason` is the code resume would answer:
+When a tick finds or leaves a withdrawal paused and a resume would be refused, or would only pause again at the withdrawal's GPU cap, the coordinator logs one JSON line per execution and reason, `{"severity": "ERROR", "operatorNeeded": {"jobId": …, "reason": …}}`. The log-based metric `qsb-operator-needed` counts `qsb-coordinator` entries that have `jsonPayload.operatorNeeded.reason` (`terraform/workflow.tf`), which raises `qsb-withdrawal needs an operator`. The execution itself ends normally, so `qsb-withdrawal failures` doesn't fire. `reason` is the code resume would answer, or `gpu_limit`:
 - `reconcile_required`: a paid submission has no recorded outcome. [Reconcile it](#reconcile-an-unknown-gpu-submission).
 - `operator_review_required`: a held CPU review, a changed grinder image, work on a retired provider or an exhausted range. The withdrawal's `error` says which ([stopped work units](#stopped-work-units), [endpoint check](#endpoint-check)).
+- `gpu_limit`: the withdrawal reached its GPU cap. Raise it with `scripts/raise-gpu-cap.ts` ([spend cap](#spend-cap)) or leave the withdrawal paused. An owner's GPU budget that is used up isn't reported here.
 
-The line names the withdrawal, never its owner. A pause the owner can resume doesn't log it. The owner's own pause does when it finds a submission without a recorded outcome. A workflow continuation may log a reason again.
+The line names the withdrawal, never its owner. No other pause the owner can resume logs it. The owner's own pause does when it finds a submission without a recorded outcome. A workflow continuation may log a reason again.
 
 ### Provider outages
 
-A status read, cancellation, configuration, health or image read that Runpod doesn't answer (a failed or timed-out request, HTTP 408 or 5xx), or that couldn't be sent because Secret Manager didn't return the API key, decides nothing. The chunk keeps its slot, the other chunks are still read, checked and credited, nothing new is sent, and the next tick asks again after 15 seconds. The tick logs `{"coordinator": "provider_unavailable", "error": …, "since": …}`, where `since` is when the outage began for this withdrawal. A tick that reaches Runpod with every request answered clears it.
+A status read, cancellation, configuration, health or image read that Runpod doesn't answer (a failed or timed-out request, HTTP 408 or 5xx), or that couldn't be sent because Secret Manager didn't return the API key, decides nothing. The chunk keeps its slot, the other chunks are still read, checked and credited, nothing new is sent, and the next tick asks again after 15 seconds. The tick logs `{"coordinator": "provider_unavailable", "error": …, "since": …}`, where `since` is when the outage began for this withdrawal. A tick that reaches Runpod with every request answered clears it, unless it ran out of time to read every chunk.
 
 After 30 minutes (`PROVIDER_OUTAGE_LIMIT_MS`, as long as Runpod keeps a finished result), a tick with an unanswered status read, cancellation or image read saves its progress and fails for an operator, and an unanswered configuration or health read pauses the withdrawal with "Compute provider configuration or GPU price unconfirmed", which the owner can resume. A workflow continuation starts the 30 minutes again. Any other refusal, such as HTTP 401 or a malformed reply, isn't an outage: a status read or cancellation fails the tick at once, and a configuration read pauses. An image read is the exception: any failure but a 429 is treated as unanswered, since finished results wait for it. A paid POST is never part of this: whatever its failure, it is never sent again.
 

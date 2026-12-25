@@ -932,6 +932,55 @@ describe("a provider that doesn't answer", () => {
     expect(mocks.run).not.toHaveBeenCalled();
   });
 
+  it("saves a paused drain's progress before failing for an operator", async () => {
+    await seed({ status: "paused", parallelSlots: [slot(0), slot(1)] });
+    states.c0 = down();
+    const waiting = await tick(event);
+    vi.setSystemTime(Date.now() + PROVIDER_OUTAGE_LIMIT_MS);
+    states.c1 = output("pinning", 1);
+    await expect(tick(waiting)).rejects.toThrow("ProviderStatusUnavailable");
+    expect(await saved()).toMatchObject({ status: "paused", completedAttempts: [1], parallelSlots: [slot(0)] });
+  });
+
+  it("counts a paused drain's unanswered cancellation as an outage on its own", async () => {
+    await seed({ status: "paused", parallelSlots: [slot(0)] });
+    mocks.cancel.mockImplementation(down("ProviderCancelFailed"));
+    const waiting = await tick(event);
+    expect(waiting).toMatchObject({ done: false, waitSeconds: 15, providerUnavailableSince: "2026-12-01T12:00:00.000Z" });
+    vi.setSystemTime(Date.now() + PROVIDER_OUTAGE_LIMIT_MS);
+    await expect(tick(waiting)).rejects.toThrow("ProviderCancelFailed");
+  });
+
+  const since = "2026-12-01T11:50:00.000Z";
+  it("ends the outage on an answered paused drain", async () => {
+    await seed({ status: "paused", parallelSlots: [slot(0)] });
+    const drained = await tick({ ...event, providerUnavailableSince: since });
+    expect(drained).toMatchObject({ done: false });
+    expect(drained).not.toHaveProperty("providerUnavailableSince");
+  });
+
+  it("ends the outage when the provider only says a chunk's record isn't there yet", async () => {
+    await seed({ status: "paused", parallelSlots: [slot(0)] });
+    states.c0 = () => { throw new ProviderJobPending(); };
+    expect(await tick({ ...event, providerUnavailableSince: since })).not.toHaveProperty("providerUnavailableSince");
+  });
+
+  it("ends the outage on an answered configuration read", async () => {
+    await seed();
+    expect(await tick({ ...event, providerUnavailableSince: since })).not.toHaveProperty("providerUnavailableSince");
+    expect(mocks.run).toHaveBeenCalled();
+  });
+
+  it("doesn't end the outage on a tick with no time to read every chunk", async () => {
+    await seed({ status: "searching", parallelSlots: Array.from({ length: 17 }, (_, i) => slot(i)) });
+    // The 16 side-by-side reads use up the tick's reading time, so one chunk stays unread.
+    let remaining = 90_000;
+    const status = mocks.status.getMockImplementation()!;
+    mocks.status.mockImplementation(async (...args: unknown[]) => { remaining = 60_000; return status(...args); });
+    const short = await handler({ ...event, providerUnavailableSince: since }, { remainingMs: () => remaining });
+    expect(short).toMatchObject({ done: false, providerUnavailableSince: since });
+  });
+
   it("ends the outage on a tick the provider only rate limits", async () => {
     await seed({ status: "searching", parallelSlots: [slot(0)] });
     states.c0 = down();

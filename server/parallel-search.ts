@@ -166,9 +166,10 @@ const RATE_LIMIT_WAIT_SECONDS = 15;
 /** Wait before the next tick after the provider left a read or a cancellation unanswered. */
 const PROVIDER_UNAVAILABLE_WAIT_SECONDS = 15;
 /**
- * How long a withdrawal's ticks wait for a provider that doesn't answer (ProviderUnavailable) before
- * one fails for an operator. Runpod keeps a finished chunk's result this long, so a longer wait
- * could only find it gone.
+ * How long a withdrawal's ticks wait for a provider that doesn't answer (ProviderUnavailable). After it,
+ * an unanswered status read, cancellation or image read fails the tick for an operator, and an unanswered
+ * configuration or health read pauses the withdrawal. Runpod keeps a finished chunk's result this long, so
+ * a chunk that finished before the outage has lost its result by then.
  */
 export const PROVIDER_OUTAGE_LIMIT_MS = RUNPOD_RESULT_RETENTION_MS;
 /** Wait before the next tick after the endpoint had no room for another job. */
@@ -337,7 +338,7 @@ export async function parallelTick(
   const provider = await configuredCompute();
   // The first read or cancellation of this tick the provider left unanswered, and whether it answered
   // any; a rate limit is an answer. An unanswered one decides nothing: its chunk stays, nothing new is
-  // sent, and a later tick asks again. Only when that has gone on for PROVIDER_OUTAGE_LIMIT_MS does a tick fail for an operator.
+  // sent, and a later tick asks again, for at most PROVIDER_OUTAGE_LIMIT_MS.
   // A refused image read counts too: it holds finished results back just as an unanswered one does.
   let unavailable: Error | undefined, answered = false;
   const outageOver = () => event.providerUnavailableSince !== undefined &&
@@ -349,7 +350,8 @@ export async function parallelTick(
       const since = event.providerUnavailableSince ?? new Date().toISOString();
       console.error(JSON.stringify({ coordinator: "provider_unavailable", error: unavailable.message, since }));
       event = { ...event, providerUnavailableSince: since };
-    } else if (answered || rateLimited) {
+    } else if ((answered || rateLimited) && !outOfTime) {
+      // A tick too short to read every chunk may have skipped the unanswered one, so it can't end the outage.
       const { providerUnavailableSince: _since, ...rest } = event;
       event = rest;
     }
@@ -373,7 +375,7 @@ export async function parallelTick(
   let endpointImage: "checked" | "defer" | undefined;
   // Every chunk's status, read side by side and bounded by the tick's time. Each read status is
   // metered before the caller acts on it. A rate-limited read leaves its chunk for a later tick.
-  let rateLimited = false, unread = false;
+  let rateLimited = false, unread = false, outOfTime = false;
   const poll = async (polled: SearchSlot[]) => {
     const read = await readStatuses(
       polled,
@@ -383,6 +385,7 @@ export async function parallelTick(
     );
     if (read.limited) rateLimited = true;
     if (!read.complete) unread = true;
+    if (!read.complete && !read.limited) outOfTime = true;
     return { order: read.order, observe: async (slot: SearchSlot): Promise<ComputeStatus | undefined> => {
       const result = read.results.get(slot)!;
       if (result.status === "fulfilled") {

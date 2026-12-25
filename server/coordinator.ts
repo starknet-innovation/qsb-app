@@ -4,7 +4,8 @@ import { Conflict, store as records, type Store } from "./store";
 import { recordOwnerEvents } from "./owner-events";
 import { httpsTransport, systemResolver } from "./webhook-transport";
 import type { Job } from "../src/lib/model";
-import { resumeRefusal } from "../src/lib/withdrawal-machine";
+import { resumeRefusal, withdrawalPhase } from "../src/lib/withdrawal-machine";
+import { OWNER_GPU_BUDGET_REACHED } from "./owner-limits";
 import { parallelTick, retiredProviderWork, type TickClock, type TickProgress } from "./parallel-search";
 import handlerBudgets from "./handler-budgets.json";
 type Event = SearchEvent;
@@ -117,6 +118,11 @@ export async function handler(event: Event, request?: TickClock) {
     });
   }
 }
+/** A pause at the withdrawal's own GPU cap: a resume is accepted but pauses again until an operator raises the cap (server/raise-gpu-cap.ts). */
+function pausedAtGpuCap(job: Job) {
+  const phase = withdrawalPhase(job);
+  return phase.status === "paused" && phase.cause.kind === "gpu_limit" && !job.error?.includes(OWNER_GPU_BUDGET_REACHED);
+}
 async function coordinate(event: Event, store: Store, clock: TickClock, progress: TickProgress) {
   const pk = `OWNER#${event.owner}`,
     sk = `JOB#${event.jobId}`,
@@ -126,10 +132,11 @@ async function coordinate(event: Event, store: Store, clock: TickClock, progress
   if (event.revision !== job.revision) return { ...event, done: true };
   // Every hit and every exported problem comes from this process's own PQB reference.
   const next = await parallelTick(event, row, store, async (payload) => pqbReference(payload), clock, progress);
-  // Only an operator can lift this pause, whichever write recorded it: this tick, one retried for a
+  // Only an operator can get the withdrawal past this pause, whichever write recorded it: this tick, one retried for a
   // Conflict, or the owner's pause of an unknown submission. The execution ends without failing, so this
   // line is what raises the alert (terraform/workflow.tf). It names the job, never its owner.
-  const reason = resumeRefusal(job, { retiredWork: retiredProviderWork(job) });
+  const reason = resumeRefusal(job, { retiredWork: retiredProviderWork(job) }) ??
+    (pausedAtGpuCap(job) ? "gpu_limit" : undefined);
   if (!reason || reason === event.operatorNeeded) return next;
   console.error(JSON.stringify({ severity: "ERROR", operatorNeeded: { jobId: job.id, reason } }));
   return { ...next, operatorNeeded: reason };
