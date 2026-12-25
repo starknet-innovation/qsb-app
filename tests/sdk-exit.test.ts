@@ -34,7 +34,6 @@ import { API } from "./sdk-fixture";
 const fixture = (name: string) => readFileSync(new URL(`./fixtures/pqb-solved-synthetic/${name}`, import.meta.url), "utf8");
 const solved = JSON.parse(fixture("solved-public.json"));
 const solvedVault = JSON.parse(fixture("public-fixture.json")).rows[0].vault;
-const pick = ({ config, scriptHex, scriptHash, publicStateJson }: typeof solvedVault) => ({ config, scriptHex, scriptHash, publicStateJson });
 const hits = solved.solution.pqb as { pinning: string; round0: string; round1: string };
 const DESTINATION = solved.manifest.destination as string;
 
