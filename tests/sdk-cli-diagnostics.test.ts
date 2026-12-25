@@ -4,6 +4,7 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { expect, it, vi } from "vitest";
 import { runCli } from "../sdk/cli";
+import { ApiRequestError, QsbClient, QsbError } from "../sdk/index";
 import { loopbackTestSigner } from "./test-signer";
 import { API } from "./sdk-fixture";
 import { ExternalAgentError } from "../sdk/agent";
@@ -42,6 +43,18 @@ it("prints allowlisted API codes rather than the server's arbitrary error text",
   io.fetch = vi.fn(async () => new Response(JSON.stringify({ code: "session_expired", error: "private-server-error" }), { status: 401 })) as typeof fetch;
   expect(await runCli(["config"], io)).toBe(1);
   expect(output.text).toContain("API session_expired"); expect(output.text).not.toContain("private-server-error");
+});
+it("never repeats an API code's advice to retry for an uncertain submission", async () => {
+  const { io, output } = setup();
+  const cause = new ApiRequestError("private-server-error", 502, "miner_request_failed");
+  vi.spyOn(QsbClient.prototype, "config").mockRejectedValue(new QsbError("submission_uncertain", "private", { cause }));
+  writeFileSync(path.join(io.cwd, "signed.json"), JSON.stringify({ format: "qsb-coordinator-public-signed-result-v1", network: "mainnet",
+    jobId: crypto.randomUUID(), vaultId: crypto.randomUUID(), manifestHash: "ab".repeat(32), rawTxHex: "00", txid: "cd".repeat(32) }));
+  expect(await runCli(["withdraw", "submit", "--signed", "signed.json", "--approve-txid", "cd".repeat(32)], io)).toBe(1);
+  vi.restoreAllMocks();
+  expect(output.text).toContain("submission_uncertain: "); expect(output.text).toContain("never submit it again");
+  expect(output.text).toContain("API code: miner_request_failed");
+  expect(output.text).not.toMatch(/retry|private/i);
 });
 it("identifies journal claim failures without printing arbitrary agent details", async () => {
   const { externalAgent } = await import("../sdk/agent");

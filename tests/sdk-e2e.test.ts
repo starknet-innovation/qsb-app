@@ -34,8 +34,9 @@ import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { register } from ${JSON.stringify(import.meta.resolve("tsx/esm/api"))};
 register();
-const { loopbackTestSigner } = await import(${JSON.stringify(path.join(root, "tests/test-signer.ts"))});
-const { localQsb } = await import(${JSON.stringify(path.join(root, "tests/sdk-fixture.ts"))});
+// Loaded only by the operations that need them: every operation is a new process.
+const signer = () => import(${JSON.stringify(path.join(root, "tests/test-signer.ts"))});
+const fixture = () => import(${JSON.stringify(path.join(root, "tests/sdk-fixture.ts"))});
 const request = JSON.parse(readFileSync(0, 'utf8'));
 const { operation, input, context } = request;
 const dir = process.env.AGENT_JOURNAL; mkdirSync(dir, { recursive: true });
@@ -50,17 +51,20 @@ else if(operation === 'authorizations.claim') {
   catch(e) { if(e.code !== 'EEXIST' || get(input.key) !== input.value) throw e; }
   result = true;
 } else if(operation === 'custody.authorizeWithdrawal') {
-  result = await localQsb().qsb.assembleQsb('', input.solved.manifest, input.solved.solution);
+  result = await (await fixture()).localQsb().qsb.assembleQsb('', input.solved.manifest, input.solved.solution);
 } else if(operation === 'wallet.signPsbt') {
-  result = await loopbackTestSigner(process.env.AGENT_TEST_WIF, context.baseUrl).signPsbt(input.address, input.psbt, input.inputs);
+  result = await (await signer()).loopbackTestSigner(process.env.AGENT_TEST_WIF, context.baseUrl).signPsbt(input.address, input.psbt, input.inputs);
 } else throw Error('Unknown operation');
 console.log(JSON.stringify({ result }));
 `, { mode: 0o700 });
   writeFileSync(path.join(cwd, "descriptor.json"), JSON.stringify(descriptor));
+  let offline = false;
+  const transport = ((input: string, init?: RequestInit) =>
+    offline && init?.method === "POST" && input.endsWith("/jobs") ? Promise.reject(new Error("Lost")) : w.fetch(input, init)) as typeof fetch;
   const run = async (...argv: string[]) => {
     const stdout = new PassThrough(), stderr = new PassThrough(); let out = "", err = "";
     stdout.on("data", c => out += c); stderr.on("data", c => err += c);
-    const code = await runCli(argv, { cwd, interactive: false, stdin: Readable.from([]), stdout, stderr, fetch: w.fetch,
+    const code = await runCli(argv, { cwd, interactive: false, stdin: Readable.from([]), stdout, stderr, fetch: transport,
       env: { ...process.env, QSB_API_URL: API, QSB_AGENT: agent, QSB_ADDRESS: owner.address, QSB_PUBLIC_KEY: manager.signer.publicKey,
         QSB_HOME: path.join(cwd, "public-state"), AGENT_JOURNAL: path.join(cwd, "external-journal"),
         AGENT_TOKEN: manager.session.currentToken(), AGENT_TEST_WIF: owner.wif } });
@@ -74,6 +78,17 @@ console.log(JSON.stringify({ result }));
   writeFileSync(path.join(cwd, "signed.psbt"), await manager.signer.signPsbt(owner.address, d.psbt, d.signInputs));
   const deposited = await run("deposit", "submit", "--prepared", "deposit.json", "--signed", "signed.psbt", "--accept-costs");
   expect(deposited.code, deposited.err).toBe(0); w.chain.mine(JSON.parse(deposited.out).txid);
+  // The first request never arrives: the CLI cancels its intent, then creates another.
+  const terms = ["withdraw", "create", vault.id, "--helper", `${owner.fundingTxid}:1`, "--destination", owner.address, "--accept-costs", "--fee-rate"];
+  offline = true;
+  const unanswered = await run(...terms, "3");
+  expect(unanswered.code).toBe(1); expect(unanswered.err).toMatch(/^withdrawal_unconfirmed: /);
+  offline = false; w.rates.slipstream_rate = 5;
+  const below = await run("withdraw", "create", vault.id, "--accept-costs");
+  expect(below.err).toMatch(/^fee_below_minimum: .*\nFee rate: [\d.]+ sat\/vB\. Current minimum: 5 sat\/vB\.\n$/);
+  const released = await run("withdraw", "cancel", vault.id);
+  expect(released.code, released.err).toBe(0); expect(JSON.parse(released.out).cancelled.vaultId).toBe(vault.id);
+  w.rates.slipstream_rate = 2;
   const requested = await run("withdraw", "create", vault.id, "--helper", `${owner.fundingTxid}:1`, "--destination", owner.address, "--fee-rate", "3", "--accept-costs");
   expect(requested.code, requested.err).toBe(0); const { job } = JSON.parse(requested.out);
   expect((await run("withdraw", "create", vault.id, "--accept-costs")).code).toBe(0);

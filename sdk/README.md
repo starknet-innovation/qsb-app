@@ -73,7 +73,7 @@ For Config A, the SDK rebuilds public state from commitments, verifies the solut
 
 `AuthorizationStore.get(key)` reads a public record. `claim(key, value)` must atomically insert it only if absent, succeed unchanged for an identical value, and reject a different value. A resolved claim must survive crashes. **Every device/process using the vault must share this store; never expire, overwrite or restore it to an earlier snapshot.** There is no in-memory default.
 
-Treat keys as opaque. They bind the mainnet script hash to an exact canonical withdrawal intent (`qsb-intent:mainnet:<hash>`), public transaction/solution (`qsb-assembly:mainnet:<hash>`), and returned assembly bytes (`…:raw`). The intent is durable before starting paid search work; the public assembly is bound before the manager releases material; the raw assembly is bound before helper signing, or before a one-input transaction is returned. An unanswered operation retains its claims. The manager must enforce equivalent bindings at its own signing boundary even if another client bypasses the SDK. Claims alone are not permission to disclose secrets.
+Treat keys as opaque: a store that accepts only some key shapes would block `withdrawals.cancel` halfway. They bind the mainnet script hash to an exact canonical withdrawal intent (`qsb-intent:mainnet:<hash>`), public transaction/solution (`qsb-assembly:mainnet:<hash>`), and returned assembly bytes (`…:raw`). The intent is durable before starting paid search work; the public assembly is bound before the manager releases material; the raw assembly is bound before helper signing, or before a one-input transaction is returned. An unanswered operation retains its claims. The manager must enforce equivalent bindings at its own signing boundary even if another client bypasses the SDK. Claims alone are not permission to disclose secrets.
 
 A cancelled intent keeps its record. The cancellation is a new record (`…:cancelled`), and the replacement intent takes the next key (`qsb-intent:mainnet:<hash>:1`, then `:2`). The assembly key has no such sequence: a vault authorizes one transaction, however many intents were cancelled before it.
 
@@ -87,7 +87,7 @@ The SDK throws a `QsbError` for each state below. Branch on its `code`, not its 
 
 - `fee_below_minimum`: the miner's minimum rose above the intent's fee. Wait, or replace the intent.
 - `withdrawal_solver_changed`: the service moved to another solver release. Replace the intent.
-- `withdrawal_unconfirmed` again, whose `cause` is an `ApiRequestError` with code `input_spent`: the helper output was spent elsewhere. Replace the intent with another helper.
+- `withdrawal_unconfirmed` again, whose `cause` is an `ApiRequestError` with code `input_spent`: an input was spent elsewhere. If it was the helper output, replace the intent with another helper.
 
 **Replacing an intent.** Cancel it, then create another:
 
@@ -100,6 +100,8 @@ try {
   await qsb.withdrawals.create({ vaultId, helper, destination, feeRate: "6", costAccepted: true });
 }
 ```
+
+If this stops after the cancellation, the vault has no saved intent, so create again with the full terms. If `create` throws `withdrawal_cancelled`, the service cancelled the intent but your journal hasn't recorded it: call `cancel` again first.
 
 You don't need to know whether the first request arrived. The service either has the withdrawal and refuses to cancel (`withdrawal_exists`), or permanently refuses that intent, even if the request arrives later. The journal releases the intent only after the service's confirmation, so repeat a cancellation that got no answer (`withdrawal_cancel_unconfirmed`). Cancel on the deployment you created on: the SDK refuses an intent saved for another vault record (`withdrawal_intent_elsewhere`), but can't tell when a deployment has lost its own records. Cancelling is refused once the vault's one-time authorization is bound to a transaction (`withdrawal_authorized`). A service without the cancel route answers `withdrawal_cancel_unconfirmed`, and the intent stays in force.
 

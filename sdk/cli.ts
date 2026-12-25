@@ -177,7 +177,9 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         ...(error instanceof QsbError && error.details.minimumFeeRate !== undefined
           ? [`Fee rate: ${error.details.feeRate} sat/vB. Current minimum: ${error.details.minimumFeeRate} sat/vB.`] : []),
         ...(api?.code && Object.hasOwn(apiErrorCodes, api.code)
-          ? [`API ${api.code}: ${apiErrorCodes[api.code as keyof typeof apiErrorCodes]}`] : []),
+          // Many API descriptions say to retry, which must never be said of an uncertain submission.
+          ? [error instanceof QsbError && error.code === "submission_uncertain" ? `API code: ${api.code}`
+            : `API ${api.code}: ${apiErrorCodes[api.code as keyof typeof apiErrorCodes]}`] : []),
       ];
       if (lines.length) diagnostic = lines.join("\n");
       else if (api?.status === 401) diagnostic = "API authentication failed. Refresh credentials in the external provider.";
