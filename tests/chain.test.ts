@@ -132,3 +132,24 @@ describe("chain checks and reservations", () => {
     );
   });
 });
+describe("chain provider requests", () => {
+  const id = "ab".repeat(32);
+  it("refuse redirects", async () => {
+    const seen: (RequestInit | undefined)[] = [];
+    const chain = new Esplora("https://example.invalid", async (_url, init) => {
+      seen.push(init);
+      return new Response("000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f");
+    });
+    await chain.assertNetwork();
+    expect(seen.map((init) => init?.redirect)).toEqual(["error"]);
+  });
+  it("report an unknown transaction the same way for an uppercase txid", async () => {
+    const chain = new Esplora("https://example.invalid", async (url) =>
+      String(url).endsWith("/block-height/0")
+        ? new Response("000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f")
+        : new Response("Transaction not found", { status: 404 }),
+    );
+    for (const txid of [id, id.toUpperCase()])
+      await expect(chain.raw(txid)).rejects.toMatchObject({ code: "chain_transaction_not_found" });
+  });
+});

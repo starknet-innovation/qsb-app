@@ -2,7 +2,8 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 import * as btc from "@scure/btc-signer";
 import { hex } from "@scure/base";
-import type { Esplora } from "./chain";
+import { attachedApiErrorCode } from "./api-errors";
+import { ChainError, type Esplora } from "./chain";
 
 export interface ConsensusVerifier {
   verify(raw: string, chain: Esplora): Promise<void>;
@@ -125,7 +126,9 @@ export class CoreConsensus implements ConsensusVerifier {
         );
         child.stdin.end(rows.join("\n") + "\n");
       });
-    } catch {
+    } catch (error) {
+      // A failed chain read says nothing about the transaction: it keeps its own API error.
+      if (error instanceof ChainError || attachedApiErrorCode(error)) throw error;
       throw new ConsensusError();
     }
   }

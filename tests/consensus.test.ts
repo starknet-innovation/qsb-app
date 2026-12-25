@@ -5,8 +5,10 @@ import { describe, it, expect, vi } from "vitest";
 import * as btc from "@scure/btc-signer";
 import { hex } from "@scure/base";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
-import { CoreConsensus } from "../server/consensus";
-import { Esplora } from "../server/chain";
+import { ConsensusError, CoreConsensus } from "../server/consensus";
+import { ChainError, Esplora } from "../server/chain";
+import { attachedApiErrorCode } from "../server/api-errors";
+import { parseScript } from "../src/pqb-core/tx";
 
 function fixture(taproot: boolean | "legacy", oneInput = false) {
   // Public, synthetic test key and nonexistent funding only. Never broadcast.
@@ -65,6 +67,21 @@ it("rejects unconfirmed/spent chain outputs before native invocation", async () 
   await expect(
     new CoreConsensus().verify(hex.encode(tx.extract()), chain),
   ).rejects.toThrow("consensus");
+});
+it("keeps a chain provider failure apart from a refused transaction", async () => {
+  const { tx, chain } = fixture(false);
+  const raw = hex.encode(tx.extract());
+  const outage = new ChainError("Chain lookup failed (502). Retry before signing.", "chain_unavailable");
+  vi.mocked(chain.unspent).mockRejectedValue(outage);
+  await expect(new CoreConsensus().verify(raw, chain)).rejects.toBe(outage);
+  // No response at all: the fetch error keeps its class and carries the code app.onError reads.
+  const offline = new Esplora("https://chain.invalid", async () => {
+    throw new TypeError("fetch failed");
+  });
+  const error = await new CoreConsensus().verify(raw, offline).catch((e) => e);
+  expect(error).toBeInstanceOf(TypeError);
+  expect(attachedApiErrorCode(error)).toBe("chain_unavailable");
+  await expect(new CoreConsensus().verify("00", chain)).rejects.toBeInstanceOf(ConsensusError);
 });
 it("starts both previous-output reads together while preserving ordered input verification", async () => {
   const { tx, chain, previous } = fixture(false);
@@ -316,5 +333,56 @@ describe.skipIf(!native)("real Core script interpreter", () => {
       // signature's commitment to the other spent output can reject this change.
       await expect(verifier.verify(raw, chain)).rejects.toThrow("consensus");
     }
+  });
+  it("accepts the solved synthetic PQB withdrawal and rejects changes to what it signs or reveals", async () => {
+    // Public synthetic solution over nonexistent funding: a real PQB lock, solved puzzles, never broadcast.
+    const read = (name: string) =>
+      readFileSync(new URL(`./fixtures/pqb-solved-synthetic/${name}`, import.meta.url), "utf8");
+    const vault = JSON.parse(read("public-fixture.json")).rows.find((row: { vault?: unknown }) => row.vault).vault;
+    const { manifest } = JSON.parse(read("solved-public.json"));
+    const raw = read("solved-synthetic-transaction.hex").trim();
+    // The saved bytes carry no wallet signature, so an anyone-can-spend script stands in for the
+    // helper's: only the vault's own script can refuse. Its sighash doesn't commit to the helper's.
+    const spent = [
+      { ...manifest.helper, script: new Uint8Array([0x51]) },
+      { ...manifest.funding, script: hex.decode(vault.scriptHex) },
+    ];
+    const chain = new Esplora();
+    vi.spyOn(chain, "raw").mockImplementation(async (id) => {
+      const output = spent.find((o) => o.txid === id)!;
+      const tx = new btc.Transaction({ allowUnknownOutputs: true });
+      tx.addInput({ txid: "33".repeat(32), index: 0 });
+      for (let i = 0; i <= output.vout; i++)
+        tx.addOutput({ script: output.script, amount: BigInt(output.value) });
+      return { tx, raw: "" };
+    });
+    vi.spyOn(chain, "unspent").mockResolvedValue({ previousTxHex: "", confirmations: 2 });
+    const verifier = new CoreConsensus(native);
+    await verifier.verify(raw, chain);
+    expect(chain.unspent).toHaveBeenCalledTimes(2);
+    type Decoded = ReturnType<typeof btc.RawTx.decode>;
+    const refuses = async (label: string, edit: (tx: Decoded) => void) => {
+      const tx = btc.RawTx.decode(hex.decode(raw));
+      edit(tx);
+      await expect(
+        verifier.verify(hex.encode(btc.RawTx.encode(tx)), chain), label,
+      ).rejects.toBeInstanceOf(ConsensusError);
+    };
+    await refuses("destination", (tx) => { tx.outputs[0].script[2] ^= 1; });
+    await refuses("amount", (tx) => { tx.outputs[0].amount -= 1n; });
+    await refuses("extra output", (tx) => { tx.outputs.push({ amount: 0n, script: new Uint8Array([0x51]) }); });
+    await refuses("locktime", (tx) => { tx.lockTime -= 1; });
+    await refuses("vault sequence", (tx) => { tx.inputs[1].sequence -= 1; });
+    await refuses("helper sequence", (tx) => { tx.inputs[0].sequence -= 1; });
+    await refuses("extra witness item", (tx) => {
+      tx.inputs[1].finalScriptSig = Uint8Array.of(0x51, ...tx.inputs[1].finalScriptSig);
+    });
+    // Every item the withdrawal reveals counts: signatures, keys, preimages and indices.
+    const pushes = parseScript(btc.RawTx.decode(hex.decode(raw)).inputs[1].finalScriptSig);
+    expect(pushes).toHaveLength(62);
+    for (const [index, [offset, , , length]] of pushes.entries())
+      await refuses(`witness item ${index}`, (tx) => {
+        tx.inputs[1].finalScriptSig[offset + length - 1] ^= 1;
+      });
   });
 });
