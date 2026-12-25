@@ -380,9 +380,14 @@ describe.skipIf(!native)("real Core script interpreter", () => {
     // Every item the withdrawal reveals counts: signatures, keys, preimages and indices.
     const pushes = parseScript(btc.RawTx.decode(hex.decode(raw)).inputs[1].finalScriptSig);
     expect(pushes).toHaveLength(62);
-    for (const [index, [offset, , , length]] of pushes.entries())
-      await refuses(`witness item ${index}`, (tx) => {
-        tx.inputs[1].finalScriptSig[offset + length - 1] ^= 1;
-      });
-  });
+    // The packaged build starts a container per check: a few at a time, and more than the CLI's limit.
+    for (let start = 0; start < pushes.length; start += 8)
+      await Promise.all(
+        pushes.slice(start, start + 8).map(([offset, , , length], i) =>
+          refuses(`witness item ${start + i}`, (tx) => {
+            tx.inputs[1].finalScriptSig[offset + length - 1] ^= 1;
+          }),
+        ),
+      );
+  }, 180_000);
 });

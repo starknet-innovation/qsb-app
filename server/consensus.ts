@@ -127,7 +127,8 @@ export class CoreConsensus implements ConsensusVerifier {
         child.stdin.end(rows.join("\n") + "\n");
       });
     } catch (error) {
-      // A failed chain read says nothing about the transaction: it keeps its own API error.
+      // A chain check keeps its own API error: a provider failure, or an input it found spent,
+      // unconfirmed or mismatched. ConsensusError is for what this verifier itself refuses.
       if (error instanceof ChainError || attachedApiErrorCode(error)) throw error;
       throw new ConsensusError();
     }

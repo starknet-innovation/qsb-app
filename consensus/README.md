@@ -6,9 +6,10 @@ previous transactions and confirms their outputs are unspent. It passes **all
 ordered spent outputs**, with amounts and scripts, and the exact signed bytes to
 a short-lived native child. The child has no provider credentials, no RPC and no
 broadcast operation. Missing executable/library, timeout, nonzero exit, malformed
-output or any invalid input fails closed. A failed chain read also refuses the
-submission, with the chain provider's error (such as 503 `chain_unavailable`)
-instead of 409 `consensus_rejected`.
+output or any invalid input fails closed. A failed chain check also refuses the
+submission, with its own error instead of 409 `consensus_rejected`: a provider
+failure (such as 503 `chain_unavailable`) or an input found spent, unconfirmed
+or mismatched (such as 409 `input_spent`).
 
 ## Interpreter and rules
 
@@ -68,7 +69,7 @@ committed, so none is tested here. These have nonexistent funding and are never
 broadcast. The PQB fixture has no helper-wallet signature, so its helper output
 uses an anyone-can-spend script. Without that environment variable the native cases are
 explicitly skipped, rather than replaced by a mock. Ordinary tests cover missing
-runtime and failed chain lookup, which keeps its own API error. These are local component checks, not fresh QSB
+runtime and failed chain check, which keeps its own API error. These are local component checks, not fresh QSB
 withdrawal or miner inclusion evidence.
 
 For the packaged Linux build, run
