@@ -7,12 +7,19 @@ import { pending } from "./pending";
 import { login } from "./credentials";
 import { scenario } from "./scenario";
 
+const planner = vi.hoisted(() => ({ refuse: false }));
 // Only this Vitest process replaces the puzzle and witness. No demo flag in the SDK.
 vi.mock("@starknet-innovation/qsb-sdk", () => import("../../sdk/index"));
 vi.mock("../../sdk/public-runtime", async (load) => {
   const real = await load<typeof import("../../sdk/public-runtime")>();
   const { publicPlannerDouble } = await import("../../tests/sdk-planner-double");
-  return { publicRuntime: () => publicPlannerDouble(real.publicRuntime()) };
+  return { publicRuntime: () => {
+    const double = publicPlannerDouble(real.publicRuntime());
+    return { ...double, prepare: async (...args: Parameters<typeof double.prepare>) => {
+      if (planner.refuse) throw new Error("Refused solution");
+      return double.prepare(...args);
+    } };
+  } };
 });
 vi.mock("../../src/lib/pqb", async (load) => {
   const real = await load<typeof import("../../src/lib/pqb")>();
@@ -52,13 +59,21 @@ it.each([
   expect(submissions).toBe(2);
 });
 
-it("refuses to co-sign a digest that differs from the approved transaction", async () => {
+it.each(["digest", "solution"])("custody signs and binds nothing when the %s is wrong", async wrong => {
   const cosigners = nativeQuorum(), sign = vi.spyOn(cosigners, "sign");
-  await scenario(async ({ app, custody, jobId }) => {
+  await scenario(async ({ app, custody, manager, jobId }) => {
     const authorize = custody.authorizeWithdrawal;
-    vi.spyOn(custody, "authorizeWithdrawal").mockImplementation(request =>
-      authorize({ ...request, pqbCosign: { ...request.pqbCosign!, sighashAll: "00".repeat(32) } }));
-    await expect(app.withdraw(jobId, () => false)).rejects.toThrow("deep-equal");
+    let id = "";
+    vi.spyOn(custody, "authorizeWithdrawal").mockImplementation(async request => {
+      id = "manager:" + request.vault.scriptHash;
+      // The SDK has checked the solution. Custody must check it again, for a client that bypasses the SDK.
+      if (wrong === "solution") planner.refuse = true;
+      else request.pqbCosign!.sighashAll = "00".repeat(32);
+      try { return await authorize(request); } finally { planner.refuse = false; }
+    });
+    await expect(app.withdraw(jobId, () => false)).rejects.toThrow(wrong === "solution" ? "Refused solution" : "Co-signing request differs");
+    expect(await manager.get(id)).toBeDefined();
+    for (const claim of ["intent", "assembly", "raw"]) expect(await manager.get(`${id}:${claim}`)).toBeUndefined();
   }, cosigners);
   expect(sign).not.toHaveBeenCalled();
 });

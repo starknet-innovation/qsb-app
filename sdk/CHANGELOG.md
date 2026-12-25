@@ -6,7 +6,7 @@ Changes to `@starknet-innovation/qsb-sdk` and the `qsb` CLI. Releases are GitHub
 
 ### Added
 
-- Native 2-of-3 and MPC group-key signing for PQB v1 vaults. A public `policy` in `publicStateJson` selects the mode, and the `PqbPolicy` type is exported. 0.1.0-rc.1 refuses these vaults with `Unrecognized key: "policy"`.
+- Native 2-of-3 and MPC group-key signing for PQB v1 vaults. A public `policy` in `publicStateJson` selects the mode, and the `PqbPolicy` type is exported. 0.1.0-rc.1 refuses these vaults with `Unrecognized key: "policy"`. The quorum covers the ECDSA key only; the PQB seed stays a single-party secret ([details](https://github.com/starknet-innovation/qsb-app/blob/sdk-v0.1.0-rc.2/docs/PQB.md#external-ecdsa-signing)).
 - `WithdrawalSigningRequest.pqbCosign` carries the policy and the SIGHASH_ALL digest for the external quorum to rebuild, check and sign.
 - The reference wallet runs a seed-derived, a native 2-of-3 and an MPC-shaped vault. One local key stands in for the MPC group.
 - This changelog ships in the package.

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ExternalCustody } from "@starknet-innovation/qsb-sdk";
+import type { AuthorizationStore, ExternalCustody } from "@starknet-innovation/qsb-sdk";
 import { world, wallet as fundedOwner, solve } from "../../tests/sdk-fixture";
 import { grinderRelease } from "../../src/lib/releases/registry.generated";
 import { fundingFeeForRate, withdrawalFeeForRate, outputScript, parseFeeRate } from "../../src/lib/transactions";
@@ -15,7 +15,7 @@ import { journal } from "./journal";
 import { pending } from "./pending";
 
 export async function scenario(finish: (context: {
-  app: ReturnType<typeof wallet>; custody: ExternalCustody; jobId: string; destination: string; outputValue: string; fee: string;
+  app: ReturnType<typeof wallet>; custody: ExternalCustody; manager: AuthorizationStore; jobId: string; destination: string; outputValue: string; fee: string;
 }) => Promise<void>, cosigners?: Cosigners) {
   process.env.SOLVER_RELEASE_ID = grinderRelease.id;
   const dir = mkdtempSync(join(tmpdir(), "qsb-demo-"));
@@ -71,7 +71,7 @@ export async function scenario(finish: (context: {
     console.log("4. Reopened SQLite and resumed the same local job. No GPU work requested.");
 
     await solve(local.store, owner.address, job.id);
-    await finish({ app: resumed, custody, jobId: job.id, destination, outputValue: String(amount - payout.fee), fee: String(payout.fee) });
+    await finish({ app: resumed, custody, manager: manager.authorizations, jobId: job.id, destination, outputValue: String(amount - payout.fee), fee: String(payout.fee) });
     return local.minerSubmissions.length;
   } finally {
     manager.db.close();

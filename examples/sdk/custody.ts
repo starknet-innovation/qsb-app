@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { hex } from "@scure/base";
 import { Transaction } from "@scure/btc-signer";
-import type { AuthorizationStore, ExternalCustody, VaultDescriptor } from "@starknet-innovation/qsb-sdk";
+import { publicRuntime, type AuthorizationStore, type ExternalCustody, type VaultDescriptor } from "@starknet-innovation/qsb-sdk";
 import { adoptPqb, assemblePqb, generatePqb, pqbTransaction } from "../../src/lib/pqb";
 import { canonicalManifest } from "../../src/lib/model";
 import { outputScript } from "../../src/lib/transactions";
@@ -55,7 +55,9 @@ export async function createVault(store: AuthorizationStore, approve: () => Appr
       assert.equal(transaction, hex.encode(serializeTx(template)));
       // Rebuild the co-signing digest from the approved transaction. Never sign the supplied one unchecked.
       const digest = legacySighashAll(template, 0, hex.decode(fields.scriptHex));
-      assert.deepEqual(pqbCosign, cosigners && { policy: cosigners.policy, sighashAll: hex.encode(digest) });
+      assert.deepEqual(pqbCosign, cosigners && { policy: cosigners.policy, sighashAll: hex.encode(digest) }, "Co-signing request differs");
+      // Check all three puzzle solutions before a claim, signature or preimage depends on them.
+      await publicRuntime().prepare(vault, m, solution);
       await store.claim(id + ":intent", JSON.stringify(m));
       await store.claim(id + ":assembly", JSON.stringify({ transaction, solution }));
       const saved = await store.get(id + ":raw");

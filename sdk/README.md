@@ -73,6 +73,8 @@ The package contains no vault generator or witness assembler, because both handl
 
 For a new PQB v1 vault, the external manager can include a public `policy` in `publicStateJson`. The SDK exports the `PqbPolicy` type. Omit the field for standard seed-derived signing.
 
+These policies split the ECDSA key only. **The PQB seed stays a single-party secret, so neither one is threshold custody of the whole vault** ([details](https://github.com/starknet-innovation/qsb-app/blob/sdk-v0.1.0-rc.2/docs/PQB.md#external-ecdsa-signing)).
+
 | Policy | What the manager verifies and supplies |
 | --- | --- |
 | `{ kind: "native", keys: [a, b, c] }` | Three distinct compressed public keys in ascending lowercase hex order. Confirm each participant controls its key and that the keys are independently held. Collect two low-S DER signatures with trailing `01` in script key order. |
