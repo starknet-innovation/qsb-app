@@ -389,5 +389,7 @@ describe.skipIf(!native)("real Core script interpreter", () => {
           }),
         ),
       );
+    // The interpreter still runs, so the refusals weren't a failing runtime.
+    await verifier.verify(raw, chain);
   }, 180_000);
 });
