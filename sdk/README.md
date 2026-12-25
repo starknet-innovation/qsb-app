@@ -6,15 +6,15 @@ The SDK plans and validates public transactions and calls the service API. **All
 
 ## Install
 
-The SDK is not on npm. Install the [GitHub prerelease](https://github.com/starknet-innovation/qsb-app/releases/tag/sdk-v0.1.0-rc.2), which also holds the tarball's `SHA256SUMS`.
+The SDK is not on npm. Install the [GitHub prerelease](https://github.com/starknet-innovation/qsb-app/releases/tag/sdk-v0.1.0-rc.3), which also holds the tarball's `SHA256SUMS`.
 
 ```sh
-npm install https://github.com/starknet-innovation/qsb-app/releases/download/sdk-v0.1.0-rc.2/starknet-innovation-qsb-sdk-0.1.0-rc.2.tgz
+npm install https://github.com/starknet-innovation/qsb-app/releases/download/sdk-v0.1.0-rc.3/starknet-innovation-qsb-sdk-0.1.0-rc.3.tgz
 ```
 
-[Run the reference wallet](https://github.com/starknet-innovation/qsb-app/tree/sdk-v0.1.0-rc.2/examples/sdk) from the source checkout. The demo uses disposable local providers. No private-key signer or demo wallet ships inside the SDK package.
+[Run the reference wallet](https://github.com/starknet-innovation/qsb-app/tree/sdk-v0.1.0-rc.3/examples/sdk) from the source checkout. The demo uses disposable local providers. No private-key signer or demo wallet ships inside the SDK package.
 
-[Changes per version](https://github.com/starknet-innovation/qsb-app/blob/sdk-v0.1.0-rc.2/sdk/CHANGELOG.md) · [Report a vulnerability](https://github.com/starknet-innovation/qsb-app/blob/sdk-v0.1.0-rc.2/SECURITY.md)
+[Changes per version](https://github.com/starknet-innovation/qsb-app/blob/sdk-v0.1.0-rc.3/sdk/CHANGELOG.md) · [Report a vulnerability](https://github.com/starknet-innovation/qsb-app/blob/sdk-v0.1.0-rc.3/SECURITY.md)
 
 ## External providers
 
@@ -67,20 +67,20 @@ A `VaultDescriptor` contains exactly `config`, `scriptHex`, `scriptHash` and `pu
 
 ### Generating vaults
 
-The package contains no vault generator or witness assembler, because both handle secrets. Your custody manager needs its own. This repository's are in the [tagged source](https://github.com/starknet-innovation/qsb-app/blob/sdk-v0.1.0-rc.2/src/lib/pqb.ts) (`generatePqb`, `adoptPqb`, `assemblePqb`), and the reference wallet's [custody provider](https://github.com/starknet-innovation/qsb-app/blob/sdk-v0.1.0-rc.2/examples/sdk/custody.ts) shows them behind `ExternalCustody`. Check out the tag and run them only inside the trusted manager ([procedure](https://github.com/starknet-innovation/qsb-app/blob/sdk-v0.1.0-rc.2/docs/PQB.md#external-ecdsa-signing)). The generator core in `src/pqb-core` carries its upstream's MIT license. `src/lib/pqb.ts` is original application code, for which no license has been selected outside the SDK distribution.
+The package contains no vault generator or witness assembler, because both handle secrets. Your custody manager needs its own. This repository's are in the [tagged source](https://github.com/starknet-innovation/qsb-app/blob/sdk-v0.1.0-rc.3/src/lib/pqb.ts) (`generatePqb`, `adoptPqb`, `assemblePqb`), and the reference wallet's [custody provider](https://github.com/starknet-innovation/qsb-app/blob/sdk-v0.1.0-rc.3/examples/sdk/custody.ts) shows them behind `ExternalCustody`. Check out the tag and run them only inside the trusted manager ([procedure](https://github.com/starknet-innovation/qsb-app/blob/sdk-v0.1.0-rc.3/docs/PQB.md#external-ecdsa-signing)). The generator core in `src/pqb-core` carries its upstream's MIT license. `src/lib/pqb.ts` is original application code, for which no license has been selected outside the SDK distribution.
 
 ### External ECDSA options
 
 For a new PQB v1 vault, the external manager can include a public `policy` in `publicStateJson`. The SDK exports the `PqbPolicy` type. Omit the field for standard seed-derived signing.
 
-These policies split the ECDSA key only. **The PQB seed stays a single-party secret, so neither one is threshold custody of the whole vault** ([details](https://github.com/starknet-innovation/qsb-app/blob/sdk-v0.1.0-rc.2/docs/PQB.md#external-ecdsa-signing)).
+These policies split the ECDSA key only. **The PQB seed stays a single-party secret, so neither one is threshold custody of the whole vault** ([details](https://github.com/starknet-innovation/qsb-app/blob/sdk-v0.1.0-rc.3/docs/PQB.md#external-ecdsa-signing)).
 
 | Policy | What the manager verifies and supplies |
 | --- | --- |
 | `{ kind: "native", keys: [a, b, c] }` | Three distinct compressed public keys in ascending lowercase hex order. Confirm each participant controls its key and that the keys are independently held. Collect two low-S DER signatures with trailing `01` in script key order. |
 | `{ kind: "mpc", groupKey }` | One compressed group public key in lowercase hex. The external provider manages the threshold, participant authentication, key shares and recovery. Obtain one low-S DER signature with trailing `01`. Bitcoin and the SDK cannot attest to the provider's quorum. |
 
-The manager must verify recovery of the PQB material **and** the external quorum. For every PQB vault, including standard ones, the SDK pins `configuration.publicStateHash` under `qsb-policy:mainnet:<scriptHash>` in the shared authorization store after custody confirms the descriptor. Preserve that record through recovery. The script commits to the ECDSA keys. Changing them requires a new vault. The reference wallet's [co-signers](https://github.com/starknet-innovation/qsb-app/blob/sdk-v0.1.0-rc.2/examples/sdk/cosigners.ts) show both policies.
+The manager must verify recovery of the PQB material **and** the external quorum. For every PQB vault, including standard ones, the SDK pins `configuration.publicStateHash` under `qsb-policy:mainnet:<scriptHash>` in the shared authorization store after custody confirms the descriptor. Preserve that record through recovery. The script commits to the ECDSA keys. Changing them requires a new vault. The reference wallet's [co-signers](https://github.com/starknet-innovation/qsb-app/blob/sdk-v0.1.0-rc.3/examples/sdk/cosigners.ts) show both policies.
 
 For either policy, `WithdrawalSigningRequest.pqbCosign` contains the policy and `sighashAll`, the lowercase hex legacy Bitcoin digest for the vault input. Independently rebuild it before signing, including the complete vault script. Obtain approvals and collect signatures in the external manager. Assemble there and return only the completed vault authorization through the usual callback. Persist completed bytes for retries even if the signer uses randomized nonces. No share or partial signing transcript goes to the SDK or service. The PQB material still has its own custody and one-time disclosure requirements.
 
@@ -110,7 +110,7 @@ Nothing can cancel a withdrawal once the service has created it, and it reserves
 await qsb.account.requireSignedWithdrawals(true); // the signer signs this change
 ```
 
-The signer then needs `signMessage(address, message)` (BIP-322, base64); the CLI agent's is `wallet.signMessage`. `withdrawals.create` has it sign each new withdrawal's destination, payout and fee before the service creates it, and resuming an existing one needs no signature. A signer without `signMessage` gets `withdrawal_signature_required`, with the intent kept in the journal. Neither a session nor an API key alone can change the setting, so an unattended backend that keeps it on must be able to have the owner address sign messages. It is off unless you turn it on. SDK versions without this support keep working until you do; after that they can resume existing withdrawals, but the service refuses their new ones. The messages name the deployment's origin, taken from `baseUrl`, so `baseUrl` must be the app origin that its sign-in challenge names. [API.md](https://github.com/starknet-innovation/qsb-app/blob/main/docs/API.md#signed-withdrawals) gives the messages.
+The signer then needs `signMessage(address, message)` (BIP-322, base64); the CLI agent's is `wallet.signMessage`. `withdrawals.create` has it sign each new withdrawal's destination, payout and fee before the service creates it, and resuming an existing one needs no signature. A signer without `signMessage` gets `withdrawal_signature_required`, with the intent kept in the journal. Neither a session nor an API key alone can change the setting, so an unattended backend that keeps it on must be able to have the owner address sign messages. It is off unless you turn it on. SDK versions without this support keep working until you do; after that they can resume existing withdrawals, but the service refuses their new ones. The messages name the deployment's origin, taken from `baseUrl`, so `baseUrl` must be the app origin that its sign-in challenge names. [API.md](https://github.com/starknet-innovation/qsb-app/blob/sdk-v0.1.0-rc.3/docs/API.md#signed-withdrawals) gives the messages.
 
 ## When a withdrawal can't proceed
 
@@ -146,7 +146,7 @@ You don't need to know whether the first request arrived. The service either has
 
 ## Without the hosted service
 
-`QsbExit` and the `qsb exit` commands finish a PQB withdrawal with no API, sign-in or network call: you run the GPU search and send the signed transaction to a miner. It takes the same `custody`, `authorizations` and `signer`, resumes the journal's intent, and claims the same assembly key, so a vault still authorizes one transaction whichever route finishes it. Steps, costs and what is tested: [Withdraw without the hosted service](https://github.com/starknet-innovation/qsb-app/blob/main/docs/EXIT-ROUTE.md).
+`QsbExit` and the `qsb exit` commands finish a PQB withdrawal with no API, sign-in or network call: you run the GPU search and send the signed transaction to a miner. It takes the same `custody`, `authorizations` and `signer`, resumes the journal's intent, and claims the same assembly key, so a vault still authorizes one transaction whichever route finishes it. Steps, costs and what is tested: [Withdraw without the hosted service](https://github.com/starknet-innovation/qsb-app/blob/sdk-v0.1.0-rc.3/docs/EXIT-ROUTE.md).
 
 ## CLI and agent protocol
 
@@ -174,6 +174,6 @@ The adapter responds with exactly `{"result": value}` and exits zero. Nonzero ex
 
 The public SDK has no `login()`, `token`, `apiKey`, `qsb`, backup or passphrase options. Move those responsibilities into the external providers. A vault already authorized through a backup-based client must have its existing intent and assembly bindings migrated to the shared external journal before use; never start it with an empty journal. Recovery verification and migration belong to the external manager.
 
-Build with `npm run build -w @starknet-innovation/qsb-sdk`; run `node sdk/check-package.mjs` to pack, install outside the repository and check consumer declarations. The package includes public Config A validation sources and PQB notices. The public JavaScript entry points expose no secret-generation, seed-import, backup-decryption or test-key APIs and do not bundle local recovery helpers. Config A ships the shared manifest-checked Python sources, including generator internals, behind a facade that only validates public state, prepares public spends and reconstructs disclosed witness material. The API is handwritten; see [API.md](https://github.com/starknet-innovation/qsb-app/blob/sdk-v0.1.0-rc.2/docs/API.md) for routes not wrapped by the SDK. Pass an existing empty directory to `node sdk/check-package.mjs` to retain the exact tested tarball.
+Build with `npm run build -w @starknet-innovation/qsb-sdk`; run `node sdk/check-package.mjs` to pack, install outside the repository and check consumer declarations. The package includes public Config A validation sources and PQB notices. The public JavaScript entry points expose no secret-generation, seed-import, backup-decryption or test-key APIs and do not bundle local recovery helpers. Config A ships the shared manifest-checked Python sources, including generator internals, behind a facade that only validates public state, prepares public spends and reconstructs disclosed witness material. The API is handwritten; see [API.md](https://github.com/starknet-innovation/qsb-app/blob/sdk-v0.1.0-rc.3/docs/API.md) for routes not wrapped by the SDK. Pass an existing empty directory to `node sdk/check-package.mjs` to retain the exact tested tarball.
 
 Tests use a fake chain/miner, public synthetic material and, for orchestration flows, a public-planner double instead of an actual GPU solution. PQB public hit rejection and witness checks have separate component coverage, including seed-free replay of the archived public synthetic full solution. Config A facade coverage uses the real selected-preimage extraction and exact reconstruction with only the expensive puzzle predicate replaced; it rejects missing or altered preimages and edited scriptSig bytes. These tests are not a real solve, consensus acceptance, mainnet inclusion or an end-to-end funded withdrawal.
