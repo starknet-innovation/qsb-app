@@ -32,7 +32,7 @@ export const qsbErrorCodes = {
   funding_unrecorded:
     "The authorization store has no deposit for this vault and no saved intent names one, so the SDK can't tell which output is yours. Pass the deposit's outpoint as funding: { txid, vout }. Nothing was created.",
   funding_mismatch:
-    "The service's funding for this vault isn't the deposit the authorization store records. Nothing was created. Don't authorize a withdrawal of it.",
+    "An outpoint named as this vault's deposit, by the service, the caller or a saved intent, isn't the one the authorization store records or the service reports. Nothing was created or claimed. Don't authorize a withdrawal of it.",
   exit_file_outdated:
     "The exit file isn't for the intent the journal authorizes now. Don't spend GPU time on it: run exit start again to get the current one.",
   exit_intent_missing:

@@ -155,6 +155,14 @@ describe("with the deposit the SDK recorded", () => {
     // Without --deposit the record names it.
     expect((await m.exit.start({ descriptor, fundingTxHex: real.raw, ...terms })).manifest.funding).toMatchObject({ txid: real.txid, vout: 1 });
   });
+  it("refuses a saved intent whose deposit isn't the recorded one", async () => {
+    const m = manager(), vault = generatePqb(), descriptor = { config: "PQB" as const, scriptHex: vault.scriptHex,
+      scriptHash: vault.scriptHash, publicStateJson: vault.publicStateJson };
+    const real = funding(vault.scriptHex, vault.scriptHex);
+    await m.exit.start({ descriptor, fundingTxHex: real.raw, ...terms, ...at(real, 0) });
+    m.rows.set(`qsb-deposit:mainnet:${vault.scriptHash}`, JSON.stringify({ txid: real.txid, vout: 1 }));
+    await expect(m.exit.start({ descriptor, fundingTxHex: real.raw, costAccepted: true })).rejects.toMatchObject({ code: "funding_mismatch" });
+  });
 });
 
 describe("the search", () => {
