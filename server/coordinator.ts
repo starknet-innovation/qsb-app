@@ -35,8 +35,9 @@ export const LOCAL_TICK_MS = handlerBudgets.coordinator * 1000;
  * saved without sending its POST (no time left, `submission_not_sent`) pauses on the next tick as an
  * unknown submission, for an operator's reconciliation, as it would have without the Conflict.
  *
- * The tick right after a retried one (`afterConflict`) sends no new paid work: it polls and settles,
- * so it can't fill a range ahead of a hit the refused tick found but didn't save, and the tick after it
+ * The tick right after a retried one, or after a failed one the workflow restarted (terraform/workflow.tf),
+ * carries `afterConflict` and sends no new paid work: it polls and settles,
+ * so it can't fill a range ahead of a hit the earlier tick found but didn't save, and the tick after it
  * fills as usual. If that tick ends at its chain check before polling (a chain-read wait, or the
  * chain-provider pause it saves on a last failure), the suppression moves to the next tick. A workflow
  * continuation (every 1,000 polls) carries neither the suppression nor the count, so a new execution's
@@ -44,8 +45,8 @@ export const LOCAL_TICK_MS = handlerBudgets.coordinator * 1000;
  * of sending new paid work with it suppressed, or that ended at its chain check: so a Conflict that
  * recurs on every tick allowed to fill still reaches the limit. A tick after a retry that ends before
  * that point otherwise (a paused drain, or a pause it saves earlier) resets it. More than this many
- * retried ticks without a reset, or a Conflict once a paid POST has started, fails the tick for an
- * operator.
+ * retried ticks without a reset, or a Conflict once a paid POST has started, fails the tick: the workflow
+ * restarts it a few times, and then it needs an operator.
  *
  * Provider calls a refused tick made aren't undone. In particular, cancellations of chunks a verified
  * hit superseded: the hit wasn't saved, so the next tick still sees them as current chunks of the old
@@ -81,14 +82,15 @@ export async function handler(event: Event, request?: TickClock) {
     const { conflictRetries: _count, afterConflict: _after, ...next } =
       await coordinate({ ...event, chainReadFailures }, store, clock, progress);
     // A tick that completes resets the count, except one that made no progress the count is about:
-    // a tick that ended at its chain check before polling carries the count, and the suppression of
-    // new paid work, to the next; one that reached the point of sending new paid work with it
-    // suppressed carries the count. So a Conflict that recurs on every tick allowed to fill still
-    // reaches the limit.
-    if (conflictRetries > 0 && progress.chainWait)
-      return { ...next, conflictRetries, ...(event.afterConflict ? { afterConflict: true } : {}) };
-    if (conflictRetries > 0 && progress.fillSuppressed) return { ...next, conflictRetries };
-    return next;
+    // a tick that ended at its chain check before polling carries the count to the next, and one that
+    // reached the point of sending new paid work with it suppressed does too. So a Conflict that recurs
+    // on every tick allowed to fill still reaches the limit. The suppression itself is carried by a tick
+    // that ended at its chain check, whether a Conflict or a workflow restart set it.
+    return {
+      ...next,
+      ...(conflictRetries > 0 && (progress.chainWait || progress.fillSuppressed) ? { conflictRetries } : {}),
+      ...(event.afterConflict && progress.chainWait ? { afterConflict: true } : {}),
+    };
   } catch (error) {
     if (!(error instanceof Conflict)) throw error;
     const retry = !progress.postStarted && conflictRetries < CONFLICT_RETRY_LIMIT;

@@ -23,22 +23,31 @@ locals {
   # otherwise it sleeps waitSeconds and calls again.
   #
   # Retry only a throttled call (HTTP 429): Cloud Run refused it for want of an instance, so the coordinator never
-  # ran. Every other error, including timeouts, 5xx and a lost connection, where the coordinator may have run,
-  # fails the execution with WorkflowInterrupted for reconciliation. Never widen this retry. The continuation is a
-  # plain HTTP call, which Workflows never retries on its own.
+  # ran. Never widen this retry. After any other error, including timeouts, 5xx and a lost connection, the
+  # coordinator may have run, or still be running: restartSearch waits until that request can't be, then runs a new
+  # tick. restart_wait is Cloud Run's request timeout plus the handler's budget, for a handler that started just
+  # before that timeout. The new tick reads the stored withdrawal and never repeats a paid submission: one without a
+  # recorded outcome pauses the withdrawal for an operator, and the tick sends no new paid work (afterConflict).
+  # After max_restarts, counted across continuations, the execution fails with WorkflowInterrupted for
+  # reconciliation. The continuation is a plain HTTP call, which Workflows never retries on its own.
+  max_restarts = 3
+  restart_wait = local.services.coordinator.timeout + local.services.coordinator.budget
   withdrawal_definition = {
     main = {
       params = ["input"]
       steps = [
-        { init = { assign = [{ state = "$${input}" }] } },
+        { init = { assign = [{ state = "$${input}" }, { restarts = "$${default(map.get(input, \"restarts\"), 0)}" }] } },
         { coordinateSearch = {
           try = {
             call   = "http.post"
             args   = { url = "$${sys.get_env(\"COORDINATOR_URL\")}", auth = { type = "OIDC" }, body = "$${state}", timeout = local.services.coordinator.timeout + 5 }
             result = "response"
           }
-          retry  = { predicate = "$${throttled}", max_retries = 6, backoff = { initial_delay = 3, max_delay = 120, multiplier = 2 } }
-          except = { as = "failure", steps = [{ needsOperatorAttention = { raise = { code = "WorkflowInterrupted", message = local.operator_message } } }] }
+          retry = { predicate = "$${throttled}", max_retries = 6, backoff = { initial_delay = 3, max_delay = 120, multiplier = 2 } }
+          except = { as = "failure", steps = [
+            { restartLimit = { switch = [{ condition = "$${restarts < ${local.max_restarts}}", next = "restartSearch" }] } },
+            { needsOperatorAttention = { raise = { code = "WorkflowInterrupted", message = local.operator_message } } },
+          ] }
         } },
         { nextState = { assign = [{ state = "$${response.body}" }] } },
         { searchFinished = {
@@ -49,7 +58,7 @@ locals {
           next = "waitForCompute"
         } },
         { waitForCompute = { call = "sys.sleep", args = { seconds = "$${state.waitSeconds}" }, next = "coordinateSearch" } },
-        { saveContinuation = { assign = [{ continuation = { owner = "$${state.owner}", jobId = "$${state.jobId}", revision = "$${state.revision}", chainReadFailures = "$${state.chainReadFailures}", providerUnavailableSince = "$${map.get(state, \"providerUnavailableSince\")}", polls = 0 } }] } },
+        { saveContinuation = { assign = [{ continuation = { owner = "$${state.owner}", jobId = "$${state.jobId}", revision = "$${state.revision}", chainReadFailures = "$${state.chainReadFailures}", providerUnavailableSince = "$${map.get(state, \"providerUnavailableSince\")}", polls = 0, restarts = "$${restarts}" } }] } },
         { continueSearch = {
           call = "http.post"
           args = {
@@ -60,6 +69,8 @@ locals {
           next = "finished"
         } },
         { finished = { return = "$${state.done}" } },
+        { restartSearch = { assign = [{ restarts = "$${restarts + 1}" }, { "state.afterConflict" = true }] } },
+        { waitForCoordinator = { call = "sys.sleep", args = { seconds = local.restart_wait }, next = "coordinateSearch" } },
       ]
     }
     throttled = {

@@ -497,6 +497,14 @@ const cases: [ApiErrorCode, number, (f: Fixture) => Response | Promise<Response>
   }],
   ["job_not_found", 404, (f) => f.call("GET", `/jobs/${jobId}/status`)],
   ["job_not_found", 409, (f) => f.call("POST", `/jobs/${jobId}/submit`, { rawTxHex: "00" })],
+  ["withdrawal_cancelled", 409, async (f) => {
+    expect((await f.call("POST", `/jobs/${jobId}/cancel`)).status).toBe(200);
+    return f.call("POST", "/jobs", manifest);
+  }],
+  ["withdrawal_exists", 409, async (f) => {
+    await f.putJob({ status: "queued" });
+    return f.call("POST", `/jobs/${jobId}/cancel`);
+  }],
   ["job_unsupported", 409, async (f) => {
     // A stored job naming another owner isn't this owner's coordinator withdrawal.
     await f.putJob({ owner: "someone-else" });
@@ -1001,10 +1009,10 @@ describe("a deployment that serves PQB vaults only", () => {
     const atomicPut = vi.spyOn(f.store, "atomicPut");
     const created = await answer(await f.call("POST", "/jobs", { ...manifest, solverReleaseId: servedRelease.id }, { app: { ownerLimits: ownerOff } }));
     expect(created).toMatchObject({ status: 201, body: { job: { id: jobId, solver: { descriptor: { id: servedRelease.id, schemaVersion: 4 } } } } });
-    // The job row, its event and both outpoint reservations commit in one transaction.
+    // The job row, its id's row, its event and both outpoint reservations commit in one transaction.
     expect(atomicPut).toHaveBeenCalledOnce();
     expect(atomicPut.mock.calls[0][0].map((write) => `${write.row.pk.split("#")[0]}|${write.row.sk.split("#")[0]}`).sort()).toEqual(
-      ["OUTPOINT|RESERVATION", "OUTPOINT|RESERVATION", "OWNER|EVENT", "OWNER|JOB"],
+      ["OUTPOINT|RESERVATION", "OUTPOINT|RESERVATION", "OWNER|EVENT", "OWNER|JOB", "OWNER|JOBID"],
     );
     for (const point of [manifest.funding, manifest.helper!])
       expect(await f.store.get(`OUTPOINT#${point.txid}:${point.vout}`, "RESERVATION")).toMatchObject({ jobId });

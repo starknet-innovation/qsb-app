@@ -99,6 +99,10 @@ The layer can only skip the handler; it never sends anything itself. Nothing is 
 
 `POST /api/webhooks` and `POST /api/api-keys` don't take the header, because a record keeps the response body and their secrets must never be stored for a replay.
 
+## Withdrawal ids
+
+Creating and cancelling a withdrawal each write the same create-only row, `OWNER#<owner>` / `JOBID#<id>`, so at most one of them succeeds. `POST /api/jobs` writes it in the transaction that writes the job and its reservations. `POST /api/jobs/:id/cancel` writes it with `cancelledAt`, and it is kept for good, because the creation request may still arrive at any time. A job created before these rows existed has only its job row, which the cancel route also checks. When the two requests meet, either can get `state_conflict`, and a cancellation can get a 500 `internal_error` if the database aborts it; a repeat returns the final outcome. The cancel route ignores the mainnet switches and owner limits, since it only prevents a job.
+
 ## API keys
 
 Keys are off unless the deployment sets `api_keys_enabled = true` (Terraform), which sets `QSB_API_KEYS_ENABLED=true` on the API service only. Turning it on needs the maintainer's explicit approval of third-party access, like the mainnet switches.

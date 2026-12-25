@@ -2125,19 +2125,19 @@ describe("store conflict recovery", () => {
     expect(mocks.run).not.toHaveBeenCalled();
   });
 
-  it("carries the count and the suppression through a chain-read wait on the tick after a retry", async () => {
+  it.each([["a retry", { conflictRetries: 1 }], ["a workflow restart", {}]])("carries the count and the suppression through a chain-read wait on the tick after %s", async (_, count) => {
     await seed({ status: "searching", parallelSlots: [slot(0)] });
     mocks.parallelism = 2;
     const { withApiErrorCode } = await import("../server/api-errors");
     const check = vi.spyOn((await import("../server/chain")).chain, "assertNetwork");
     check.mockImplementationOnce(async () =>
       withApiErrorCode("chain_unavailable", () => { throw new TypeError("fetch failed"); }));
-    const waited = await tick({ ...event, conflictRetries: 1, afterConflict: true });
-    expect(waited).toMatchObject({ done: false, chainReadFailures: 1, conflictRetries: 1, afterConflict: true });
+    const waited = await tick({ ...event, ...count, afterConflict: true });
+    expect(waited).toMatchObject({ done: false, chainReadFailures: 1, ...count, afterConflict: true });
     expect(mocks.status).not.toHaveBeenCalled();
     // The next tick polls and still sends nothing new.
     const next = await tick(waited);
-    expect(next).toMatchObject({ conflictRetries: 1 });
+    expect(next).toMatchObject(count);
     expect(next).not.toHaveProperty("afterConflict");
     expect(mocks.status).toHaveBeenCalled();
     expect(mocks.run).not.toHaveBeenCalled();

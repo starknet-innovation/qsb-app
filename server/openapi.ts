@@ -355,7 +355,7 @@ type _PaymentUtxos = Assert<
 const apiKeyScope = component(
   "ApiKeyScope",
   z.enum(apiKeyScopes),
-  "What an API key may do. `read`: every authenticated GET and the payment-input lookup. `vaults`: register and fund vaults. `withdrawals`: create, pause and resume withdrawal jobs. `submit`: submit a signed withdrawal.",
+  "What an API key may do. `read`: every authenticated GET and the payment-input lookup. `vaults`: register and fund vaults. `withdrawals`: create, cancel, pause and resume withdrawal jobs. `submit`: submit a signed withdrawal.",
 );
 const apiKeyMetadata = component(
   "ApiKeyMetadata",
@@ -1108,6 +1108,7 @@ export const apiRoutes: readonly ApiRoute[] = [
         "idempotency_conflict",
         "network_mismatch",
         "vault_not_confirmed",
+        "withdrawal_cancelled",
         "withdrawal_invalid",
       ],
       503: ["operations_disabled", "solver_not_served"],
@@ -1132,6 +1133,23 @@ export const apiRoutes: readonly ApiRoute[] = [
       404: ["job_not_found", "solved_result_unavailable"],
       409: ["job_unsupported"],
     },
+  },
+  {
+    method: "post",
+    path: "/api/jobs/:id/cancel",
+    operationId: "cancelJob",
+    summary: "Cancel a withdrawal that was never created",
+    description:
+      "For a `POST /jobs` whose outcome is unknown. If no job has this id, records permanently that none can be created with it, so the original request is refused (`withdrawal_cancelled`) even if it arrives later. If the job exists, changes nothing (`withdrawal_exists`). Repeating a cancellation returns the same answer.",
+    auth: true,
+    params: { id: jobId },
+    responses: {
+      200: {
+        description: "No job has this id, and none can be created with it.",
+        schema: z.object({ id: z.string().uuid(), cancelled: z.literal(true) }),
+      },
+    },
+    errors: merge(writes, { 400: ["invalid_request"], 409: ["withdrawal_exists"] }),
   },
   {
     method: "post",

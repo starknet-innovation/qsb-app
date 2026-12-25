@@ -57,8 +57,8 @@ Submission can fail or stay uncertain, and acceptance by MARA is not a confirmat
 | --- | --- |
 | You | Choose the destination and fee rate, and a helper output from your wallet if you use one. The payout is the whole deposit plus the helper, minus the fee: there is no partial withdrawal. |
 | Browser | Saves a `-withdrawal` backup that binds that copy to this withdrawal. It can't bind older copies of your backup. |
-| SDK | Writes the exact intent to your shared journal before any paid work starts. A retry resumes the same intent. |
-| Sent to the service | The withdrawal request: destination, amount, fee, the deposit outpoint and any helper outpoint. |
+| SDK | Writes the exact intent to your shared journal before any paid work starts. A retry resumes the same intent. It replaces an intent only after the service confirms that it has no withdrawal for it and will never create one. The cancelled intent stays in the journal. |
+| Sent to the service | The withdrawal request: destination, amount, fee, the deposit outpoint and any helper outpoint. To cancel an intent the service has no withdrawal for, only its id. |
 | Service | Reserves those outpoints and runs the search on Runpod. Re-checks every hit on its own CPU, then returns the public solution. |
 
 The web app always uses a helper. Through the SDK, a PQB withdrawal can leave it out: the vault is then the only input and pays the fee.
@@ -86,7 +86,7 @@ The service can't guarantee any of this for you. It catches a reused seed only a
 
 - **Recovery.** Prove that the exact vault can be recovered before you register it and before you fund it.
 - **One journal.** Every device that can use a vault must share one durable journal, and claims in it must be atomic. Never expire, overwrite or restore an earlier copy.
-- **One withdrawal per vault.** Bind the intent before paid work, the solution before disclosing anything, and the returned bytes before the wallet signs. Return the same bytes on every retry.
+- **One withdrawal per vault.** Bind the intent before paid work, and replace it only after a confirmed cancellation. Bind the solution before disclosing anything, and the returned bytes before the wallet signs. Return the same bytes on every retry.
 - **No reuse.** Use a fresh seed for every vault, across all your wallets and deployments.
 - **Independent approval.** Verify the destination, amount and fee yourself. Don't rely on labels or hashes someone else supplied.
 

@@ -67,7 +67,7 @@ When a provider behind the API fails:
 | Idempotency | `idempotency_conflict`, `idempotency_in_progress` |
 | Owner limits | `owner_not_allowlisted`, `owner_active_withdrawal_limit`, `owner_gpu_budget_reached`, `owner_limits_invalid` |
 | Vaults and deposits | `vault_invalid`, `vault_not_served`, `vault_script_registered`, `vault_script_paid`, `vault_secrets_reused`, `vault_not_found`, `vault_not_funded`, `vault_not_confirmed`, `funding_intent_exists`, `funding_transaction_invalid`, `signed_deposit_not_found` |
-| Withdrawal jobs | `job_not_found`, `job_unsupported`, `job_state_invalid`, `withdrawal_invalid`, `solver_not_served`, `solved_result_unavailable`, `reconcile_required`, `operator_review_required` |
+| Withdrawal jobs | `job_not_found`, `job_unsupported`, `job_state_invalid`, `withdrawal_invalid`, `withdrawal_cancelled`, `withdrawal_exists`, `solver_not_served`, `solved_result_unavailable`, `reconcile_required`, `operator_review_required` |
 | Withdrawal submission | `intent_not_found`, `intent_conflict`, `exact_spend_mismatch`, `consensus_rejected`, `inclusion_check_failed` |
 | Inputs | `input_not_found`, `input_mismatch`, `input_unconfirmed`, `input_spent` |
 | Chain and miner | `chain_transaction_not_found`, `chain_unavailable`, `chain_error`, `miner_unavailable`, `miner_request_failed`, `miner_rate_unavailable` |
@@ -87,7 +87,7 @@ A deployment can limit what one owner, the signed-in wallet address, may do. `GE
 
 If two requests race for the last slot, the loser gets 409 `state_conflict`. 503 `owner_limits_invalid` means the deployment's limits are misconfigured, and `ownerLimits` is then null: contact the service operator.
 
-Sign-in, all other reads, pausing and `POST /jobs/{id}/submit` always stay open, so a limit can't stop you from submitting a withdrawal that is already solved.
+Sign-in, all other reads, pausing, [cancelling](#cancel-a-withdrawal-that-was-never-created) and `POST /jobs/{id}/submit` always stay open, so a limit can't stop you from submitting a withdrawal that is already solved.
 
 ## Vault registration
 
@@ -131,6 +131,16 @@ A deployment may offer an optional, fixed USD 200 service fee, paid in BTC. Payi
 `GET /config` reports `serviceFeeAddress`, or null when no fee is offered. `GET /service-fee` returns the quote: `usd`, `btcUsd` (the Coinbase spot price), `sats`, `address` and `quotedAt`. It returns 404 `service_fee_not_offered` or 503 `service_fee_price_unavailable` when there is none.
 
 To pay it, add it to the vault's one deposit as output 1, after the vault output and before any change. Before you do, check that `address` equals the configured `serviceFeeAddress` and that `sats` is USD 200 at the quoted `btcUsd`, rounded up to a whole satoshi. The SDK makes both checks and refuses a quote above your `maxSats`.
+
+## Cancel a withdrawal that was never created
+
+If you don't know whether a `POST /jobs` succeeded, you can send the same manifest again: it returns the existing job or creates it. To give that withdrawal up instead, for example to change its destination or fee, call `POST /jobs/{id}/cancel` with the manifest's `idempotencyKey` as the id. Ids are matched exactly, letter case included.
+
+- **200 `{ "id": …, "cancelled": true }`**: the service has no such withdrawal and will never create one with this id. If the original request arrives later, it gets 409 `withdrawal_cancelled`. You can now create another withdrawal with a new `idempotencyKey`.
+- **409 `withdrawal_exists`**: the withdrawal was created, and nothing changed. It can't be cancelled or replaced, whatever its status, and its deposit stays reserved to it. Carry on with it.
+- **No answer, 409 `state_conflict` or 500 `internal_error`**: the outcome isn't settled. Send the same cancellation again until you get one of the answers above. Repeating it is safe.
+
+Don't create a replacement before you have the 200. The route works even when withdrawals are switched off or an owner limit applies to you.
 
 ## Withdrawal status
 
@@ -273,7 +283,7 @@ These three routes take a wallet session only: a key can't create, list or revok
 
 - `read`: every signed-in `GET` except `/api-keys`, plus `POST /payment-input`, a lookup that writes nothing.
 - `vaults`: register a vault and deposit into it.
-- `withdrawals`: create, pause and resume a withdrawal.
+- `withdrawals`: create, cancel, pause and resume a withdrawal.
 - `submit`: submit a signed withdrawal.
 
 Each operation in [`openapi.json`](api/openapi.json) that takes a key names the scope it needs. An unknown, expired or revoked key gets a 401. A missing scope, or a route that takes a session only, gets a 403.

@@ -382,6 +382,23 @@ it("counts a failed paid POST as uncertain and never resubmits it", async () => 
   });
 });
 
+it("a restarted tick pauses on a paid POST without a recorded outcome, and never sends it again", async () => {
+  await seed();
+  // The POST went out, but saving its provider ID fails, as after a crash: the tick fails.
+  mocks.run.mockImplementationOnce(async () => {
+    vi.spyOn(store, "put").mockRejectedValueOnce(new Error("store unavailable"));
+    vi.spyOn(store, "atomicPut").mockRejectedValueOnce(new Error("store unavailable"));
+    return { id: "lost" };
+  });
+  await expect(handler(event)).rejects.toThrow("store unavailable");
+  vi.mocked(store.put).mockRestore();
+  vi.mocked(store.atomicPut).mockRestore();
+  // terraform/workflow.tf restarts with the state it sent to the failed tick, plus afterConflict.
+  expect(await handler({ ...event, afterConflict: true })).toMatchObject({ operatorNeeded: "reconcile_required" });
+  expect(mocks.run).toHaveBeenCalledOnce();
+  expect(await saved()).toMatchObject({ status: "paused", error: expect.stringContaining("outcome unknown"), gpuSubmissions: 1 });
+});
+
 it.each(["FAILED", "CANCELLED", "TIMED_OUT"])(
   "exhausts repeated %s retries without refunding time",
   async (terminal) => {

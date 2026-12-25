@@ -162,6 +162,7 @@ async function depositAndWithdraw() {
     destination, outputScript: hex.encode(outputScript(destination)),
     outputValue: "235000", fee: "15000", idempotencyKey: jobId, costAccepted: true,
   };
+  await w.call("cancelJob", 200, { params: { id: "55555555-5555-4555-8555-555555555555" } });
   await w.call("createJob", 201, { body: manifest });
   await w.call("createJob", 200, { body: manifest });
   await w.call("listJobs", 200);
