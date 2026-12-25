@@ -237,6 +237,25 @@ describe("owner event log", () => {
     expect(order).toEqual(["VAULT+SCRIPT+EVENT", "POST", "VAULT"]);
   });
 
+  it("records each API key issued and revoked, with its id and nothing secret", async () => {
+    const f = await setup({ apiKeys: true });
+    const a = await f.as("owner-k");
+    const issued = await a.post("/api/api-keys", { name: "backend", scopes: ["read"] });
+    expect(issued.status).toBe(201);
+    const { key, apiKey } = await issued.json();
+    // A refused issuance records nothing.
+    expect((await a.post("/api/api-keys", { name: "", scopes: ["read"] })).status).toBe(400);
+    expect((await a.post(`/api/api-keys/${apiKey.id}/revoke`)).status).toBe(200);
+    // Revoking again changes nothing and records nothing.
+    expect((await a.post(`/api/api-keys/${apiKey.id}/revoke`)).status).toBe(200);
+    const events = await recorded(f.store, "owner-k");
+    expect(events.map((e) => [e.type, e.subjectId, e.status])).toEqual([
+      ["api_key.created", apiKey.id, "active"],
+      ["api_key.revoked", apiKey.id, "revoked"],
+    ]);
+    expect(JSON.stringify(events)).not.toContain(key);
+  });
+
   it("pages oldest first with a stable cursor, and lists only settled events", async () => {
     // Ten seconds before a midnight, so the pages span two days of the log.
     vi.useFakeTimers({ toFake: ["Date"], now: Math.ceil(Date.now() / 86400_000 + 1) * 86400_000 - 10_000 });

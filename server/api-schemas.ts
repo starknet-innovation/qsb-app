@@ -40,7 +40,8 @@ export const transactionIdParam = z.string().regex(/^[a-f0-9]{64}$/);
 
 /**
  * Owner event types: a job status for `withdrawal.*`, a vault status for `deposit.*`, except
- * `deposit.dropped` and `deposit.stray_payment`, which aren't vault statuses.
+ * `deposit.dropped` and `deposit.stray_payment`, which aren't vault statuses, and an API key's
+ * issuance or revocation for `api_key.*`.
  */
 export const EVENT_TYPES = [
   "withdrawal.queued",
@@ -55,6 +56,8 @@ export const EVENT_TYPES = [
   "deposit.spent",
   "deposit.dropped",
   "deposit.stray_payment",
+  "api_key.created",
+  "api_key.revoked",
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 export const eventType = z.enum(EVENT_TYPES);

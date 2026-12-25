@@ -144,6 +144,27 @@ describe("starting", () => {
   });
 });
 
+describe("with the deposit the SDK recorded", () => {
+  it("uses the journal's deposit record, and refuses any other output of the script", async () => {
+    const m = manager(), vault = generatePqb(), descriptor = { config: "PQB" as const, scriptHex: vault.scriptHex,
+      scriptHash: vault.scriptHash, publicStateJson: vault.publicStateJson };
+    const real = funding(vault.scriptHex, vault.scriptHex);
+    m.rows.set(`qsb-deposit:mainnet:${vault.scriptHash}`, JSON.stringify({ txid: real.txid, vout: 1 }));
+    await expect(m.exit.start({ descriptor, fundingTxHex: real.raw, ...terms, ...at(real, 0) })).rejects.toMatchObject({ code: "funding_mismatch" });
+    expect(m.rows.has(`qsb-intent:mainnet:${vault.scriptHash}`)).toBe(false);
+    // Without --deposit the record names it.
+    expect((await m.exit.start({ descriptor, fundingTxHex: real.raw, ...terms })).manifest.funding).toMatchObject({ txid: real.txid, vout: 1 });
+  });
+  it("refuses a saved intent whose deposit isn't the recorded one", async () => {
+    const m = manager(), vault = generatePqb(), descriptor = { config: "PQB" as const, scriptHex: vault.scriptHex,
+      scriptHash: vault.scriptHash, publicStateJson: vault.publicStateJson };
+    const real = funding(vault.scriptHex, vault.scriptHex);
+    await m.exit.start({ descriptor, fundingTxHex: real.raw, ...terms, ...at(real, 0) });
+    m.rows.set(`qsb-deposit:mainnet:${vault.scriptHash}`, JSON.stringify({ txid: real.txid, vout: 1 }));
+    await expect(m.exit.start({ descriptor, fundingTxHex: real.raw, costAccepted: true })).rejects.toMatchObject({ code: "funding_mismatch" });
+  });
+});
+
 describe("the search", () => {
   /** The archived synthetic solution, as an exit file whose intent the journal holds. */
   async function archived() {

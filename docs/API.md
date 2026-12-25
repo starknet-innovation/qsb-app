@@ -195,6 +195,8 @@ Withdrawals take hours. Instead of polling each job, read your account's event l
 | `deposit.spent` | The vault's deposit was spent by its withdrawal. |
 | `deposit.stray_payment` | A confirmed payment reached the vault's script outside its one deposit ([stray payments](#stray-payments)). |
 | `deposit.dropped` | The miner doesn't have the deposit. Either it refused a new deposit (the vault is unfunded again), or a resend found it no longer had a submitted deposit and the resend wasn't accepted (the vault stays submitted; resend or contact the operator). |
+| `api_key.created` | An API key was issued for your address. If you didn't make it, someone holds a session for your address: revoke the key, check your webhooks, and don't sign anything you didn't start. Sessions expire after an hour. |
+| `api_key.revoked` | An API key was revoked. |
 
 An event holds identifiers and statuses, never transaction bytes, scripts or anything secret:
 
@@ -202,7 +204,7 @@ An event holds identifiers and statuses, never transaction bytes, scripts or any
 { "id": "evt_…", "type": "withdrawal.awaiting_authorization", "subjectId": "<job id>", "status": "awaiting_authorization", "stage": "verification", "at": "2026-01-15T12:00:00.000Z" }
 ```
 
-`subjectId` is the job id for `withdrawal.*` and the vault id for `deposit.*`. `stage` is on withdrawal events only.
+`subjectId` is the job id for `withdrawal.*`, the vault id for `deposit.*` and the API key id for `api_key.*`, whose `status` is `active` or `revoked`. `stage` is on withdrawal events only.
 
 ### Read the log
 
@@ -212,7 +214,7 @@ In rare cases a slow request can change a status without writing its event. The 
 
 ### Register a webhook
 
-- `POST /webhooks` with `{ "url": "https://…", "events": ["withdrawal.awaiting_authorization"] }` returns `{ webhook, secret }`. Omit `events` for all types. **The secret is shown only in this response.** You can have 5 webhooks.
+- `POST /webhooks` with `{ "url": "https://…", "events": ["withdrawal.awaiting_authorization"] }` returns `{ webhook, secret }`. Omit `events` for all types, including any added later: check `type` before treating `subjectId` as a job or vault. **The secret is shown only in this response.** You can have 5 webhooks.
 - `GET /webhooks` lists them with `status` (`active` or `failing`), `failures`, `pending`, and the last delivery and failure.
 - `POST /webhooks/{id}/delete` removes one and its queued deliveries. To rotate a secret, delete the webhook and register it again.
 

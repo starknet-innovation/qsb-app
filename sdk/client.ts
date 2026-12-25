@@ -48,7 +48,7 @@ import {
   type CoordinatorSignedResult,
 } from "../src/mainnet/coordinatorResult";
 import { publicRuntime } from "./public-runtime";
-import { assemblyKey, decodePsbt, digest, VaultSigning } from "./signing";
+import { assemblyKey, decodePsbt, depositKey, digest, VaultSigning } from "./signing";
 import { pqbSharesSecrets } from "../src/lib/pqb";
 import type { AuthorizationStore, CreateWithdrawal, Credentials, ExternalCustody, VaultDescriptor, WithdrawalSigningRequest } from "./custody";
 export type { AuthorizationStore } from "./custody";
@@ -517,6 +517,48 @@ export class QsbClient {
     });
   }
 
+  private async recordDeposit(vault: PublicVault, point: { txid: string; vout: number }) {
+    const value = JSON.stringify({ txid: point.txid.toLowerCase(), vout: point.vout });
+    try {
+      await this.authorizations.claim(depositKey(vault), value);
+    } catch (error) {
+      const stored = await this.authorizations.get(depositKey(vault));
+      if (stored === value) return;
+      // Only a different stored value is another deposit; anything else is the store's own failure.
+      if (stored === undefined) throw error;
+      throw new QsbError("deposit_recorded", "This vault already has a different recorded deposit. A vault takes one deposit; don't sign another.", { cause: error });
+    }
+  }
+  /**
+   * The deposit this vault's withdrawal must spend. Without a record, the caller's outpoint (or the
+   * owner's own saved intent) is recorded, but only once it matches what the service reports, so a
+   * mistyped outpoint is never kept.
+   */
+  private async recordedDeposit(vault: PublicVault, reported: { txid: string; vout: number },
+    given?: { txid: string; vout: number }, saved?: Withdrawal) {
+    const same = (a: { txid: string; vout: number }, b: { txid: string; vout: number }) =>
+      a.txid.toLowerCase() === b.txid.toLowerCase() && a.vout === b.vout;
+    const point = outpoint.pick({ txid: true, vout: true });
+    const text = await this.authorizations.get(depositKey(vault));
+    if (text !== undefined) {
+      const recorded = point.parse(JSON.parse(text));
+      if (given && !same(given, recorded))
+        throw new QsbError("funding_mismatch", "That outpoint isn't the deposit the authorization store records for this vault. Nothing was created.");
+      return recorded;
+    }
+    const candidate = given ? point.parse(given) : saved?.funding;
+    if (!candidate)
+      throw new QsbError("funding_unrecorded",
+        "This vault's deposit isn't in the authorization store. Pass the outpoint of the deposit you made as funding: { txid, vout }. Nothing was created.");
+    if (saved && !same(candidate, saved.funding))
+      throw new QsbError("funding_mismatch", "That outpoint isn't the deposit this vault's saved intent spends. Nothing was created or recorded.");
+    if (!same(candidate, reported))
+      throw new QsbError("funding_mismatch", given
+        ? "That outpoint isn't the deposit the service reports for this vault. Nothing was created or recorded; check the outpoint before trying again."
+        : "The service reports a different deposit than this vault's saved intent spends. Nothing was created or recorded; don't withdraw it.");
+    await this.recordDeposit(vault, candidate);
+    return { txid: candidate.txid.toLowerCase(), vout: candidate.vout };
+  }
   /**
    * The journal knows a vault by its script, but a service knows an intent by its vault record. A
    * service that never held the intent would truthfully confirm a cancellation another one would refuse.
@@ -576,6 +618,9 @@ export class QsbClient {
       );
     if (vault.status !== "unfunded" || vault.funding)
       throw new Error("This vault already has a deposit. A vault takes one deposit; do not deposit again.");
+    // Whatever the service says about an earlier deposit, a vault takes one.
+    if (await this.authorizations.get(depositKey(vault)) !== undefined)
+      throw new QsbError("deposit_recorded", "This vault already has a recorded deposit. A vault takes one deposit; don't sign another. Nothing was prepared.");
     await this.signing.checkedVault(vault, true);
     await this.signing.confirmRecovery(vault);
     const amount = BigInt(sats.parse(String(input.amount)));
@@ -701,9 +746,12 @@ export class QsbClient {
       throw new Error("This vault already has a deposit. A vault takes one deposit; use deposits.resubmit to resend it.");
     if (vault.funding && vault.funding.txid !== deposit.txid)
       throw new Error("This vault already has a different deposit. A vault takes one deposit; do not deposit again.");
-    if (!waiting) {
+    if (!waiting)
       // MARA's floor may have risen since prepare; a refused deposit would have to be redone.
       await this.assertMinerFloor((BigInt(prepared.fee) * 1000n) / BigInt(transactionVsize(deposit.rawTxHex)));
+    // Recorded before the bytes leave: the deposit pays the vault at output 0 (matchVaultFunding).
+    await this.recordDeposit(vault, { txid: deposit.txid, vout: 0 });
+    if (!waiting) {
       // Keep the signed bytes before they leave, so an unknown outcome can only resend this deposit.
       await this.pending.set(prepared.vaultId, deposit);
     }
@@ -804,6 +852,12 @@ export class QsbClient {
       throw new Error("The deployment serves no solver right now. Nothing was created.");
     if (!saved && input.solverReleaseId !== undefined && input.solverReleaseId !== config.solverReleaseId)
       throw new Error("The deployment solver differs from the requested one. Nothing was created.");
+    // Only the deposit this vault's owner made may be withdrawn: the service doesn't choose it.
+    const deposit = await this.recordedDeposit(vault, funding, input.funding, saved);
+    if (funding.txid.toLowerCase() !== deposit.txid || funding.vout !== deposit.vout)
+      throw new QsbError("funding_mismatch",
+        "The service reports a different output of this vault's script than its recorded deposit. Nothing was created; don't withdraw it.",
+        { details: { jobId: saved?.idempotencyKey } });
     let manifest: Withdrawal;
     if (saved) {
       // Resume the saved intent exactly: its payout and one-time keys are already bound.

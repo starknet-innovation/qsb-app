@@ -4,7 +4,7 @@ import { hex } from "@scure/base";
 import { z } from "zod";
 import { NETWORK_ID } from "../src/lib/network";
 import { withVaultConfiguration } from "../src/lib/provenance";
-import { canonicalManifest, publicVaultSchema, txid, withdrawalSchema, type Job } from "../src/lib/model";
+import { canonicalManifest, outpoint, publicVaultSchema, txid, withdrawalSchema, type Job } from "../src/lib/model";
 import { outputScript, parseFeeRate, withdrawalFeeForRate } from "../src/lib/transactions";
 import { checkPqbHit, pqbPacket, pqbSelection } from "../src/lib/pqb";
 import { coordinatorSolvedResultSchema, type CoordinatorSignedResult } from "../src/mainnet/coordinatorResult";
@@ -14,7 +14,7 @@ import type { AuthorizationStore, ExternalCustody, VaultDescriptor } from "./cus
 import { QsbError } from "./errors";
 import { publicRuntime } from "./public-runtime";
 import { signerWallet, type Signer } from "./signer";
-import { assemblyKey, digest, policyKey, VaultSigning } from "./signing";
+import { assemblyKey, depositKey, digest, policyKey, VaultSigning } from "./signing";
 
 const opts = { allowUnknownInputs: true, allowUnknownOutputs: true };
 const rawHex = z.string().regex(/^(?:[0-9a-f]{2})+$/i).max(3000000);
@@ -130,9 +130,16 @@ export class QsbExit {
     const saved = intent.text === undefined ? undefined : withdrawalSchema.parse(JSON.parse(intent.text));
     if (saved && input.vaultId !== undefined && input.vaultId !== saved.vaultId)
       throw new QsbError("withdrawal_intent_elsewhere", "The saved intent belongs to another vault record of this script.");
-    if (!saved && (!input.deposit || !input.destination || !input.feeRate))
+    // The deposit the SDK recorded when it sent it, if it did: no other output of the script is the vault's.
+    const recordedText = await this.options.authorizations.get(depositKey(descriptor));
+    const recorded = recordedText === undefined ? undefined : outpoint.pick({ txid: true, vout: true }).parse(JSON.parse(recordedText));
+    const same = (a: { txid: string; vout: number }, b: { txid: string; vout: number }) =>
+      a.txid.toLowerCase() === b.txid.toLowerCase() && a.vout === b.vout;
+    if (recorded && ((input.deposit && !same(input.deposit, recorded)) || (saved && !same(saved.funding, recorded))))
+      throw new QsbError("funding_mismatch", "That isn't the deposit the journal records for this vault. Nothing was claimed.");
+    if (!saved && (!(input.deposit ?? recorded) || !input.destination || !input.feeRate))
       throw new QsbError("exit_intent_missing", "The journal has no saved intent for this vault. Name its recorded deposit, a destination and a fee rate.");
-    const { txid: depositTxid, vout } = saved?.funding ?? input.deposit!;
+    const { txid: depositTxid, vout } = saved?.funding ?? recorded ?? input.deposit!;
     if (depositTxid.toLowerCase() !== fundingTx.id || vout >= fundingTx.outputsLength
       || hex.encode(fundingTx.getOutput(vout).script!) !== descriptor.scriptHex.toLowerCase())
       throw new QsbError("exit_transaction_mismatch", "This transaction doesn't hold the vault's deposit.");

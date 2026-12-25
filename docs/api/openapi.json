@@ -1023,7 +1023,7 @@
       "get": {
         "operationId": "listEvents",
         "summary": "The owner's event log, oldest first",
-        "description": "The record of withdrawal and deposit status changes; webhooks only notify. Keep `next` and pass it as `after`. Events are kept 30 days and listed once they are 10 seconds old.",
+        "description": "The record of withdrawal and deposit status changes and API key issuance and revocation; webhooks only notify. Keep `next` and pass it as `after`. Events are kept 30 days and listed once they are 10 seconds old.",
         "security": [
           {
             "session": []
@@ -7129,7 +7129,7 @@
           },
           "events": {
             "minItems": 1,
-            "maxItems": 12,
+            "maxItems": 14,
             "type": "array",
             "items": {
               "type": "string",
@@ -7145,7 +7145,9 @@
                 "deposit.confirmed",
                 "deposit.spent",
                 "deposit.dropped",
-                "deposit.stray_payment"
+                "deposit.stray_payment",
+                "api_key.created",
+                "api_key.revoked"
               ]
             }
           }
@@ -8631,16 +8633,18 @@
               "deposit.confirmed",
               "deposit.spent",
               "deposit.dropped",
-              "deposit.stray_payment"
+              "deposit.stray_payment",
+              "api_key.created",
+              "api_key.revoked"
             ]
           },
           "subjectId": {
             "type": "string",
-            "description": "The job id for `withdrawal.*`, the vault id for `deposit.*`."
+            "description": "The job id for `withdrawal.*`, the vault id for `deposit.*`, the API key id for `api_key.*`."
           },
           "status": {
             "type": "string",
-            "description": "The job or vault status it moved to, or `dropped` or `stray_payment`."
+            "description": "The job or vault status it moved to, `dropped` or `stray_payment`, or the API key's `active` or `revoked`."
           },
           "stage": {
             "description": "Withdrawal events only: the search stage.",
@@ -8659,7 +8663,7 @@
           "at"
         ],
         "additionalProperties": false,
-        "description": "A withdrawal or deposit status change, or a flagged stray payment to a vault. Identifiers and statuses only: no transaction bytes, scripts or secrets."
+        "description": "A withdrawal or deposit status change, a flagged stray payment to a vault, or an API key issued or revoked. Identifiers and statuses only: no transaction bytes, scripts or secrets."
       },
       "PublicVault": {
         "type": "object",
@@ -9157,7 +9161,9 @@
                     "deposit.confirmed",
                     "deposit.spent",
                     "deposit.dropped",
-                    "deposit.stray_payment"
+                    "deposit.stray_payment",
+                    "api_key.created",
+                    "api_key.revoked"
                   ]
                 }
               },

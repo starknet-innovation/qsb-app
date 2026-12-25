@@ -195,8 +195,8 @@ export function createApp(
     serviceFee?: ServiceFeeDependencies;
   } = {},
 ) {
-  // Routes write through `store`, so withdrawal and deposit status changes become owner
-  // events. Each request gets its own recorder, so its events and webhook work stay its own;
+  // Routes write through `store`, so withdrawal and deposit status changes, and API keys
+  // issued or revoked, become owner events. Each request gets its own recorder, so its events and webhook work stay its own;
   // only the memory of row statuses by version, which are facts, is shared.
   const memory: StatusMemory = new Map();
   const requestEvents = new AsyncLocalStorage<OwnerEventStore>();

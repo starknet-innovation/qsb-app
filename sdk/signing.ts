@@ -23,6 +23,8 @@ export function decodePsbt(psbt: string | Uint8Array): Uint8Array {
 const intentKey = (vault: Pick<PublicVault, "scriptHash">) => `qsb-intent:${NETWORK_ID}:${vault.scriptHash}`;
 export const assemblyKey = (vault: PublicVault) => `qsb-assembly:${NETWORK_ID}:${vault.scriptHash}`;
 export const policyKey = (vault: Pick<PublicVault, "scriptHash">) => `qsb-policy:${NETWORK_ID}:${vault.scriptHash}`;
+/** The vault's one deposit, recorded before its bytes leave and never removed. */
+export const depositKey = (vault: Pick<PublicVault, "scriptHash">) => `qsb-deposit:${NETWORK_ID}:${vault.scriptHash}`;
 
 /**
  * Vault checks and one-time signing, shared by the hosted client (client.ts) and the exit route

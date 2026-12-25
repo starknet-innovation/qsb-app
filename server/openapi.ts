@@ -470,12 +470,12 @@ const ownerEvent = component(
   z.object({
     id: describe(z.string(), "The event id. The same state change always has the same id: drop duplicates by it."),
     type: eventType,
-    subjectId: describe(z.string(), "The job id for `withdrawal.*`, the vault id for `deposit.*`."),
-    status: describe(z.string(), "The job or vault status it moved to, or `dropped` or `stray_payment`."),
+    subjectId: describe(z.string(), "The job id for `withdrawal.*`, the vault id for `deposit.*`, the API key id for `api_key.*`."),
+    status: describe(z.string(), "The job or vault status it moved to, `dropped` or `stray_payment`, or the API key's `active` or `revoked`."),
     stage: describe(z.string().optional(), "Withdrawal events only: the search stage."),
     at: describe(z.string(), "When the status changed, ISO 8601."),
   }),
-  "A withdrawal or deposit status change, or a flagged stray payment to a vault. Identifiers and statuses only: no transaction bytes, scripts or secrets.",
+  "A withdrawal or deposit status change, a flagged stray payment to a vault, or an API key issued or revoked. Identifiers and statuses only: no transaction bytes, scripts or secrets.",
 );
 type _OwnerEvent = Assert<Same<z.infer<typeof ownerEvent>, OwnerEvent>>;
 const eventsResponse = z.object({
@@ -1288,7 +1288,7 @@ export const apiRoutes: readonly ApiRoute[] = [
     path: "/api/events",
     operationId: "listEvents",
     summary: "The owner's event log, oldest first",
-    description: `The record of withdrawal and deposit status changes; webhooks only notify. Keep \`next\` and pass it as \`after\`. Events are kept ${EVENT_RETENTION_SECONDS / 86400} days and listed once they are ${EVENT_SETTLE_MS / 1000} seconds old.`,
+    description: `The record of withdrawal and deposit status changes and API key issuance and revocation; webhooks only notify. Keep \`next\` and pass it as \`after\`. Events are kept ${EVENT_RETENTION_SECONDS / 86400} days and listed once they are ${EVENT_SETTLE_MS / 1000} seconds old.`,
     auth: true,
     query: {
       after: describe(eventsCursorParam, "A `next` cursor from a previous page."),

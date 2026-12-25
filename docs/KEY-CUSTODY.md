@@ -46,6 +46,7 @@ The passphrase needs at least 14 characters, but length alone doesn't make it st
 | --- | --- |
 | Browser or SDK | Checks the vault against your backup or custody manager, then builds the deposit. Each vault takes exactly one. If you opt in to the service fee, output 1 pays it. |
 | Wallet | Signs the deposit. It doesn't broadcast it. |
+| SDK | Records the deposit's outpoint in your shared journal before the bytes leave. A withdrawal spends only that output, and the SDK prepares no second deposit for the vault, whatever the service reports. |
 | Sent to the service | The signed deposit, with your session token or API key. |
 | Service | Checks that output 0 pays the vault script, records the exact bytes and sends them to MARA. It doesn't check whether the fee was paid. |
 
@@ -86,6 +87,7 @@ The service can't guarantee any of this for you. It catches a reused seed only a
 
 - **Recovery.** Prove that the exact vault can be recovered before you register it and before you fund it.
 - **One journal.** Every device that can use a vault must share one durable journal, and claims in it must be atomic. Never expire, overwrite or restore an earlier copy.
+- **One deposit per vault.** Record the deposit you made, and spend only that output. Don't take the service's word for which output of the script is the vault's.
 - **One withdrawal per vault.** Bind the intent before paid work, and replace it only after a confirmed cancellation. Bind the solution before disclosing anything, and the returned bytes before the wallet signs. Return the same bytes on every retry.
 - **No reuse.** Use a fresh seed for every vault, across all your wallets and deployments.
 - **Independent approval.** Verify the destination, amount and fee yourself. Don't rely on labels or hashes someone else supplied.
