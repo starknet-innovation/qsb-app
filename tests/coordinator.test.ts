@@ -213,7 +213,7 @@ it("consumes a one-submission allowance before the paid call and does not replay
     expect(await saved()).not.toHaveProperty("oneSubmissionAllowed");
     throw Error("timeout");
   });
-  await expect(handler(event)).rejects.toThrow("timeout");
+  expect(await handler(event)).toMatchObject({ done: false });
   expect(await saved()).toMatchObject({
     gpuSubmissions: 8,
     gpuBudgetReservedSeconds: 8 * UNIT,
@@ -250,7 +250,7 @@ it("stops a stale workflow revision before any paid request", async () => {
 it("records submission intent before an ambiguous timeout and does not replay it", async () => {
   await seed();
   mocks.run.mockRejectedValue(Error("timeout"));
-  await expect(handler(event)).rejects.toThrow("timeout");
+  expect(await handler(event)).toMatchObject({ done: false });
   expect(await saved()).toMatchObject({ status: "searching" });
   expect(await handler(event)).toMatchObject({ done: true });
   expect(mocks.run).toHaveBeenCalledTimes(1);
@@ -362,7 +362,7 @@ it("retains the time budget across a stage transition", async () => {
 it("counts a failed paid POST as uncertain and never resubmits it", async () => {
   await seed({ gpuSubmissions: 7, gpuBudgetReservedSeconds: 7 * UNIT });
   mocks.run.mockRejectedValueOnce(new Error("lost response"));
-  await expect(handler(event)).rejects.toThrow("lost response");
+  expect(await handler(event)).toMatchObject({ done: false });
   expect(await saved()).toMatchObject({
     status: "searching",
     gpuSubmissions: 8,
@@ -739,7 +739,7 @@ it("persists the request identity in the same paid intent before the provider PO
     expect(job).toMatchObject({ status: "searching", computeProvider: "runpod-serverless", gpuSubmissions: 1, gpuBudgetReservedSeconds: UNIT });
     throw Error("lost response");
   });
-  await expect(handler(event)).rejects.toThrow("lost response");
+  await handler(event);
   expect((await saved()).parallelSlots![0].providerSubmission).toEqual(identity);
   expect(identity!.inputSha256).toBe(mocks.prepareRun.mock.calls[0][0].inputSha256);
 });
@@ -778,7 +778,7 @@ describe("owner events and webhooks", () => {
     restore?.();
     // Without the clock and the random request token.
     const { updatedAt, gpuPriceReadAt, parallelSlots, ...job } = await saved();
-    const slots = parallelSlots!.map(({ submissionStartedAt, providerSubmission, ...rest }) => rest);
+    const slots = (parallelSlots ?? []).map(({ submissionStartedAt, providerSubmission, ...rest }) => rest);
     return { outcome: { result, job, slots, runs: mocks.run.mock.calls.length }, elapsed };
   }
   /** The table failing under the webhook work: the WEBHOOKS row or an EVENT# write. */
@@ -830,8 +830,14 @@ describe("owner events and webhooks", () => {
     await seed();
     await registerWebhook(store, event.owner, { url: "https://hooks.example.com/" }, mocks.resolve);
     mocks.transport.mockResolvedValue({ status: 204 });
-    mocks.run.mockRejectedValueOnce(Error("lost response"));
-    await expect(handler(event)).rejects.toThrow("lost response");
+    // The save of the provider's ID, after the POST and the event committed with its intent.
+    const put = MemoryStore.prototype.put.bind(store as MemoryStore);
+    const puts = vi.spyOn(store, "put").mockImplementation(async (row, expected, options) => {
+      if ((row.job as Job | undefined)?.parallelSlots?.some((s) => s.runpodId)) throw Error("lost write");
+      return put(row, expected, options);
+    });
+    await expect(handler(event)).rejects.toThrow("lost write");
+    puts.mockRestore();
     expect(await saved()).toMatchObject({ status: "searching" });
     expect(mocks.transport).toHaveBeenCalledTimes(1);
   });
@@ -874,9 +880,9 @@ describe("owner events and webhooks", () => {
         expect(faulted.elapsed).toBeLessThan(3500);
       }
       // A tick that fails still fails with its own error.
-      mocks.run.mockRejectedValueOnce(Error("lost response"));
+      mocks.cpu.mockImplementationOnce(() => { throw Error("export failed"); });
       const failing = await tick(true, fault(target, "throws"));
-      expect(failing.outcome.result).toEqual({ threw: "lost response" });
+      expect(failing.outcome.result).toEqual({ threw: "export failed" });
       vi.restoreAllMocks();
     },
     20_000,
@@ -1071,7 +1077,7 @@ describe("owner limits", () => {
     vi.stubEnv("QSB_OWNER_MAX_GPU_SECONDS", "36000");
     await seed();
     mocks.run.mockRejectedValueOnce(Error("timeout"));
-    await expect(handler(event)).rejects.toThrow("timeout");
+    await handler(event);
     await handler(event);
     expect(mocks.run).toHaveBeenCalledOnce();
     expect(await saved()).toMatchObject({ status: "paused", error: expect.stringContaining("outcome unknown"), ownerGpuChargedSeconds: UNIT });

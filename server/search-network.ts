@@ -11,6 +11,13 @@ export type SearchEvent = {
   chainReadFailures?: number;
   /** Store Conflict ticks retried since a tick last reset the count (server/coordinator.ts). */
   conflictRetries?: number;
+  /**
+   * When provider reads or cancellations first went unanswered (ISO time), kept until a tick reaches
+   * the provider with none unanswered (server/parallel-search.ts, PROVIDER_OUTAGE_LIMIT_MS).
+   */
+  providerUnavailableSince?: string;
+  /** Why this execution's withdrawal needs an operator, as last logged (server/coordinator.ts), so each reason is logged once. */
+  operatorNeeded?: string;
   /** This tick follows one retried for a store Conflict: it sends no new paid work. */
   afterConflict?: boolean;
 };

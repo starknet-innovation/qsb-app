@@ -4,7 +4,8 @@ import { Conflict, store as records, type Store } from "./store";
 import { recordOwnerEvents } from "./owner-events";
 import { httpsTransport, systemResolver } from "./webhook-transport";
 import type { Job } from "../src/lib/model";
-import { parallelTick, type TickClock, type TickProgress } from "./parallel-search";
+import { resumeRefusal } from "../src/lib/withdrawal-machine";
+import { parallelTick, retiredProviderWork, type TickClock, type TickProgress } from "./parallel-search";
 import handlerBudgets from "./handler-budgets.json";
 type Event = SearchEvent;
 /**
@@ -124,7 +125,14 @@ async function coordinate(event: Event, store: Store, clock: TickClock, progress
   const job = row.job as Job;
   if (event.revision !== job.revision) return { ...event, done: true };
   // Every hit and every exported problem comes from this process's own PQB reference.
-  return parallelTick(event, row, store, async (payload) => pqbReference(payload), clock, progress);
+  const next = await parallelTick(event, row, store, async (payload) => pqbReference(payload), clock, progress);
+  // Only an operator can lift this pause, whichever write recorded it: this tick, one retried for a
+  // Conflict, or the owner's pause of an unknown submission. The execution ends without failing, so this
+  // line is what raises the alert (terraform/workflow.tf). It names the job, never its owner.
+  const reason = resumeRefusal(job, { retiredWork: retiredProviderWork(job) });
+  if (!reason || reason === event.operatorNeeded) return next;
+  console.error(JSON.stringify({ severity: "ERROR", operatorNeeded: { jobId: job.id, reason } }));
+  return { ...next, operatorNeeded: reason };
 }
 /**
  * One line for a tick that ended in a store Conflict: which check refused (`version`: the store read

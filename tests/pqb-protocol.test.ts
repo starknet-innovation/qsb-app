@@ -215,7 +215,7 @@ describe("release and request", () => {
   it("never resubmits a paid request whose outcome is unknown", async () => {
     await seed(); mocks.prepare.mockImplementationOnce(async request => Object.assign(async () => { throw Error("lost response"); },
       { identity: { ...ID, requestToken: request.input.requestToken, inputSha256: request.inputSha256 } }));
-    await expect(tick()).rejects.toThrow("lost response");
+    await tick();
     expect((await job()).pqbNextPinAttempt).toBe(1);
     await tick();
     expect((await job()).status).toBe("paused"); expect((await job()).error).toContain("Submission outcome unknown");

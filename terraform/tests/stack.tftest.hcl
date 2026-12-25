@@ -144,6 +144,10 @@ run "baseline" {
     error_message = "The API's strayPayment log objects must raise the stray-payments alert (server/stray-outputs.ts)."
   }
   assert {
+    condition     = google_logging_metric.operator_needed.filter == "resource.type = \"cloud_run_revision\" AND resource.labels.service_name = \"qsb-coordinator\" AND jsonPayload.operatorNeeded.reason:*" && strcontains(google_monitoring_alert_policy.operator_needed.conditions[0].condition_threshold[0].filter, "logging.googleapis.com/user/qsb-operator-needed") && google_monitoring_alert_policy.operator_needed.conditions[0].condition_threshold[0].threshold_value == 0 && google_monitoring_alert_policy.operator_needed.conditions[0].condition_threshold[0].comparison == "COMPARISON_GT"
+    error_message = "The coordinator's operatorNeeded log objects must raise the operator-needed alert (server/coordinator.ts)."
+  }
+  assert {
     condition     = strcontains(google_monitoring_alert_policy.workflow_failures.conditions[0].condition_threshold[0].filter, "metric.labels.status = \"FAILED\"") && toset(keys(google_monitoring_alert_policy.service_errors)) == toset(["api", "coordinator"])
     error_message = "Failed withdrawal executions and every service's 5xx responses raise alerts."
   }
