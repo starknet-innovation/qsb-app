@@ -16,6 +16,11 @@ export interface Signer {
   readonly publicKey: string;
   /** Sign `inputs` of a base64 PSBT with `address`'s key and return the PSBT (base64). Never broadcast. */
   signPsbt(address: string, psbt: string, inputs: number[]): Promise<string>;
+  /**
+   * Optional: sign `message` with `address`'s key (BIP-322, base64). Needed only by owners who
+   * require signed withdrawals (`account.requireSignedWithdrawals`).
+   */
+  signMessage?(address: string, message: string): Promise<string>;
   /** Set by signers that hold a raw key and may only talk to a local API. */
   readonly loopbackOnly?: true;
 }

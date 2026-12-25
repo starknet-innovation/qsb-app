@@ -15,6 +15,348 @@
     }
   ],
   "paths": {
+    "/account/signed-withdrawals": {
+      "get": {
+        "operationId": "getSignedWithdrawals",
+        "summary": "Whether new withdrawals need the owner's wallet signature",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": [
+              "read"
+            ]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The setting.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedWithdrawals"
+                },
+                "example": {
+                  "required": false,
+                  "nextChange": 0
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized: `auth_required`, `session_expired`, `api_key_invalid`, `api_key_revoked`, `network_mismatch`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorResponse"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "auth_required",
+                            "session_expired",
+                            "api_key_invalid",
+                            "api_key_revoked",
+                            "network_mismatch"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: `api_key_scope_denied`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorResponse"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "api_key_scope_denied"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error: `internal_error`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorResponse"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "internal_error"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Unavailable: `api_keys_disabled`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorResponse"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "api_keys_disabled"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "setSignedWithdrawals",
+        "summary": "Require, or stop requiring, the owner's wallet signature on new withdrawals",
+        "description": "Takes the owner's BIP-322 signature of the setting message for `required` and `change` (`nextChange` from the GET), so a session or API key alone can't change it. See docs/API.md.",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": [
+              "withdrawals"
+            ]
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetSignedWithdrawalsRequest"
+              },
+              "example": {
+                "required": true,
+                "change": 0,
+                "signature": "<base64 BIP-322 signature>"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The setting now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedWithdrawals"
+                },
+                "example": {
+                  "required": true,
+                  "nextChange": 1
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request: `invalid_request`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorResponse"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "invalid_request"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized: `auth_required`, `session_expired`, `api_key_invalid`, `api_key_revoked`, `network_mismatch`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorResponse"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "auth_required",
+                            "session_expired",
+                            "api_key_invalid",
+                            "api_key_revoked",
+                            "network_mismatch"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: `api_key_scope_denied`, `setting_signature_invalid`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorResponse"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "api_key_scope_denied",
+                            "setting_signature_invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict: `setting_changed`, `state_conflict`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorResponse"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "setting_changed",
+                            "state_conflict"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request too large: `request_too_large`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorResponse"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "request_too_large"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error: `internal_error`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorResponse"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "internal_error"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Unavailable: `app_origin_unavailable`, `api_keys_disabled`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorResponse"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "app_origin_unavailable",
+                            "api_keys_disabled"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api-keys": {
       "get": {
         "operationId": "listApiKeys",
@@ -1423,7 +1765,7 @@
       "post": {
         "operationId": "createJob",
         "summary": "Create a withdrawal job",
-        "description": "Checks both inputs on the chain, reserves them atomically and starts the coordinator. `idempotencyKey` is the job id: the same manifest again returns the existing job (200); a different one is `idempotency_conflict`.",
+        "description": "Checks both inputs on the chain, reserves them atomically and starts the coordinator. `idempotencyKey` is the job id: the same manifest again returns the existing job (200); a different one is `idempotency_conflict`. When the owner requires signed withdrawals, a new job needs the owner's BIP-322 signature of its withdrawal message in `X-Qsb-Withdrawal-Signature` (docs/API.md); returning an existing job doesn't.",
         "security": [
           {
             "session": []
@@ -1610,7 +1952,7 @@
             }
           },
           "403": {
-            "description": "Forbidden: `api_key_scope_denied`, `owner_not_allowlisted`.",
+            "description": "Forbidden: `api_key_scope_denied`, `withdrawal_signature_required`, `withdrawal_signature_invalid`, `owner_not_allowlisted`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1623,6 +1965,8 @@
                         "code": {
                           "enum": [
                             "api_key_scope_denied",
+                            "withdrawal_signature_required",
+                            "withdrawal_signature_invalid",
                             "owner_not_allowlisted"
                           ]
                         }
@@ -1784,7 +2128,7 @@
             }
           },
           "503": {
-            "description": "Unavailable: `api_keys_disabled`, `operations_disabled`, `owner_limits_invalid`, `solver_not_served`, `chain_unavailable`.",
+            "description": "Unavailable: `app_origin_unavailable`, `api_keys_disabled`, `operations_disabled`, `owner_limits_invalid`, `solver_not_served`, `chain_unavailable`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1796,6 +2140,7 @@
                       "properties": {
                         "code": {
                           "enum": [
+                            "app_origin_unavailable",
                             "api_keys_disabled",
                             "operations_disabled",
                             "owner_limits_invalid",
@@ -6848,6 +7193,10 @@
           "api_key_limit_reached",
           "api_key_not_found",
           "api_keys_disabled",
+          "withdrawal_signature_required",
+          "withdrawal_signature_invalid",
+          "setting_changed",
+          "setting_signature_invalid",
           "network_mismatch",
           "operations_disabled",
           "submit_disabled",
@@ -6903,7 +7252,7 @@
           "state_conflict",
           "internal_error"
         ],
-        "description": "A stable, machine-readable error code. Branch on it; `error` is for people and can change. A code isn't tied to one HTTP status.\n\n- `invalid_request`: Validation failed, usually of the body or a path parameter. `issues` lists each problem.\n- `request_too_large`: The request body is over the size limit.\n- `auth_required`: No well-formed `X-Qsb-Authorization: Bearer <token>` (or `Authorization: Bearer <token>`) header was sent.\n- `app_origin_unavailable`: The deployment hasn't recorded its app origin yet, so it can't issue a sign-in challenge. Retry shortly.\n- `session_expired`: The session is unknown, expired or for another network. Sign in again.\n- `challenge_expired`: The sign-in challenge is unknown, expired, already used or for another network.\n- `signature_invalid`: The BIP-322 signature doesn't verify for the challenge.\n- `api_key_invalid`: The API key is unknown or expired.\n- `api_key_revoked`: The API key was revoked.\n- `api_key_not_allowed`: API keys can't call this route: it takes a wallet session, or has no scope mapping.\n- `api_key_scope_denied`: The API key lacks a scope this route needs.\n- `api_key_limit_reached`: The owner already has the maximum number of active API keys. Revoke one first.\n- `api_key_not_found`: No unexpired API key with this id for the signed-in owner.\n- `api_keys_disabled`: API keys are switched off for this deployment.\n- `network_mismatch`: The address, vault or API key is for a different Bitcoin network than this deployment.\n- `operations_disabled`: Deposits and withdrawals are switched off for this deployment or address.\n- `submit_disabled`: Submission to the miner is switched off.\n- `owner_not_allowlisted`: This deployment has an owner allowlist, and it doesn't list the signed-in address.\n- `owner_active_withdrawal_limit`: The owner already has the most queued or searching withdrawals this deployment allows.\n- `owner_gpu_budget_reached`: The owner's GPU-time budget can't cover another submission. Nothing was reserved.\n- `owner_limits_invalid`: The deployment's owner-limit settings are malformed, so this action is refused.\n- `vault_invalid`: The vault's ownership, funding state or script commitment is wrong.\n- `vault_not_served`: The vault's protocol isn't served by this deployment, which serves PQB vaults only. Nothing was registered, recorded or sent.\n- `vault_script_registered`: Another vault on this deployment, of any address, already has this script. A new vault with it isn't registered, and a vault whose script another vault holds takes no deposit. Nothing was written or sent.\n- `vault_secrets_reused`: Another of this owner's PQB vaults pushes the same HORS commitments: the same seed under another construction, so the same one-time secrets. Nothing was registered.\n- `vault_script_paid`: Something already paid this script on chain, confirmed or in the mempool, so it isn't new. Nothing was registered.\n- `vault_not_found`: No vault with this id for the signed-in owner.\n- `vault_not_funded`: The vault has no deposit yet.\n- `vault_not_confirmed`: The vault's deposit isn't confirmed yet.\n- `funding_intent_exists`: The vault already has a different deposit. Reconcile it; a vault takes one deposit.\n- `funding_transaction_invalid`: The deposit doesn't parse, or doesn't pay this vault the stated amount at output 0.\n- `signed_deposit_not_found`: The vault has no stored signed deposit.\n- `job_not_found`: No withdrawal job with this id for the signed-in owner.\n- `job_unsupported`: The job isn't a coordinator withdrawal, so this route doesn't serve it.\n- `job_state_invalid`: The job's current status doesn't allow this action.\n- `idempotency_conflict`: The idempotency key already belongs to a different request: the manifest's key to another withdrawal, or the Idempotency-Key header to another path or body.\n- `idempotency_in_progress`: A request with this Idempotency-Key is still running. Retry after `Retry-After` seconds.\n- `withdrawal_invalid`: The withdrawal doesn't match the vault's deposit, or its destination or amounts don't balance.\n- `solver_not_served`: The requested solver release, or any solver for the vault's protocol, isn't served by this deployment. Nothing was reserved.\n- `withdrawal_cancelled`: This withdrawal id was cancelled before a job was created, so no job can be created with it. Nothing was reserved.\n- `withdrawal_exists`: A withdrawal job with this id exists, so it can't be cancelled. Nothing was changed.\n- `solved_result_unavailable`: No solved result is available for this job.\n- `reconcile_required`: An unknown compute submission must be reconciled before the job can resume.\n- `operator_review_required`: The job's failure needs operator review.\n- `intent_not_found`: No recorded transaction intent with this id.\n- `intent_conflict`: A different transaction intent already exists for this job. Reconcile it.\n- `exact_spend_mismatch`: The signed transaction doesn't match the approved inputs, output, amount and fee.\n- `consensus_rejected`: The offline Bitcoin Core consensus check refused the transaction.\n- `inclusion_check_failed`: The inclusion evidence for this transaction was refused.\n- `input_not_found`: The input's transaction has no output at this index.\n- `input_mismatch`: The input's output doesn't have the stated amount or script.\n- `input_unconfirmed`: The input's transaction is unconfirmed or was reorganized out. Wait and retry.\n- `input_spent`: The input is already spent. Choose another.\n- `chain_transaction_not_found`: The chain provider doesn't know this transaction (yet).\n- `chain_unavailable`: A chain provider request failed. Retry later.\n- `chain_error`: The chain provider's answer was malformed, inconsistent, too large or for another network.\n- `miner_unavailable`: The miner credential or authorization is unavailable.\n- `miner_request_failed`: A miner request failed, or its answer was malformed. Retry later.\n- `miner_rate_unavailable`: The miner's live fee quote is unavailable. Retry later.\n- `service_fee_not_offered`: This deployment doesn't offer the optional service fee.\n- `service_fee_price_unavailable`: The BTC/USD price for the service fee is unavailable. Retry later.\n- `webhook_url_invalid`: The webhook URL isn't a URL, isn't https on port 443, or has credentials in it.\n- `webhook_url_forbidden`: The webhook URL's host is a local name, or it is or resolves to a private or reserved address.\n- `webhook_url_unresolvable`: The webhook URL's host name doesn't resolve.\n- `webhook_limit_reached`: The account already has the most webhooks it can register.\n- `webhook_not_found`: No webhook with this id for the signed-in owner.\n- `state_conflict`: The record changed during the request. Refresh and retry.\n- `internal_error`: An unexpected server error. Retry."
+        "description": "A stable, machine-readable error code. Branch on it; `error` is for people and can change. A code isn't tied to one HTTP status.\n\n- `invalid_request`: Validation failed, usually of the body or a path parameter. `issues` lists each problem.\n- `request_too_large`: The request body is over the size limit.\n- `auth_required`: No well-formed `X-Qsb-Authorization: Bearer <token>` (or `Authorization: Bearer <token>`) header was sent.\n- `app_origin_unavailable`: The deployment hasn't recorded its app origin yet, so it can't issue a sign-in challenge. Retry shortly.\n- `session_expired`: The session is unknown, expired or for another network. Sign in again.\n- `challenge_expired`: The sign-in challenge is unknown, expired, already used or for another network.\n- `signature_invalid`: The BIP-322 signature doesn't verify for the challenge.\n- `api_key_invalid`: The API key is unknown or expired.\n- `api_key_revoked`: The API key was revoked.\n- `api_key_not_allowed`: API keys can't call this route: it takes a wallet session, or has no scope mapping.\n- `api_key_scope_denied`: The API key lacks a scope this route needs.\n- `api_key_limit_reached`: The owner already has the maximum number of active API keys. Revoke one first.\n- `api_key_not_found`: No unexpired API key with this id for the signed-in owner.\n- `api_keys_disabled`: API keys are switched off for this deployment.\n- `withdrawal_signature_required`: The owner requires a wallet signature on each new withdrawal, and the request had none. Nothing was created.\n- `withdrawal_signature_invalid`: The withdrawal signature doesn't verify as the owner's BIP-322 signature of this withdrawal's message. Nothing was created.\n- `setting_changed`: The setting's next change isn't the one signed: it changed meanwhile. Read it, sign the new change and retry.\n- `setting_signature_invalid`: The signature doesn't verify as the owner's BIP-322 signature of this setting change.\n- `network_mismatch`: The address, vault or API key is for a different Bitcoin network than this deployment.\n- `operations_disabled`: Deposits and withdrawals are switched off for this deployment or address.\n- `submit_disabled`: Submission to the miner is switched off.\n- `owner_not_allowlisted`: This deployment has an owner allowlist, and it doesn't list the signed-in address.\n- `owner_active_withdrawal_limit`: The owner already has the most queued or searching withdrawals this deployment allows.\n- `owner_gpu_budget_reached`: The owner's GPU-time budget can't cover another submission. Nothing was reserved.\n- `owner_limits_invalid`: The deployment's owner-limit settings are malformed, so this action is refused.\n- `vault_invalid`: The vault's ownership, funding state or script commitment is wrong.\n- `vault_not_served`: The vault's protocol isn't served by this deployment, which serves PQB vaults only. Nothing was registered, recorded or sent.\n- `vault_script_registered`: Another vault on this deployment, of any address, already has this script. A new vault with it isn't registered, and a vault whose script another vault holds takes no deposit. Nothing was written or sent.\n- `vault_secrets_reused`: Another of this owner's PQB vaults pushes the same HORS commitments: the same seed under another construction, so the same one-time secrets. Nothing was registered.\n- `vault_script_paid`: Something already paid this script on chain, confirmed or in the mempool, so it isn't new. Nothing was registered.\n- `vault_not_found`: No vault with this id for the signed-in owner.\n- `vault_not_funded`: The vault has no deposit yet.\n- `vault_not_confirmed`: The vault's deposit isn't confirmed yet.\n- `funding_intent_exists`: The vault already has a different deposit. Reconcile it; a vault takes one deposit.\n- `funding_transaction_invalid`: The deposit doesn't parse, or doesn't pay this vault the stated amount at output 0.\n- `signed_deposit_not_found`: The vault has no stored signed deposit.\n- `job_not_found`: No withdrawal job with this id for the signed-in owner.\n- `job_unsupported`: The job isn't a coordinator withdrawal, so this route doesn't serve it.\n- `job_state_invalid`: The job's current status doesn't allow this action.\n- `idempotency_conflict`: The idempotency key already belongs to a different request: the manifest's key to another withdrawal, or the Idempotency-Key header to another path or body.\n- `idempotency_in_progress`: A request with this Idempotency-Key is still running. Retry after `Retry-After` seconds.\n- `withdrawal_invalid`: The withdrawal doesn't match the vault's deposit, or its destination or amounts don't balance.\n- `solver_not_served`: The requested solver release, or any solver for the vault's protocol, isn't served by this deployment. Nothing was reserved.\n- `withdrawal_cancelled`: This withdrawal id was cancelled before a job was created, so no job can be created with it. Nothing was reserved.\n- `withdrawal_exists`: A withdrawal job with this id exists, so it can't be cancelled. Nothing was changed.\n- `solved_result_unavailable`: No solved result is available for this job.\n- `reconcile_required`: An unknown compute submission must be reconciled before the job can resume.\n- `operator_review_required`: The job's failure needs operator review.\n- `intent_not_found`: No recorded transaction intent with this id.\n- `intent_conflict`: A different transaction intent already exists for this job. Reconcile it.\n- `exact_spend_mismatch`: The signed transaction doesn't match the approved inputs, output, amount and fee.\n- `consensus_rejected`: The offline Bitcoin Core consensus check refused the transaction.\n- `inclusion_check_failed`: The inclusion evidence for this transaction was refused.\n- `input_not_found`: The input's transaction has no output at this index.\n- `input_mismatch`: The input's output doesn't have the stated amount or script.\n- `input_unconfirmed`: The input's transaction is unconfirmed or was reorganized out. Wait and retry.\n- `input_spent`: The input is already spent. Choose another.\n- `chain_transaction_not_found`: The chain provider doesn't know this transaction (yet).\n- `chain_unavailable`: A chain provider request failed. Retry later.\n- `chain_error`: The chain provider's answer was malformed, inconsistent, too large or for another network.\n- `miner_unavailable`: The miner credential or authorization is unavailable.\n- `miner_request_failed`: A miner request failed, or its answer was malformed. Retry later.\n- `miner_rate_unavailable`: The miner's live fee quote is unavailable. Retry later.\n- `service_fee_not_offered`: This deployment doesn't offer the optional service fee.\n- `service_fee_price_unavailable`: The BTC/USD price for the service fee is unavailable. Retry later.\n- `webhook_url_invalid`: The webhook URL isn't a URL, isn't https on port 443, or has credentials in it.\n- `webhook_url_forbidden`: The webhook URL's host is a local name, or it is or resolves to a private or reserved address.\n- `webhook_url_unresolvable`: The webhook URL's host name doesn't resolve.\n- `webhook_limit_reached`: The account already has the most webhooks it can register.\n- `webhook_not_found`: No webhook with this id for the signed-in owner.\n- `state_conflict`: The record changed during the request. Refresh and retry.\n- `internal_error`: An unexpected server error. Retry."
       },
       "ApiKeyMetadata": {
         "type": "object",
@@ -8858,6 +9207,51 @@
         "type": "string",
         "pattern": "^(0|[1-9][0-9]*)$",
         "description": "An amount in satoshis: a decimal string without leading zeros, at most the Bitcoin supply."
+      },
+      "SetSignedWithdrawalsRequest": {
+        "type": "object",
+        "properties": {
+          "required": {
+            "type": "boolean"
+          },
+          "change": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "signature": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000
+          }
+        },
+        "required": [
+          "required",
+          "change",
+          "signature"
+        ],
+        "additionalProperties": false
+      },
+      "SignedWithdrawals": {
+        "type": "object",
+        "properties": {
+          "required": {
+            "type": "boolean",
+            "description": "Whether each new withdrawal needs the owner's wallet signature."
+          },
+          "nextChange": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991,
+            "description": "The number to sign in the next change of this setting."
+          }
+        },
+        "required": [
+          "required",
+          "nextChange"
+        ],
+        "additionalProperties": false,
+        "description": "The owner's signed-withdrawal setting."
       },
       "SolvedResult": {
         "type": "object",

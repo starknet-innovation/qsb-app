@@ -10,7 +10,9 @@ import { base64, hex } from "@scure/base";
 import { api } from "./lib/api";
 import { CONFIG_A_NO_DEPOSIT, NO_DEPOSIT, depositRefusal } from "./lib/vault-registration";
 import { SERVICE_FEE_USD, checkServiceFeeQuote } from "./lib/service-fee";
-import { signPsbt, type Wallet } from "./lib/wallet";
+import { signMessage, signPsbt, type Wallet } from "./lib/wallet";
+import { ApiRequestError } from "./lib/session";
+import { SIGNED_WITHDRAWAL_HEADER, withdrawalMessage } from "./lib/signed-withdrawals";
 import {
   fundingFeeForRate,
   fundingPsbt,
@@ -756,7 +758,17 @@ export default function TransactionDialog({
       };
       await preserveBackup();
       check();
-      const r = await api<{job:Job}>('/jobs',manifest);
+      let r: { job: Job };
+      try {
+        r = await api<{job:Job}>('/jobs',manifest);
+      } catch (error) {
+        // The owner requires their wallet's signature on each new withdrawal.
+        if (!(error instanceof ApiRequestError && error.code === "withdrawal_signature_required")) throw error;
+        check();
+        const signature = await signMessage(wallet.address, withdrawalMessage(window.location.origin, wallet.address, manifest));
+        check();
+        r = await api<{job:Job}>('/jobs',manifest,{[SIGNED_WITHDRAWAL_HEADER]:signature});
+      }
       check();
 
       setResult(

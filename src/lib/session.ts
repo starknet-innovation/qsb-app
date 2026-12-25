@@ -30,11 +30,12 @@ function restoreSession(value: string) {
   epoch++;
   token = value;
 }
-async function api<T>(path: string, body?: unknown): Promise<T> {
+async function api<T>(path: string, body?: unknown, extra?: Record<string, string>): Promise<T> {
   const payload = body === undefined ? undefined : JSON.stringify(body);
   const r = await fetcher(`${basePath}${path}`, {
     method: payload === undefined ? "GET" : "POST",
     headers: {
+      ...extra,
       "Content-Type": "application/json",
       ...(token ? { [CREDENTIAL_HEADER]: `Bearer ${token}` } : {}),
     },

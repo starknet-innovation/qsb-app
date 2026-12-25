@@ -7,6 +7,7 @@ import { BITCOIN_NETWORK } from "../src/lib/network";
 import { outputScript } from "../src/lib/transactions";
 import type { PublicVault, Withdrawal } from "../src/lib/model";
 import { withVaultConfiguration } from "../src/lib/provenance";
+import { settingMessage } from "../src/lib/signed-withdrawals";
 import { grinderRelease } from "../src/lib/releases/registry.generated";
 import { apiRoutes, shortenExample, stableJobFields, type ApiExamples } from "../server/openapi";
 import { pqbVaultFields } from "./pqb-vault-fixture";
@@ -74,14 +75,14 @@ async function setup(options: Parameters<typeof world>[0] = {}, key = token) {
   /** Call the route documented as `operationId` and record the exchange. */
   const call = async (operationId: string, status: number, input: {
     params?: Record<string, string>; query?: Record<string, string>; body?: unknown;
-    app?: ReturnType<typeof createApp>;
+    app?: ReturnType<typeof createApp>; key?: string;
   } = {}): Promise<Json> => {
     const route = apiRoutes.find((r) => r.operationId === operationId)!;
     const path = route.path.replace(/:(\w+)/g, (_, name) => input.params![name]);
     const query = input.query ? `?${new URLSearchParams(input.query)}` : "";
     const response = await (input.app ?? w.app).request(`http://localhost${path}${query}`, {
       method: route.method.toUpperCase(),
-      headers: { "content-type": "application/json", ...(route.auth ? bearer(key) : {}) },
+      headers: { "content-type": "application/json", ...(route.auth ? bearer(input.key ?? key) : {}) },
       body: input.body === undefined ? undefined : JSON.stringify(input.body),
     });
     const body = await response.json();
@@ -127,6 +128,12 @@ async function signIn() {
   placeholders.set(other.id, "0b9f6a52-6c1e-4f0d-9a53-3d1c7e5b2a10");
   placeholders.set(signature, "<base64 BIP-322 signature>");
   placeholders.set(issued, "<session token>");
+  // The setting takes the same wallet's signature of the change.
+  placeholders.set(signer.address, owner);
+  const { nextChange } = await w.call("getSignedWithdrawals", 200, { key: issued });
+  const consent = await loopbackTestSigner(signer.wif, API).signMessage(signer.address, settingMessage(API, signer.address, true, nextChange));
+  placeholders.set(consent, "<base64 BIP-322 signature>");
+  await w.call("setSignedWithdrawals", 200, { key: issued, body: { required: true, change: nextChange, signature: consent } });
 }
 
 async function publicRoutes() {

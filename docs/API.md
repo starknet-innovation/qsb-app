@@ -63,6 +63,7 @@ When a provider behind the API fails:
 | Request | `invalid_request`, `request_too_large`, `network_mismatch` |
 | Sign-in | `auth_required`, `session_expired`, `challenge_expired`, `signature_invalid`, `app_origin_unavailable` |
 | API keys | `api_key_invalid`, `api_key_revoked`, `api_key_not_allowed`, `api_key_scope_denied`, `api_key_limit_reached`, `api_key_not_found`, `api_keys_disabled` |
+| Signed withdrawals | `withdrawal_signature_required`, `withdrawal_signature_invalid`, `setting_changed`, `setting_signature_invalid` |
 | Switches | `operations_disabled`, `submit_disabled` |
 | Idempotency | `idempotency_conflict`, `idempotency_in_progress` |
 | Owner limits | `owner_not_allowlisted`, `owner_active_withdrawal_limit`, `owner_gpu_budget_reached`, `owner_limits_invalid` |
@@ -296,7 +297,45 @@ These three routes take a wallet session only: a key can't create, list or revok
 
 - `read`: every signed-in `GET` except `/api-keys`, plus `POST /payment-input`, a lookup that writes nothing.
 - `vaults`: register a vault and deposit into it.
-- `withdrawals`: create, cancel, pause and resume a withdrawal.
+- `withdrawals`: create, cancel, pause and resume a withdrawal, and change the [signed-withdrawal setting](#signed-withdrawals) with a wallet signature.
 - `submit`: submit a signed withdrawal.
 
 Each operation in [`openapi.json`](api/openapi.json) that takes a key names the scope it needs. An unknown, expired or revoked key gets a 401. A missing scope, or a route that takes a session only, gets a 403.
+
+## Signed withdrawals
+
+A new withdrawal reserves the vault's deposit for good: nothing can cancel a withdrawal once it is created. So anyone holding a session or a `withdrawals` key for your address could reserve a deposit for a withdrawal your custody will never sign, and the vault could then only be spent through the [exit route](EXIT-ROUTE.md). To stop that, require your wallet's signature on every new withdrawal. **It is off unless you turn it on.**
+
+- `GET /account/signed-withdrawals` returns `{ required, nextChange }`.
+- `POST /account/signed-withdrawals` with `{ "required": true, "change": <nextChange>, "signature" }` turns it on; `"required": false` turns it off. `signature` is your wallet's BIP-322 signature of this message, lines joined with `\n`:
+
+  ```
+  QSB Vault setting
+  Origin: <the app origin, as in the sign-in challenge>
+  Address: <your address>
+  Network: bitcoin-mainnet
+  Signed withdrawals: required
+  Change: <nextChange>
+  This signature changes an account setting only. It does not authorize a Bitcoin transaction.
+  ```
+
+  To turn it off, sign `Signed withdrawals: not required` instead. `Origin` is the deployment's app origin, `https://qsbvault.app` for the hosted service, so a signature made for another deployment doesn't work here. A session or key alone can't change the setting either way, and each signature works once. A stale `change` gets 409 `setting_changed`; a bad signature 403 `setting_signature_invalid`.
+
+While it is on, `POST /jobs` for a new withdrawal needs your wallet's BIP-322 signature of the message below in the `X-Qsb-Withdrawal-Signature` header. Without one the answer is 403 `withdrawal_signature_required`, with a wrong one 403 `withdrawal_signature_invalid`, and nothing is created or reserved. Sending the same manifest for a withdrawal that already exists returns it without a signature. A withdrawal being created while you turn the setting on fails rather than slip through.
+
+```
+QSB Vault withdrawal
+Origin: <the app origin, as in the sign-in challenge>
+Address: <your address>
+Network: bitcoin-mainnet
+Withdrawal: <idempotencyKey>
+Vault: <vaultId>
+Deposit: <funding txid, lowercase>:<vout>
+Helper: <helper txid, lowercase>:<vout>
+Destination: <destination>
+Payout: <outputValue> sats
+Fee: <fee> sats
+This signature lets the service start this withdrawal. It does not authorize a Bitcoin transaction.
+```
+
+A withdrawal without a helper has `Helper: none`. A client that doesn't support this, such as SDK 0.1.0-rc.2, can still resume existing withdrawals but gets 403 on new ones once the setting is on. An unattended backend can then create withdrawals only if it can have the owner address sign messages. The web app signs with your wallet when the setting is on.

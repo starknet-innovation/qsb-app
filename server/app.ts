@@ -70,6 +70,8 @@ import {
   installApiKeyRoutes,
 } from "./scoped-keys";
 import { idempotency, idempotentPosts } from "./idempotency";
+import { checkWithdrawalSignature, installSignedWithdrawalRoutes } from "./signed-withdrawals";
+import { SIGNED_WITHDRAWAL_HEADER } from "../src/lib/signed-withdrawals";
 import { slipstream, MinerAuthenticationError } from "./providers";
 import { startWithdrawalWorkflow } from "./workflow-start";
 import { chain, ChainError, ChainNotFound, type Esplora } from "./chain";
@@ -267,7 +269,7 @@ export function createApp(
     const origin = await appOrigin();
     return cors({
       origin: origin ? [origin, ...CORS_EXTRA_ORIGINS] : CORS_EXTRA_ORIGINS,
-      allowHeaders: ["Content-Type", CREDENTIAL_HEADER, "Authorization", "Idempotency-Key"],
+      allowHeaders: ["Content-Type", CREDENTIAL_HEADER, "Authorization", "Idempotency-Key", SIGNED_WITHDRAWAL_HEADER],
       allowMethods: ["GET", "POST", "OPTIONS"],
     })(c, next);
   });
@@ -504,6 +506,7 @@ export function createApp(
   app.use("/api/webhooks/*", auth);
   app.use("/api/api-keys/*", auth);
   app.use("/api/api-keys", auth);
+  app.use("/api/account/*", auth);
   for (const route of idempotentPosts)
     app.post(`/api${route}`, idempotency(store, route));
   async function auth(c: any, next: () => Promise<void>) {
@@ -624,6 +627,7 @@ export function createApp(
     return result;
   }
   installApiKeyRoutes(app, store, apiKeys);
+  installSignedWithdrawalRoutes(app, store, appOrigin);
   app.get("/api/vaults", async (c) => {
     const owner = c.get("owner");
     const query = vaultsQuery.safeParse(c.req.query());
@@ -1158,6 +1162,9 @@ export function createApp(
         "withdrawal_cancelled",
         "This withdrawal was cancelled before it was created. No withdrawal was reserved.",
       );
+    // A new withdrawal reserves the deposit for good, so an owner can require their wallet's say.
+    const signed = await checkWithdrawalSignature(c, store, appOrigin, owner, manifest);
+    if ("refusal" in signed) return signed.refusal;
     const vault = await store.get(pk, `VAULT#${manifest.vaultId}`);
     if (!vault) return apiError(c, 404, "vault_not_found", "Vault not found");
     const v = vault.vault as PublicVault;
@@ -1289,6 +1296,8 @@ export function createApp(
       ...(slot ? [slot] : []),
       // A charge by another withdrawal after the check above fails this creation instead.
       ...(budget ? [budget.creationFence()] : []),
+      // Turning on signed withdrawals after the check above fails this creation instead.
+      signed.fence,
       ...(await canonicalReservationWrites(
         store,
         withdrawalInputs(manifest).map((point) => ({

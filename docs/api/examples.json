@@ -21,6 +21,27 @@
       "signature": "<base64 BIP-322 signature>"
     }
   },
+  "getSignedWithdrawals": {
+    "responses": {
+      "200": {
+        "required": false,
+        "nextChange": 0
+      }
+    }
+  },
+  "setSignedWithdrawals": {
+    "responses": {
+      "200": {
+        "required": true,
+        "nextChange": 1
+      }
+    },
+    "request": {
+      "required": true,
+      "change": 0,
+      "signature": "<base64 BIP-322 signature>"
+    }
+  },
   "getHealth": {
     "responses": {
       "200": {

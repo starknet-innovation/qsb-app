@@ -3,7 +3,7 @@ import type { AuthorizationStore, Credentials, ExternalCustody } from "./custody
 import type { Signer } from "./signer";
 
 type AgentOperation = "credentials.get" | "authorizations.get" | "authorizations.claim" |
-  "custody.confirmVault" | "custody.authorizeWithdrawal" | "wallet.signPsbt";
+  "custody.confirmVault" | "custody.authorizeWithdrawal" | "wallet.signPsbt" | "wallet.signMessage";
 /** Carries a local operation identifier only; never the agent's response or stderr. */
 export class ExternalAgentError extends Error {
   constructor(readonly operation: AgentOperation, message = `External agent failed (${operation}). Check the agent locally; no response details are logged.`) {
@@ -70,6 +70,8 @@ export function externalAgent(executable: string, options: {
   const signer: Signer = {
     address: options.address, publicKey: options.publicKey,
     signPsbt: async (address, psbt, inputs) => string(await call("wallet.signPsbt", { address, psbt, inputs }), "wallet.signPsbt"),
+    // Called only when the owner requires signed withdrawals; an agent without it can fail the call.
+    signMessage: async (address, message) => string(await call("wallet.signMessage", { address, message }), "wallet.signMessage"),
   };
   return { custody, authorizations, credentials, signer };
 }
