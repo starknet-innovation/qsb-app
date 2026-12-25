@@ -1063,20 +1063,22 @@ export function createApp(
       }
     }
     const strayPayments = await flagStrayPayments(store, ledger, current);
+    // Not asked for when the chain API just answered that it doesn't know the transaction.
+    let previousTxHex = !fromChain ? undefined : await ledger.raw(vault.funding.txid).then((x) => x.raw, (error) => {
+      if (!unseen(error)) throw error;
+      return undefined;
+    });
+    if (previousTxHex === undefined) {
+      const exported = await exportFunding(store, c.get("owner"), vault.id, stored);
+      if (!exported) throw new ChainError("Funding intent changed during export. Refresh the vault.", "state_conflict");
+      previousTxHex = exported.fundingRawTxHex as string;
+    }
     return c.json({
       vault,
       status,
       strayPayments,
       ...(stored ? { submission: row.fundingSubmission } : {}),
-      ...(await ledger
-        .raw(vault.funding.txid)
-        .then((x) => ({ previousTxHex: x.raw }))
-        .catch(async (error) => {
-          if (!unseen(error)) throw error;
-          const exported = await exportFunding(store, c.get("owner"), vault.id, stored);
-          if (!exported) throw new ChainError("Funding intent changed during export. Refresh the vault.", "state_conflict");
-          return { previousTxHex: exported.fundingRawTxHex as string };
-        })),
+      previousTxHex,
     });
   });
   app.get("/api/jobs", async (c) =>

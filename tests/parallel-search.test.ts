@@ -100,6 +100,7 @@ import { repinGrinderImage } from "../server/repin-grinder-image";
 import { raiseGpuCap } from "../server/raise-gpu-cap";
 import { applyWithdrawal, resumeRefusal } from "../src/lib/withdrawal-machine";
 
+import { CHAIN_WAITS_SECONDS } from "../server/search-network";
 const event = { owner: "test", jobId: "test-job", revision: 0 };
 const pk = "OWNER#test",
   sk = "JOB#test-job";
@@ -686,7 +687,7 @@ describe("tick deadline", () => {
     check.mockRestore();
   });
 
-  it("counts a network check its time bound ends as a failed chain read, and pauses after three", async () => {
+  it("counts a network check its time bound ends as a failed chain read, and pauses after the last", async () => {
     const { chain, ChainError } = await import("../server/chain");
     // A chain provider slower than the time the tick can give it.
     const check = vi.spyOn(chain, "assertNetwork").mockImplementation((signal?: AbortSignal) =>
@@ -695,8 +696,7 @@ describe("tick deadline", () => {
     remaining = READ_NEEDS_MS + NETWORK_CHECK_MIN_MS;
     let next: any = await tick({ ...event, polls: 0 });
     expect(next).toMatchObject({ done: false, chainReadFailures: 1, waitSeconds: 15 });
-    next = await tick(next);
-    next = await tick(next);
+    next = await tick({ ...next, chainReadFailures: CHAIN_WAITS_SECONDS.length });
     expect(await saved()).toMatchObject({ status: "paused", error: expect.stringContaining("Chain provider unavailable") });
     // The paused ticks after poll and cancel the chunk without a chain read.
     check.mockClear();
@@ -1864,14 +1864,20 @@ describe("chain checkpoint recovery", () => {
     expect(mocks.run).not.toHaveBeenCalled();
   });
 
-  it("pauses on the third outage and drains saved provider IDs without another chain read", async () => {
+  it("waits out about five minutes of chain outage, then pauses and drains saved provider IDs without another chain read", async () => {
     await seed({ status: "searching", parallelSlots: [slot(0)], gpuSubmissions: 1, gpuBudgetReservedSeconds: UNIT });
     const check = await networkSpy();
     check.mockImplementation(unavailable);
-    let next = await tick(event);
-    next = await tick(next);
-    next = await tick(next);
-    expect(next).toMatchObject({ done: false, chainReadFailures: 3 });
+    let next = await tick(event), waited = 0;
+    for (const [i, waitSeconds] of CHAIN_WAITS_SECONDS.entries()) {
+      expect(next).toMatchObject({ done: false, chainReadFailures: i + 1, waitSeconds });
+      expect(await saved()).toMatchObject({ status: "searching" });
+      waited += waitSeconds;
+      next = await tick(next);
+    }
+    expect(waited).toBe(285);
+    expect(mocks.cancel).not.toHaveBeenCalled();
+    expect(next).toMatchObject({ done: false, chainReadFailures: CHAIN_WAITS_SECONDS.length + 1 });
     expect(await saved()).toMatchObject({ status: "paused", error: expect.stringContaining("Chain provider unavailable"), parallelSlots: [expect.objectContaining({ runpodId: "c0" })], gpuSubmissions: 1, gpuBudgetReservedSeconds: UNIT });
     expect(mocks.prepareRun).not.toHaveBeenCalled();
     expect(mocks.run).not.toHaveBeenCalled();
@@ -1881,14 +1887,14 @@ describe("chain checkpoint recovery", () => {
     expect(mocks.cancel).toHaveBeenCalled();
     mocks.status.mockResolvedValue({ status: "CANCELLED" });
     expect(await tick(next)).toMatchObject({ done: true });
-    expect(check).toHaveBeenCalledTimes(3);
+    expect(check).toHaveBeenCalledTimes(CHAIN_WAITS_SECONDS.length + 1);
     expect(await saved()).toMatchObject({ status: "paused", error: expect.stringContaining("Chain provider unavailable"), parallelSlots: [] });
   });
 
   it("keeps an uncertain submission fenced when the chain provider stays unavailable", async () => {
     await seed({ status: "searching", parallelSlots: [slot(0, "pinning", null)], oneSubmissionAllowed: true, gpuSubmissions: 1, gpuBudgetReservedSeconds: UNIT });
     (await networkSpy()).mockImplementation(unavailable);
-    const result = await tick({ ...event, chainReadFailures: 2 });
+    const result = await tick({ ...event, chainReadFailures: CHAIN_WAITS_SECONDS.length });
     expect(result).toMatchObject({ done: true });
     const job = await saved();
     expect(job).toMatchObject({ status: "paused", error: expect.stringContaining("Submission outcome unknown"), gpuSubmissions: 1, gpuBudgetReservedSeconds: UNIT });
@@ -2143,7 +2149,7 @@ describe("store conflict recovery", () => {
     expect(mocks.run).not.toHaveBeenCalled();
   });
 
-  it("pauses on the next failed chain check when a third failure's pause was refused", async () => {
+  it("pauses on the next failed chain check when a last failure's pause was refused", async () => {
     await seed({ status: "searching", parallelSlots: [slot(0)] });
     mocks.parallelism = 1;
     const { withApiErrorCode } = await import("../server/api-errors");
@@ -2151,8 +2157,8 @@ describe("store conflict recovery", () => {
       withApiErrorCode("chain_unavailable", () => { throw new TypeError("fetch failed"); }));
     vi.spyOn(console, "error").mockImplementation(() => {});
     const refusal = refuseJobWrites((job) => job.status === "paused", 1);
-    const waiting = await tick({ ...event, chainReadFailures: 2 });
-    expect(waiting).toMatchObject({ done: false, conflictRetries: 1, chainReadFailures: 3 });
+    const waiting = await tick({ ...event, chainReadFailures: CHAIN_WAITS_SECONDS.length });
+    expect(waiting).toMatchObject({ done: false, conflictRetries: 1, chainReadFailures: CHAIN_WAITS_SECONDS.length + 1 });
     expect(await saved()).toMatchObject({ status: "searching" });
     refusal.mockRestore();
     await tick(waiting);

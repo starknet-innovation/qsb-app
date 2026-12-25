@@ -287,7 +287,11 @@ describe("POST /api/vaults registers each script once on the deployment", () => 
     }
     f.funded.delete(vault.scriptHash);
     f.network.genesis = "00".repeat(32);
+    // A passed network check is reused for ten minutes; the first check after that refuses.
+    const later = Date.now() + 10 * 60_000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => later);
     expect(await f.register(vault)).toMatchObject({ status: 409, body: { code: "chain_error" } });
+    clock.mockRestore();
     expect(f.rows()).toEqual({ vaults: [], reservations: [] });
     f.network.genesis = NETWORK_CONFIG.genesisHash;
     expect((await f.register(vault)).status).toBe(201);

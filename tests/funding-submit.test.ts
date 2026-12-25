@@ -627,9 +627,8 @@ describe("deposit routes", () => {
   });
 
   it("rejects a fallback if the funding intent changed during the chain lookup", async () => {
-    const missing = () => Promise.reject(new ChainNotFound("Transaction not found"));
     const replacement = deposit(50_000n, scriptHex, 3);
-    const f = await app(missing, async () => {
+    const f = await app(async () => {
       const row = (await f.row())!;
       const vault = row.vault as PublicVault;
       await f.store.put({ ...row, version: row.version + 1,
@@ -698,15 +697,29 @@ describe("deposit routes", () => {
 
   it("GET /funding falls back to the stored bytes only on a 404, without changing status", async () => {
     const notFound = () => Promise.reject(new ChainNotFound("Chain lookup failed (404). Retry before signing."));
-    const f = await app(notFound, notFound);
+    // A transaction the status lookup didn't find isn't looked up a second time for its bytes.
+    const lookup = vi.fn(notFound);
+    const f = await app(notFound, lookup);
     const raw = deposit();
     await f.call(`/vaults/${f.vault.id}/fund/submit`, { rawTxHex: raw, amount: "50000", costAccepted: true });
+    lookup.mockClear();
     const current = (await f.row())!;
     await f.store.put({ ...current, version: current.version + 1, vault: { ...(current.vault as PublicVault), status: "confirmed" } }, current.version);
     const response = await f.call(`/vaults/${f.vault.id}/funding`);
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ status: { confirmed: false }, previousTxHex: raw, submission: "submitted", vault: { status: "confirmed" } });
+    expect(lookup).not.toHaveBeenCalled();
     expect(((await f.row())!.vault as PublicVault).status).toBe("confirmed");
+  });
+
+  it("GET /funding falls back to the stored bytes when only the lookup of the bytes answers 404", async () => {
+    const f = await app(async () => ({ confirmed: false, confirmations: 0 }),
+      () => Promise.reject(new ChainNotFound("Chain lookup failed (404). Retry before signing.")));
+    const raw = deposit();
+    await f.call(`/vaults/${f.vault.id}/fund/submit`, { rawTxHex: raw, amount: "50000", costAccepted: true });
+    const response = await f.call(`/vaults/${f.vault.id}/funding`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ status: { confirmed: false }, previousTxHex: raw, vault: { status: "submitted" } });
   });
 
   it("GET /funding propagates a provider failure and leaves the status alone", async () => {
