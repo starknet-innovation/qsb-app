@@ -22,3 +22,11 @@ describe.each(['mainnet'] as const)('%s configured chain identity',network=>{
  it('HTTP and transport failures fail closed without a status lookup',async()=>{const{Esplora}=await load(network);for(const request of [vi.fn().mockResolvedValue(new Response('unavailable',{status:503})),vi.fn().mockRejectedValue(new TypeError('transport'))]){const c=new Esplora('https://example.invalid',request);await expect(c.status('11'.repeat(32))).rejects.toThrow();expect(request).toHaveBeenCalledTimes(1);}});
  it('correct genesis permits subsequent unconfirmed status read in order',async()=>{const{Esplora}=await load(network),request=vi.fn().mockResolvedValueOnce(new Response(network==='mainnet'?MAIN:TEST)).mockResolvedValueOnce(Response.json({confirmed:false})),c=new Esplora('https://example.invalid',request);await expect(c.status('11'.repeat(32))).resolves.toEqual({confirmed:false,confirmations:0});expect(request.mock.calls.map(x=>new URL(String(x[0])).pathname)).toEqual(['/block-height/0','/tx/'+ '11'.repeat(32)+'/status']);});
 });
+describe('chain providers',()=>{
+ const load=async()=>{vi.resetModules();vi.doUnmock('../src/lib/network');return(await import('../server/network')).chainBases};
+ afterEach(()=>vi.unstubAllEnvs());
+ it('are two public APIs by default, and only ESPLORA_URL when it is set',async()=>{
+  vi.stubEnv('ESPLORA_URL','');expect(await load()).toEqual(['https://blockstream.info/api','https://mempool.space/api']);
+  vi.stubEnv('ESPLORA_URL','https://own.invalid');expect(await load()).toEqual(['https://own.invalid']);
+ });
+});

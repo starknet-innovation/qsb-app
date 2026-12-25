@@ -44,8 +44,8 @@ const transactionLookup = /^\/tx\/[0-9a-f]{64}\/(?:hex|status)$/i;
 const answer = <T>(parse: () => T): T => withApiErrorCode("chain_error", parse);
 /** How long a provider's passed network check is reused. Its address never changes in a process. */
 const NETWORK_CHECK_REUSE_MS = 10 * 60_000;
-/** The longest one provider can take while another is left to ask. */
-const FAILOVER_AFTER_MS = 5000;
+/** The longest one provider can take while another is still to be asked. */
+const FAILOVER_AFTER_MS = 3000;
 /** The waits before asking a rate-limited (429) provider again, when it names none. */
 const RATE_LIMIT_WAITS_MS = [500, 1500];
 /** The longest wait a provider can ask for (`Retry-After`) and still be asked again. */
@@ -80,7 +80,7 @@ function networkChecked({ networkCheckedAt }: Provider) {
 }
 export class Esplora {
   private providers: Provider[];
-  /** The provider that answered last, which is asked first. */
+  /** The provider to ask first: the one that answered last, or the one after the last to fail. */
   private current = 0;
   constructor(
     bases: string | readonly string[] = chainBases,
@@ -89,9 +89,10 @@ export class Esplora {
     this.providers = [bases].flat().map((base) => ({ base }));
   }
   /**
-   * One lookup. A provider that fails or refuses is followed by the next one; if none answers,
-   * those that answered 429 are asked again, up to twice. An unknown transaction is an answer.
-   * `signal` can end the lookup sooner than its own 15 seconds, which cover every request and wait.
+   * One lookup. A provider that fails, refuses or serves another network is followed by the next
+   * one; if none answers, those that answered 429 are asked again, up to twice. An unknown
+   * transaction is an answer. Lookups that belong together can get different providers' views, like
+   * one provider's view changing between them. `signal` can end the lookup sooner than its own 15 seconds, which cover every request and wait.
    */
   private async read(path: string, signal?: AbortSignal) {
     const timeout = AbortSignal.timeout(15000);
@@ -103,19 +104,21 @@ export class Esplora {
       let failure: unknown;
       for (const [position, index] of asked.entries()) {
         const provider = this.providers[index]!;
-        const last = position === asked.length - 1;
+        const last = position === asked.length - 1 && !limited.length;
+        this.current = index;
         try {
-          const text = await this.ask(
+          return await this.ask(
             provider, path, last ? ended : AbortSignal.any([ended, AbortSignal.timeout(FAILOVER_AFTER_MS)]),
           );
-          this.current = index;
-          return text;
         } catch (error) {
-          if (error instanceof ChainError && error.code !== "chain_unavailable") throw error;
-          failure ??= error;
+          if (error instanceof ChainNotFound) throw error;
+          this.current = (index + 1) % this.providers.length;
+          const code = error instanceof ChainError ? error.code : "chain_unavailable";
           const refusal = error instanceof ChainError ? error.refusal : undefined;
           // No path: it names a transaction or an address.
-          console.warn(JSON.stringify({ chainProvider: "unavailable", host: new URL(provider.base).host, httpStatus: refusal?.status }));
+          console.warn(JSON.stringify({ chainProvider: code, host: new URL(provider.base).host, httpStatus: refusal?.status ?? null }));
+          // A failure that can pass is the one to report: callers retry it.
+          if (failure === undefined || (failure instanceof ChainError && failure.code !== "chain_unavailable")) failure = error;
           if (ended.aborted) throw failure;
           const wait = refusal?.status === 429 ? rateLimitWait(refusal, retry) : undefined;
           if (wait === undefined) continue;

@@ -234,7 +234,7 @@ describe("chain provider requests", () => {
       ]);
     });
 
-    it("checks its network before using it part-way through, and refuses another network", async () => {
+    it("checks its network before using it part-way through, and never uses another network", async () => {
       let limited = false;
       const first: Answer = (path) => (limited ? new Response("", { status: 429 }) : healthy(path, new AbortController().signal));
       const good = providers(first, healthy);
@@ -248,27 +248,70 @@ describe("chain provider requests", () => {
       const wrong = providers(first, () => new Response("ff".repeat(32)));
       await wrong.chain.assertNetwork();
       limited = true;
-      await expect(wrong.chain.status(id)).rejects.toMatchObject({ code: "chain_error", message: expect.stringContaining("not Bitcoin") });
+      // The first one's 429 is what can pass, so it is reported, after its two retries.
+      vi.useFakeTimers();
+      const checked = expect(wrong.chain.status(id)).rejects.toMatchObject({ code: "chain_unavailable" });
+      await vi.advanceTimersByTimeAsync(2000);
+      await checked;
       expect(wrong.requests).not.toContain(`second /tx/${id}/status`);
+      const both = providers(() => new Response("ff".repeat(32)), () => new Response("ff".repeat(32)));
+      await expect(both.chain.status(id)).rejects.toMatchObject({ code: "chain_error", message: expect.stringContaining("not Bitcoin") });
     });
 
-    it("isn't asked about a transaction the first doesn't know", async () => {
-      const { chain, requests } = providers(
-        (path) => (path === "/block-height/0" ? new Response(genesis) : new Response("", { status: 404 })), healthy);
+    it("isn't asked about a transaction the first doesn't know, and an unknown transaction counts as an answer", async () => {
+      const unknown: Answer = (path) => (path === "/block-height/0" ? new Response(genesis) : new Response("", { status: 404 }));
+      const { chain, requests } = providers(unknown, healthy);
       await expect(chain.raw(id)).rejects.toMatchObject({ code: "chain_transaction_not_found" });
       expect(requests).toEqual(["first /block-height/0", `first /tx/${id}/hex`]);
+      const moved = providers(() => new Response("", { status: 500 }), unknown);
+      await expect(moved.chain.raw(id)).rejects.toMatchObject({ code: "chain_transaction_not_found" });
+      await expect(moved.chain.raw(id)).rejects.toMatchObject({ code: "chain_transaction_not_found" });
+      expect(moved.requests.filter((r) => r.startsWith("first"))).toHaveLength(1);
     });
 
-    it("is asked when the first hangs", async () => {
-      const deadline = new AbortController();
-      const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => (ms === 5000 ? deadline.signal : new AbortController().signal));
-      const { chain, requests } = providers(
-        (_path, signal) => new Promise((_, reject) => { signal.addEventListener("abort", () => reject(signal.reason)); }), healthy);
-      const checked = chain.assertNetwork();
-      deadline.abort();
-      await checked;
-      expect(requests).toEqual(["first /block-height/0", "second /block-height/0"]);
-      expect(timeout).toHaveBeenCalledWith(5000);
+    describe("when one hangs", () => {
+      const hangs: Answer = (_path, signal) => new Promise((_, reject) => { signal.addEventListener("abort", () => reject(signal.reason)); });
+      beforeEach(() => {
+        vi.useFakeTimers();
+        // Fake timers don't drive AbortSignal.timeout.
+        vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+          const deadline = new AbortController();
+          setTimeout(() => deadline.abort(new DOMException("timed out", "TimeoutError")), ms);
+          return deadline.signal;
+        });
+      });
+
+      it("is asked after three seconds", async () => {
+        const { chain, requests } = providers(hangs, healthy);
+        const checked = chain.assertNetwork();
+        await vi.advanceTimersByTimeAsync(2999);
+        expect(requests).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(1);
+        await checked;
+        expect(requests).toEqual(["first /block-height/0", "second /block-height/0"]);
+      });
+
+      it("is asked first by the next lookup when the caller's time ran out", async () => {
+        const { chain, requests } = providers(hangs, healthy);
+        const checked = expect(chain.assertNetwork(AbortSignal.timeout(1000))).rejects.toThrow("timed out");
+        await vi.advanceTimersByTimeAsync(1000);
+        await checked;
+        await chain.assertNetwork(AbortSignal.timeout(1000));
+        expect(requests).toEqual(["first /block-height/0", "second /block-height/0"]);
+      });
+
+      it("leaves time to ask a rate-limited first one again", async () => {
+        let limited = true;
+        const { chain, requests } = providers(() => {
+          const answer = limited ? new Response("", { status: 429 }) : new Response(genesis);
+          limited = false;
+          return answer;
+        }, hangs);
+        const checked = chain.assertNetwork();
+        await vi.advanceTimersByTimeAsync(3500);
+        await checked;
+        expect(requests).toEqual(["first /block-height/0", "second /block-height/0", "first /block-height/0"]);
+      });
     });
 
     it("only asks the rate-limited one again, and logs no transaction", async () => {
@@ -279,7 +322,7 @@ describe("chain provider requests", () => {
       await checked;
       expect(requests.map((r) => r.split(" ")[0])).toEqual(["first", "second", "second", "second"]);
       expect(vi.mocked(console.warn).mock.calls[0]).toEqual([
-        JSON.stringify({ chainProvider: "unavailable", host: "first.invalid", httpStatus: 500 }),
+        JSON.stringify({ chainProvider: "chain_unavailable", host: "first.invalid", httpStatus: 500 }),
       ]);
       expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).not.toContain(id);
     });
