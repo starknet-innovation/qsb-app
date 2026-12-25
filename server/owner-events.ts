@@ -50,6 +50,7 @@ function subjectStatus(row: Row): string | undefined {
     const status = (row.vault as PublicVault | undefined)?.status;
     return typeof status === "string" ? status : undefined;
   }
+  if (row.sk.startsWith("APIKEY#")) return row.revoked === true ? "revoked" : "active";
 }
 
 /**
@@ -70,6 +71,12 @@ function derive(row: Row, previous: string | null | undefined, at: string): Cand
       owner,
       event: { id, type, subjectId: row.sk.slice(4), status, stage: job.stage, at },
     };
+  }
+  if (row.sk.startsWith("APIKEY#")) {
+    // Issuance and revocation only: a key an owner didn't make is how a stolen session shows.
+    const type = previous === null && status === "active" ? "api_key.created" : status === "revoked" ? "api_key.revoked" : undefined;
+    if (!type) return;
+    return { owner, event: { id, type, subjectId: row.sk.slice(7), status, at } };
   }
   if (status === "unfunded") {
     // Only a cleared deposit intent returns a vault to unfunded.
@@ -125,8 +132,8 @@ export type StatusMemory = Map<string, string>;
 
 /**
  * A Store that records an owner event for each withdrawal (JOB#) or deposit (VAULT#) status
- * change written through it. Make one per request or tick, and settle() it at the end. It
- * never changes what the caller's writes do:
+ * change, and each API key (APIKEY#) issued or revoked, written through it. Make one per
+ * request or tick, and settle() it at the end. It never changes what the caller's writes do:
  * - atomicPut adds the event rows to the caller's transaction. Their keys are new (a fresh
  *   timestamp and the subject's new version), so they can't be why a transaction is refused.
  * - put returns when the caller's write returns and only notes the event.
