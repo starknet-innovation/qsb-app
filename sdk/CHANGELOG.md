@@ -6,11 +6,12 @@ Changes to `@starknet-innovation/qsb-sdk` and the `qsb` CLI. Releases are GitHub
 
 ### Upgrading from 0.1.0-rc.2
 
-1. **Check your authorization store.** It must accept any key. This release adds `qsb-deposit:mainnet:<scriptHash>` and, once an intent is cancelled, sequenced intent keys. A store that accepts only the old key shapes blocks deposits, and stops a cancellation halfway.
-2. **Upgrade every process that shares the store together.** 0.1.0-rc.2 neither writes nor checks the deposit record, and refuses an intent that replaced a cancelled one. Don't cancel an intent or go back to 0.1.0-rc.2 while both versions are in use.
-3. **Have the deposit outpoint ready for each vault funded with an earlier release** that has no saved withdrawal intent. Take it from your own records, not from the service, and pass it once as `funding` on the first `withdrawals.create`.
-4. **Update a custody manager that reads the journal itself** to find the current intent, as described under Changed. `ExternalCustody`, `AuthorizationStore` and `WithdrawalSigningRequest` have the same shape as before.
-5. **Branch on `QsbError.code`** where your code matched error messages. Several messages changed.
+1. **Check your authorization store before upgrading, above all with a withdrawal in progress.** It must accept any key in both `get` and `claim`, and return nothing for a key it doesn't hold. This release reads `qsb-deposit:mainnet:<scriptHash>` and `qsb-intent:mainnet:<scriptHash>:cancelled` for ordinary withdrawals, and adds numbered intent keys after a cancellation. A store that accepts only the old keys can block deposits, stop withdrawals from being created, resumed, signed or submitted, and stop a cancellation halfway.
+2. **Upgrade every process that shares the store together, and don't go back.** The new records are permanent, and 0.1.0-rc.2 ignores them. It can't continue a vault whose intent was cancelled. It could also prepare a second deposit for a vault that already has a recorded one, and this release would then refuse to withdraw that second deposit.
+3. **Have the deposit outpoint ready for each vault that has no deposit record and no saved withdrawal intent.** That includes every vault funded with an earlier release, and a deposit signed there and resent with `deposits.resubmit`. Take the outpoint from your own records, not from the service, and pass it once as `funding` on the first `withdrawals.create`. A deposit made with the SDK pays the vault at output 0.
+4. **Keep `pendingDeposits` durable.** Once `deposits.submit` has recorded a deposit, the vault takes no other. If you lose the signed bytes before they reach the service, that vault can't be used.
+5. **Update a custody manager that reads the intent key or keeps its own rule of one intent per vault.** After a cancellation it must accept the replacement intent, as described under Changed. It must still authorize only one transaction per vault. `ExternalCustody`, `AuthorizationStore` and `WithdrawalSigningRequest` have the same shape as before.
+6. **Branch on `QsbError.code`** where your code matched error messages. Several messages changed.
 
 Signed withdrawals are off until an owner turns them on, so `Signer.signMessage` can wait.
 
