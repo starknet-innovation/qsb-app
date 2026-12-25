@@ -43,7 +43,7 @@ Every error the API returns has a JSON body with a message and a code:
 
 - `error` is for people. Its wording can change, so don't parse it.
 - `code` is stable and machine-readable. Branch on it.
-- `invalid_request` adds `issues`, each with a `path` and a `message`. `operations_disabled` from `POST /vaults/{id}/fund` adds the release `checks`.
+- `invalid_request` usually adds `issues`, each with a `path` and a `message`; a malformed `GET /events` query doesn't. `operations_disabled` from `POST /vaults/{id}/fund` adds the release `checks`.
 - A code isn't tied to one HTTP status. For example, `vault_not_found` is a 404 from the vault routes and a 409 from deposit submission.
 - Errors produced in front of the API, such as a load balancer timeout or a route that doesn't exist, have no `code` and may not be JSON.
 
@@ -134,12 +134,13 @@ To pay it, add it to the vault's one deposit as output 1, after the vault output
 
 ## Withdrawal status
 
-A job's `status` is `queued`, `searching`, `paused`, `failed`, `awaiting_authorization`, `submitted` or `confirmed`. While it is `paused`, `phase.cause` has the reason and `error` has a sentence for people, unless you paused it yourself. Check the two flags first, then the kind:
+A job's `status` is `queued`, `searching`, `paused`, `failed`, `awaiting_authorization`, `submitted` or `confirmed`. While it is `paused`, `phase.cause` has the reason and `error` has a sentence for people, unless you paused it yourself. An older job may have no `phase`: then contact the service operator before you resume it. Otherwise check the two flags first, then the kind:
 
 - `phase.cause.unknownSubmission` is true: a paid GPU request has no recorded outcome. Contact the service operator. Until they settle it, resume returns 409 `reconcile_required`.
 - `phase.cause.operatorReview` is true, or the job has `reviewHeld`: contact the service operator. Until they have reviewed it, resume returns 409 `operator_review_required`.
 - `phase.cause.kind` is `owner`, `chain_unavailable`, `compute_interrupted` or `incomplete_unit`: call `POST /jobs/{id}/resume`. For `chain_unavailable`, wait until the chain provider answers again.
-- Any other kind: contact the service operator before you resume. The cause is on the service's side, such as a GPU cap or budget that is used up (`gpu_limit`, `owner_gpu_budget`), a switch or allowlist (`deployment_blocked`), or a solver release that is no longer served (`solver_not_served`). A resume is refused, or the withdrawal pauses again.
+- `phase.cause.kind` is `provider_unconfirmed`: the service couldn't confirm its GPU provider's settings or price, and submitted nothing. Wait, then resume. If it pauses for the same reason again, contact the service operator.
+- Any other kind: contact the service operator before you resume. The cause is on the service's side, such as a GPU cap or budget that is used up (`gpu_limit`, `owner_gpu_budget`), a switch or allowlist (`deployment_blocked`), or a solver release that is no longer served (`solver_not_served`). Until the cause is fixed, a resume is refused or the withdrawal pauses again.
 
 `POST /jobs/{id}/submit` returns `submitted`, `confirmed`, `conflict` or `uncertain`. On `uncertain`, don't submit again and don't sign a replacement. Keep the helper input unspent, and read `GET /transactions/{txid}/status`. `conflict` means a different transaction spent the deposit, so this one can never confirm: contact the service operator, and don't submit again or spend the helper input.
 
