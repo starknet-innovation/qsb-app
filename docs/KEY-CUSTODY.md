@@ -1,95 +1,111 @@
 # Key custody
 
-Who holds each key, passphrase and credential through vault creation, deposit and withdrawal, and what the service receives. This page is the text version of the [diagram](key-custody.png); its source is [`key-custody.html`](key-custody.html).
+Who holds each key, passphrase and credential when you create a vault, deposit and withdraw, and what the service receives. This page is for clients and covers PQB vaults, the only kind the service registers. The credentials the operator holds, and existing Config A vaults, are in the [operator notes](operator/KEY-CUSTODY.md). The [diagram](key-custody.png) shows both.
 
-**The web app withdrawal flow requires the backup file, its passphrase and the original wallet. The SDK/CLI uses an external custody manager, credential provider and durable authorization store; seeds, private keys, passphrases and recovery backups never enter the SDK/CLI. The service holds no key that can spend a vault.** The service registers, takes deposits into and searches PQB vaults only; the Config A parts below apply to existing Config A vaults and backups. A deployment that offers the optional service fee has one Cloud KMS key that spends only the fee address; the API holds just its public key. The original wallet is a service-enforced requirement, not a condition in the vault script: someone with complete recovery material could use a helper they control, or for PQB no helper at all, to construct a spend outside the service. Wallet private keys, recovery passphrases and unrevealed HORS secrets stay on the user's side. The service also receives the BIP-322 sign-in proof and bearer session tokens or API keys. Signed withdrawals intentionally disclose selected HORS preimages; PQB withdrawals also disclose selected menu signatures and one ECDSA signature and public key or two native signatures. PQB seeds, private co-signature keys and unrevealed material remain local.
+## In short
 
-![Key custody diagram: the same stages, holders and tables as the text on this page.](key-custody.png)
+- **The service holds no key that can spend a vault.** It can refuse or delay a withdrawal, but it can't redirect one: signatures made on your side fix the destination.
+- **You hold everything that spends.** With the web app, that is the backup file, its passphrase and the original wallet. With the SDK or CLI, it is your own custody manager and wallet. Seeds, private keys, passphrases and backups never enter the SDK or CLI.
+- **If you lose your recovery material, nobody can recover the vault.** The service has no copy.
+- **Whoever has your complete recovery material can spend the vault** without the service or the original wallet. Only the service requires that wallet; the vault script does not. An [external ECDSA policy](PQB.md#external-ecdsa-signing) (2-of-3 or MPC) adds signers a spend also needs, but only for the ECDSA key. The PQB seed stays a single-party secret, and if ECDSA is broken no quorum protects it.
+- **A signed withdrawal reveals some one-time material by design.** Never use the same one-time material for a different transaction.
 
-For [externally signed v1 vaults](PQB.md#external-ecdsa-signing), the manager backs up the PQB seed and policy. Native 2-of-3 requires two independent signatures. An external MPC provider enforces its own quorum and returns one group signature. The service receives three public keys or the group key at registration. The seed alone cannot recover those signers. Signer keys, shares and approval exchanges remain outside QSB.
+## Who holds what
 
-## Holders
+**You:**
 
-- **Bitcoin wallet**: Xverse in the web app; SDK wallet signers support PSBT signing; their external credential provider handles BIP-322 session authentication. Both use a compressed public key deriving the supplied P2WPKH or P2SH-P2WPKH payment address. Other address types are not supported by this flow. Holds the wallet private key.
-- **User's browser**: runs PQB TypeScript generation and assembly, or, for an existing Config A backup, pinned Config A Python through Pyodide, in a local Web Worker. Decrypted recovery material remains in browser/worker memory while unlocked; passphrases and encrypted backups stay on the user's side.
-- **SDK / CLI**: public planner and validator only. It accepts public vault descriptors, public signing requests and signed transaction material. Its Config A runtime gets commitments and only the preimages a signed withdrawal discloses; its PQB path never receives the seed, private co-signature key or menu scalars. It checks every public hit and the returned witness before helper signing, or before accepting a one-input PQB transaction. Bearer credentials are obtained transiently from an external provider for authenticated headers; there is no SDK/CLI credential cache or raw-key signer.
-- **External custody manager and wallet**: caller-owned components outside qsb-app generate vault material, verify durable recovery against the exact public descriptor, manage credentials and approve/sign exact transactions. Before disclosure, the manager enforces one intent and assembly per vault. A required shared durable journal atomically claims the script-hash-bound intent before paid work, the public transaction/solution before disclosure and the raw assembly before helper signing. All devices must share it; never reset or expire claims. The CLI communicates with a caller-owned executable using JSON over pipes. See [SDK contract](../sdk/README.md).
-- **QSB service on Google Cloud** (project `qsb-app`, `europe-west2`): the API and coordinator Cloud Run services, the Firestore records database, and the `qsb-withdrawal` workflow that calls the coordinator, with its CPU verifier. Holds vault and job records, session and API key hashes and webhook secrets. The API's service account reads the MARA credential; the coordinator's reads the Runpod API key. Holds no key that can spend a vault. With the optional service fee, the API's environment holds the fee key's public key, which Terraform reads from Cloud KMS at plan time; no runtime service account has a Cloud KMS permission, and the deploy's service accounts `qsb-deploy` and `qsb-plan` can only view the fee key and read its public key.
-- **Service fee key (optional)**: a Cloud KMS `EC_SIGN_SECP256K1_SHA256` key at HSM protection level, `qsb/service-fee`, that a project owner creates (`ops/service-fee-key`). Its private half never leaves the HSM and can't be exported. Only the users named as signers get `roles/cloudkms.signer` on it (a project owner can change that IAM, as with any key); the sweep tool uses it to move what the fee address received. `ops/service-fee-key` manages that IAM; Terraform only checks it.
-- **Outside parties**: The chain API receives public lookups, such as a new vault's script hash. With the optional service fee, Coinbase receives the API's BTC-USD price requests, which carry nothing about the user. The Runpod serverless endpoint, running the grinder worker image, receives public search inputs with the coordinator's Runpod API key, and returns untrusted hits. The inputs are the stage's public problem and packet (the vault script, its curve-point menus and table, and the unsigned withdrawal transaction template, so its inputs, destination and amount, before it is signed or sent), the manifest hash, the assigned range and a random request token. PQB menus are curve points, never signature scalars. MARA receives signed transactions and optional authorization/client-code credentials. MARA and Bitcoin see the selected HORS preimages disclosed in withdrawals.
+- **Bitcoin wallet.** Holds the wallet private key. Xverse in the web app, or your own signer through the SDK. It must use a compressed public key with a P2WPKH or P2SH-P2WPKH address.
+- **Browser (web app).** Generates the vault and assembles withdrawals in a local Web Worker. Decrypted recovery material stays in its memory while unlocked.
+- **SDK or CLI.** Plans and checks public data only. It gets a session token or API key from your credential provider for each request and stores none.
+- **Custody manager (SDK or CLI).** Your own component. It generates vault material, proves it can be recovered, keeps the authorization journal, and approves and signs exact transactions. The open-source [QSB custody adapter](https://github.com/starknet-innovation/qsb-custody) connects a software or Ledger backend to the SDK. It is an unaudited research prerelease: don't use it for real funds.
 
-## 1. Create vault
+**The service** holds public vault and job records, hashes of session tokens and API keys, and the signing secrets of your webhooks.
+
+**Outside parties** see only what a step needs:
+
+- The **chain API** gets public lookups, such as a new vault's script hash.
+- **Runpod** runs the GPU search. It sees the vault script, the public menus and the unsigned withdrawal, including its destination and amount, before you sign it. It never gets your credentials or any secret, and the service re-checks every result it returns.
+- **MARA** gets signed deposits and withdrawals to mine.
+- **Coinbase** gets a price request with no information about you, if the deployment offers the service fee.
+
+## 1. Create a vault
 
 | Holder | What happens |
 | --- | --- |
-| Wallet | Signs the sign-in challenge (BIP-322). The same address later funds the deposit and provides the withdrawal's helper input, when it has one. |
-| Wallet ↔ browser | The challenge goes to the wallet; the signature comes back. |
-| Browser / external manager | PQB generates a 32-byte seed deriving the shared 109-entry HORS table, menu signatures and default ECDSA key. (An existing Config A vault holds 2 × 150 HORS secrets; the service registers no new one.) The browser encrypts recovery state using a strong unique passphrase (14+ characters; PBKDF2-SHA256, 600,000 rounds, AES-256-GCM), downloads the backup, reopens it for verification and stops its worker before registration. A copied backup allows offline guessing; length alone does not measure strength. The external manager owns its recovery format and storage and confirms durable recoverability of the exact descriptor before the SDK registers public data. The SDK never receives recovery state or a backup. |
-| Crosses to the service | The BIP-322 sign-in proof, then the public vault (script, script hash, HORS commitments and payment address). For PQB, the public record contains the script, dummy-signature table, curve-point menus and, for a construction after v0, its `version` label and optional v1 signing policy; no seed or scalar. The service returns a 1-hour session token. Authenticated requests send that bearer token, or a scoped API key. |
-| Service | Verifies the BIP-322 signature and issues a random session token, storing only its SHA-256. Stores the public vault record. At vault creation it receives commitments, not wallet private keys or HORS preimages. |
-| Outside parties | The chain API (Esplora) receives the vault's script hash, public data, so the service can refuse a script something has already paid. No secret or credential leaves the service. |
+| Wallet | Signs the sign-in challenge (BIP-322). The same address later funds the deposit and provides the withdrawal's helper input, when there is one. |
+| Browser | Generates a 32-byte seed, which derives the vault's one-time (HORS) secrets, menu signatures and default ECDSA key. Encrypts it with your passphrase, downloads the backup and reopens it to check it before registration. |
+| Custody manager | Generates the seed in its place, stores it in its own format, and confirms that this exact vault can be recovered before the SDK registers it. |
+| Sent to the service | The sign-in proof, then the vault's public record: script, script hash, public commitments, menus as curve points, payment address and any external signing policy. |
+| Service | Checks the proof and returns a one-hour session token. Asks the chain API whether the script was ever paid, then stores the public record. |
+
+The passphrase needs at least 14 characters, but length alone doesn't make it strong. Anyone who copies the backup can guess at it offline, so use a strong, unique one. The backup uses PBKDF2-SHA256 with 600,000 rounds and AES-256-GCM.
 
 ## 2. Deposit
 
 | Holder | What happens |
 | --- | --- |
-| Wallet | Signs the deposit PSBT. Broadcast is off: the app submits the signed bytes itself. |
-| Wallet ↔ browser | The deposit PSBT goes to the wallet; the signed PSBT comes back. |
-| Browser / SDK | The browser unlocks its backup locally; the SDK validates the public descriptor and requires external recovery confirmation before preparation. Nothing secret is sent. Builds a deposit paying the vault script: the browser pays the script its backup holds and refuses a vault whose script from the service differs, and the SDK pays the descriptor its custody manager confirmed. If the user opts in to the service fee, the deposit also pays the fee address as output 1, at the amount the service quoted. Each vault takes exactly one deposit. |
-| Crosses to the service | The signed deposit transaction plus a bearer session token or API key. |
-| Service | Checks the transaction's output 0 pays the vault script, records the exact bytes and submits them to MARA. It doesn't check whether the service fee was paid. Reads the optional MARA credential from Secret Manager (`qsb-slipstream`); of the stack's service accounts only the API's can. |
-| Outside parties | MARA receives the signed transaction and optional authorization/client-code credentials for possible mining. Submission may fail or remain uncertain; acceptance is not block inclusion. The deposit completes only after inclusion is independently confirmed. |
+| Browser or SDK | Checks the vault against your backup or custody manager, then builds the deposit. Each vault takes exactly one. If you opt in to the service fee, output 1 pays it. |
+| Wallet | Signs the deposit. It doesn't broadcast it. |
+| Sent to the service | The signed deposit, with your session token or API key. |
+| Service | Checks that output 0 pays the vault script, records the exact bytes and sends them to MARA. It doesn't check whether the fee was paid. |
+
+Submission can fail or stay uncertain, and acceptance by MARA is not a confirmation. The deposit is complete once it is confirmed on chain.
 
 ## 3. Withdraw: search
 
 | Holder | What happens |
 | --- | --- |
-| Wallet | Controls the helper UTXO selected for the withdrawal; signs helper input 0 later. The service supplies the available public outpoints. A PQB withdrawal may have no helper: the vault is then the only input, and the wallet signs nothing for it. |
-| Wallet ↔ browser | No helper UTXO response comes from Xverse here. The browser gets candidates from the authenticated service's /payment-utxos endpoint. |
-| Browser / SDK | The user chooses destination, helper output and fee rate. Payout is full funding value plus helper value minus fee; there is no independent amount choice. Through the SDK, a PQB withdrawal can leave out the helper; its payout is the funding value minus fee. The web app creates and authorizes only withdrawals with a helper. The browser unlocks its backup, saves a `-withdrawal` backup binding that copy to the intent, and keeps device-local reminders. Earlier unbound backup copies are not bound by those reminders. The SDK instead atomically persists the exact public intent in its external shared journal before paid search work; retries resume it unchanged. It pins the deployment's served solver release, with no solver binding at deposit. |
-| Crosses to the service | A bearer session token or API key and the withdrawal manifest: destination, amount, fee, the funding outpoint and, if there is one, the helper outpoint. The authenticated service supplies helper candidates through /payment-utxos. The service later returns the solution: sequence, locktime and selected indices, plus the three public hit lines for PQB. |
-| Service | Reserves the funding and any helper outpoint atomically, then the coordinator runs the search. Before each paid GPU submission it reads the Runpod API key from Secret Manager (`qsb-runpod`; of the stack's service accounts only the coordinator's can, and the operators can too, to reconcile an unknown submission) and checks the endpoint's image and limits. A hit used as a solution must pass independent CPU verification: the PQB reference runs on the coordinator CPU and re-derives every returned hit through the canonical transaction and FindAndDelete path before selecting a full solution. A refusal holds the entire unit. The coordinator stores the unit's bounded public candidate lines and verification context on the private job record for operator review. |
-| Outside parties | Runpod receives the coordinator's API key and, for each chunk, its public search input; the GPU worker (the deployment's grinder image, by digest) returns candidate hits. Neither is trusted: any hit used as a solution must pass independent CPU verification. No vault secret, wallet material or user credential reaches Runpod. |
+| You | Choose the destination and fee rate, and a helper output from your wallet if you use one. The payout is the whole deposit plus the helper, minus the fee: there is no partial withdrawal. |
+| Browser | Saves a `-withdrawal` backup that binds that copy to this withdrawal. It can't bind older copies of your backup. |
+| SDK | Writes the exact intent to your shared journal before any paid work starts. A retry resumes the same intent. |
+| Sent to the service | The withdrawal request: destination, amount, fee, the deposit outpoint and any helper outpoint. |
+| Service | Reserves those outpoints and runs the search on Runpod. Re-checks every hit on its own CPU, then returns the public solution. |
+
+The web app always uses a helper. Through the SDK, a PQB withdrawal can leave it out: the vault is then the only input and pays the fee.
 
 ## 4. Withdraw: sign and submit
 
 | Holder | What happens |
 | --- | --- |
-| Wallet | Signs helper input 0 with SIGHASH_ALL, which fixes the destination, amount and fee. A one-input PQB withdrawal has no helper: the vault’s ECDSA signatures cover the whole transaction using SIGHASH_ALL. |
-| Wallet ↔ browser | The withdrawal PSBT goes to the wallet; the helper signature comes back. Not used for a one-input PQB withdrawal. |
-| Browser / external manager / SDK | The browser unlocks its recovery state and assembles locally. The external manager independently verifies and authorizes the public signing request, durably binding one intent and assembly before releasing material. A Config A spend would disclose 15 of 300 preimages; PQB spends disclose 17 shared-table HORS preimages, three menu signatures and one SIGHASH_ALL signature/public key or two native SIGHASH_ALL signatures. PQB seeds and private keys stay with the external manager. The SDK verifies public hits, previous outputs and exact spend, then checks the returned witness before helper signing. For a one-input PQB withdrawal the SDK also passes the manager the fields a device rebuilds the transaction from (sequence, locktime, both index sets and the three menu picks), and the manager returns the complete transaction, which the SDK checks the same way. Its local witness checks do not replace the service's Bitcoin Core consensus check. The browser saves a `-signing` backup before helper signing and drops runtime references on dialog cleanup; this is not guaranteed memory zeroization. Final signed transaction bytes are a separate signed result. The SDK journals the public solution/template before the authorization callback and returned bytes before helper signing; identical retries must return identical bytes. |
-| Crosses to the service | The signed withdrawal transaction, including the protocol's disclosed HORS preimages and, for PQB, its menu signatures and ECDSA signature/public key or two native signatures in the vault input (input 1, or input 0 when the vault is the only input), plus a bearer session token or API key. |
-| Service | Checks the exact spend (inputs, single output, amount, fee) and runs Bitcoin Core's consensus check on the signed bytes. Stores the signed bytes, including disclosed HORS preimages, in one submission intent, then POSTs to MARA exactly once. An unknown outcome goes to an operator and is never resent. |
-| Outside parties | MARA receives the signed transaction (including disclosed preimages) and optional authorization/client-code credentials for possible mining. Submission may fail or remain uncertain; acceptance is not block inclusion. The transfer completes only after inclusion is independently confirmed. |
+| Custody manager | Independently checks the transaction, destination, amount, fee and solution. Binds one assembly durably, then releases the vault authorization. |
+| SDK | Checks the solution, the exact spend and the returned authorization before the wallet signs. |
+| Browser | Does the same job locally from your backup, and saves a `-signing` backup before the wallet signs. |
+| Wallet | Signs the helper input, if there is one. |
+| Sent to the service | The signed transaction. It reveals 17 selected HORS preimages, three menu signatures, and one ECDSA signature with its public key or two native signatures. |
+| Service | Checks the exact spend, runs Bitcoin Core's consensus check on the signed bytes, stores them and sends them to MARA once. |
 
-## Secrets and credentials
+Every signature covers the whole transaction (SIGHASH_ALL), so the destination, amount and fee can't change after signing. The seed, private keys and unrevealed material stay with you.
+
+If the outcome is unknown, the service never sends the withdrawal again; an operator reconciles it. Don't sign a replacement. The withdrawal is complete once it is confirmed on chain.
+
+After signing, the web app drops its references to the decrypted material. JavaScript can't guarantee that the memory is wiped.
+
+## What your custody manager must guarantee
+
+The service can't check any of this for you:
+
+- **Recovery.** Prove that the exact vault can be recovered before you register it and before you fund it.
+- **One journal.** Every device that can use a vault must share one durable journal, and claims in it must be atomic. Never expire, overwrite or restore an earlier copy.
+- **One withdrawal per vault.** Bind the intent before paid work, the solution before disclosing anything, and the returned bytes before the wallet signs. Return the same bytes on every retry.
+- **No reuse.** Use a fresh seed for every vault, across all your wallets and deployments.
+- **Independent approval.** Verify the destination, amount and fee yourself. Don't rely on labels or hashes someone else supplied.
+
+The [SDK contract](../sdk/README.md) gives the interfaces. With external signing, the manager also backs up the policy and checks that the signers can be recovered: native 2-of-3 needs two independent signers, and an MPC provider enforces its own quorum. The seed alone can't recover them, and their keys, shares and approvals never reach QSB.
+
+## Your secrets and credentials
 
 | Item | Created by | Held by | What the service stores |
 | --- | --- | --- | --- |
-| Wallet private key | User's wallet | The wallet only | Nothing; the public key and address only |
-| Config A HORS one-time secrets, 2 rounds × 150 (existing vaults) | Browser runtime or external custody manager | Browser/worker memory and encrypted backups, or external manager storage; SDK/CLI receives only disclosed witness material | Before withdrawal: commitments only. At submission: selected 15 preimages in the signed transaction |
-| PQB 32-byte vault seed | Browser TypeScript runtime or external manager | Browser/worker memory and encrypted backups, or external manager storage; never SDK/CLI | Nothing: seed derives the HORS table, menu scalars and default ECDSA key |
-| PQB witness material and co-signature | PQB from seed, ECDSA from seed or external signers | User's device until signing | Registration includes the script, dummy table, curve-point menus and any external policy (three native keys or one MPC group key). At submission: 17 selected HORS preimages, three menu signatures, one ECDSA signature and its public key or two native signatures in the signed transaction; no seed, private co-signature key or unrevealed material |
-| Recovery passphrase | User | User | Nothing |
-| Backup files: vault, `-withdrawal`, `-signing` | Browser locally, or external manager in its own format | User's own storage | Nothing |
-| Session token (1 hour) / API key (scoped, up to 90 days) | API, after a BIP-322 sign-in | Browser or external credential provider; SDK/CLI uses it transiently | SHA-256 hash at rest; receives the bearer credential on authenticated requests |
-| Webhook signing secret | API, shown once to the owner | Owner's webhook receiver | The secret, to sign deliveries (HMAC-SHA256) |
-| MARA Slipstream credential (optional) | A project owner, as the `qsb-slipstream` secret's version | Google Secret Manager, replicated in `europe-west2` only | Read at runtime by the API's service account only. Also readable by project owners, and by anyone who can deploy code to the API or change the secret's IAM: the deploy service account can do both, and only a deploy job from `main` on the `qsb-deploy` environment can use it: one its reviewer approved, or one a repository administrator let past that rule. Sent only to MARA |
-| Runpod API key | Runpod account owner; stored by a project owner as the `qsb-runpod` secret's version | Google Secret Manager, replicated in `europe-west2` only; in memory on an operator's machine while the reconcile CLI runs | Read at runtime by the coordinator's service account only. Also readable by the operators (`operator_members`), directly, for `scripts/reconcile-submission.ts`, which uses it to read a job's status and the endpoint's health and never writes it anywhere; by project owners; and by anyone who can deploy code to the coordinator or change the secret's IAM: the deploy service account can do both, and only a deploy job from `main` on the `qsb-deploy` environment can use it: one its reviewer approved, or one a repository administrator let past that rule. Sent only to Runpod's API, as the Authorization header. Never in a job row, a log, Terraform state, the worker image or the endpoint's settings. It can do whatever its Runpod permissions allow: a full-access key, or anyone with the Runpod console login, can run GPU work outside the service's spend cap. Runpod offers restricted keys, scoped per endpoint to read-only or read/write; the deployment doesn't use one, and a separate read-only key for reconciliation isn't implemented |
-| Runpod worker job key | Runpod, for each worker | The worker's environment (`RUNPOD_AI_API_KEY`), set by Runpod | Used by the Runpod SDK in the worker only to fetch its jobs, report it is alive and return outputs to Runpod; the handler never reads it. The service never holds it. The endpoint has no container registry credential: Runpod pulls the public grinder image from GHCR |
-| Service fee key (optional) | A project owner, in Cloud KMS (`ops/service-fee-key`) | Cloud KMS HSM; not exportable | The public key only, in the API's environment. Only the named signers (users, signing in with the organisation's 2-step verification) can sign, to move the fee address's funds |
+| Wallet private key | Your wallet | The wallet only | Nothing; the public key and address only |
+| Vault seed | Browser or custody manager | Browser memory and your encrypted backups, or the manager's storage | Nothing |
+| Material a withdrawal reveals | Derived from the seed, plus any external signers | You, until you sign | The public vault record, then the signed transaction with the revealed material |
+| Recovery passphrase | You | You | Nothing |
+| Backup files: vault, `-withdrawal`, `-signing` | Browser, or the manager in its own format | Your own storage | Nothing |
+| Session token (one hour) or API key (scoped, up to 90 days) | The API, after sign-in | Browser or your credential provider | Its SHA-256 hash. The token or key itself arrives with each request |
+| Webhook signing secret | The API, shown once | Your webhook receiver | The secret, to sign deliveries |
 
-## Who can do what
+## Who you trust
 
-- **User**: the web app requires their backup, passphrase and original wallet; SDK/CLI users require their external manager and original wallet. The vault script does not bind that wallet; possession of complete recovery material can enable an outside-service spend using another controlled helper, or, for PQB, none.
-- **QSB service**: can refuse or delay a withdrawal, but not redirect it: the destination is fixed by signatures made on the user's machine.
-- **Runpod and the GPU worker**: untrusted compute on public data. Only independently CPU-verified hits can be used as solutions, and the CPU checks every returned hit. Runpod sees every search input, including each withdrawal's unsigned transaction template, and every output.
-- **Operator**: the people or groups in `operator_members`, signing in with the organisation's 2-step verification (no IAM condition of the stack checks it). They reconcile records after an unknown outcome, re-pin a withdrawal whose grinder image produced nothing to the deployment's image, and write missing script reservations. Their records access is database-wide: Firestore IAM can't limit it to some rows, so their tools, not IAM, keep them to the rows a decision needs and keep reservations unchanged. They can't sign, and their tools never resubmit.
-- **Service fee signers** (optional): the users `ops/service-fee-key` named, each with `roles/cloudkms.signer` on the key, signing in with the organisation's 2-step verification. They can sign spends of the fee address only, never of a vault. The sweep tool prints the signed transaction and broadcasts nothing.
-- **MARA**: receives fully signed transactions and optional authorization/client-code credentials; withdrawals include the disclosed HORS preimages.
-
-**Trust note.** The web app is served from the deployment, so whoever can deploy (project owners, and a deploy from `main` that the `qsb-deploy` environment's reviewer approved or a repository administrator let past, through the deploy service account) controls the code that runs in the browser and can read the MARA credential and the Runpod API key through the services that read them. The SDK and CLI run code the user installs; their external providers are trusted custody and authentication boundaries and must independently verify each exact spend.
-
-## Sources
-
-Sources: `src/lib/pqb.ts`, `src/pqb-core/provenance.json`, `server/pqb-reference.ts`, `src/lib/backup.ts`, `public/qsb/bridge.py`, `public/qsb/qsb_pipeline.py`, `src/lib/wallet.ts`, `src/mainnet/localSignature.ts`, `server/app.ts`, `server/chain.ts`, `server/scoped-keys.ts`, `server/webhooks.ts`, `terraform/variables.tf`, `terraform/compute.tf`, `terraform/data.tf`, `terraform/policies/roles.json`, `ops/github-gcp/bootstrap.py`, `server/secrets.ts`, `src/TransactionDialog.tsx`, `server/providers.ts`, `server/submit-exact.ts`, `src/App.tsx`, `server/transaction-checks.ts`, `sdk/public-runtime.ts`, `sdk/custody.ts`, `sdk/verify-pqb-witness.ts`, `sdk/agent.ts`, `sdk/signer.ts`, `sdk/client.ts`, `sdk/cli.ts`, `src/lib/service-fee.ts`, `server/service-fee.ts`, `server/service-fee-sweep.ts`, `ops/service-fee-key/key.py`, `server/runpod.ts`, `server/compute-provider.ts`, `server/search-protocol.ts`, `worker/gpu/handler.py` and [EXACT-SUBMIT.md](EXACT-SUBMIT.md). Keep this page, `key-custody.html` and `key-custody.png` in step; see "Docs" in `AGENTS.md`.
+- **The web app** runs code served by the deployment, so whoever can deploy it controls what runs in your browser.
+- **The SDK and CLI** run code you install. They don't trust the service's word: your custody manager and signers must still verify each exact spend themselves.
+- **The service** can delay you or refuse you. A deposit pays a non-standard script that ordinary relay refuses, so both deposits and withdrawals go through MARA.

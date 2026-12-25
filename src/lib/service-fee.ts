@@ -8,7 +8,7 @@ import { sats } from "./model";
 /**
  * The optional service fee: a fixed USD amount, paid in BTC as a second output of the vault's
  * deposit when the user opts in. The service doesn't require it. It's paid to a P2WPKH address
- * whose key is a Cloud KMS secp256k1 key (docs/KEY-CUSTODY.md).
+ * whose key is a Cloud KMS secp256k1 key (docs/operator/KEY-CUSTODY.md).
  */
 export const SERVICE_FEE_USD = 200;
 /** Where the server reads the BTC/USD spot price. */

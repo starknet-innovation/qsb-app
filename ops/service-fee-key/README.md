@@ -1,6 +1,6 @@
 # Service fee key
 
-The optional USD 200 service fee ([docs/API.md](../../docs/API.md#service-fee)) is paid to the P2WPKH address of a Cloud KMS key. A project owner creates that key once with `key.py`. The app stack only reads its public key and checks who may sign with it ([terraform/README.md](../../terraform/README.md#service-fee-key)).
+The optional USD 200 service fee ([docs/operator/API.md](../../docs/operator/API.md#service-fee)) is paid to the P2WPKH address of a Cloud KMS key. A project owner creates that key once with `key.py`. The app stack only reads its public key and checks who may sign with it ([terraform/README.md](../../terraform/README.md#service-fee-key)).
 
 The key:
 
@@ -26,7 +26,7 @@ Then set `service_fee_signers` in the app tfvars to exactly the same members, an
 
 ## Use it
 
-Signers move what the fee address received with the operator sweep ([runbook](../../docs/OPERATIONAL-RUNBOOK.md#service-fee)). It signs one digest per input with `asymmetricSign` and broadcasts nothing.
+Signers move what the fee address received with the operator sweep ([runbook](../../docs/operator/OPERATIONAL-RUNBOOK.md#service-fee)). It signs one digest per input with `asymmetricSign` and broadcasts nothing.
 
 ## Checks
 

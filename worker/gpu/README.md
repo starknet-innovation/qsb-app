@@ -68,7 +68,7 @@ under that tag, attests its build provenance by that digest, and prints
 the image reference `ghcr.io/starknet-innovation/qsb-app-grinder@sha256:...`, the pqb commit and
 both resolved base images in the job summary. A deployment sets the reference as `grinder_image`
 (`QSB_GRINDER_IMAGE`) and the commit as `grinder_commit` (`QSB_GRINDER_COMMIT`). An operator
-[dispatches publication from `main`](../../docs/GRINDER.md#worker-image) with
+[dispatches publication from `main`](../../docs/operator/GRINDER.md#worker-image) with
 `legal_clearance_confirmed=true` after legal review clears redistribution. Pull requests
 that change this directory, the provenance pin or the publication workflow run the same
 build without pushing it.
@@ -109,7 +109,7 @@ Before it asks Runpod for a job, a worker:
 If either fails the process exits, so the worker never takes a job. This runs once per cold
 start, outside any job's execution time. Runpod bills worker start-up and idle seconds apart from
 job execution time; the endpoint's initialization and idle timeouts bound them
-([GPU capacity and spend](../../docs/OPERATIONAL-RUNBOOK.md#gpu-capacity-and-spend)).
+([GPU capacity and spend](../../docs/operator/OPERATIONAL-RUNBOOK.md#gpu-capacity-and-spend)).
 
 ## Job input
 
