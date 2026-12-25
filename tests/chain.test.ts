@@ -308,7 +308,19 @@ describe("chain provider requests", () => {
         const refuses: Answer = () => new Response("", { status });
         for (const { chain } of [providers(slow, refuses), providers(refuses, slow)]) {
           const checked = chain.assertNetwork();
-          await vi.advanceTimersByTimeAsync(9000);
+          await vi.advanceTimersByTimeAsync(4000);
+          await expect(checked).resolves.toBeUndefined();
+        }
+      });
+
+      it("still gets an answer from a slow provider while the other one hangs, whichever is asked first", async () => {
+        const slow: Answer = (_path, signal) => new Promise((resolve, reject) => {
+          setTimeout(() => resolve(new Response(genesis)), 4000);
+          signal.addEventListener("abort", () => reject(signal.reason));
+        });
+        for (const [{ chain }, ms] of [[providers(slow, hangs), 4000], [providers(hangs, slow), 7000]] as const) {
+          const checked = chain.assertNetwork();
+          await vi.advanceTimersByTimeAsync(ms);
           await expect(checked).resolves.toBeUndefined();
         }
       });
@@ -319,6 +331,18 @@ describe("chain provider requests", () => {
         await vi.advanceTimersByTimeAsync(15000);
         await checked;
         expect(requests).toHaveLength(2);
+        expect(vi.getTimerCount()).toBe(0);
+      });
+
+      it("ends the other request once one answers, and doesn't log that as a failure", async () => {
+        let hanging: AbortSignal | undefined;
+        const { chain } = providers((path, signal) => { hanging = signal; return hangs(path, signal); }, healthy);
+        const checked = chain.assertNetwork();
+        await vi.advanceTimersByTimeAsync(3000);
+        await checked;
+        expect(hanging?.aborted).toBe(true);
+        expect(console.warn).not.toHaveBeenCalled();
+        expect(vi.getTimerCount()).toBe(0);
       });
 
       it("leaves time to ask a rate-limited first one again", async () => {
@@ -350,18 +374,6 @@ describe("chain provider requests", () => {
       expect(requests).toEqual([
         "first /block-height/0", "second /block-height/0", "first /block-height/0", `first /tx/${id}/status`,
       ]);
-    });
-
-    it("waits for the longer of two Retry-After values", async () => {
-      vi.useFakeTimers();
-      const after = (seconds: string): Answer => () => new Response("", { status: 429, headers: { "retry-after": seconds } });
-      const { chain, requests } = providers(after("4"), after("2"));
-      const checked = expect(chain.assertNetwork()).rejects.toMatchObject({ code: "chain_unavailable" });
-      await vi.advanceTimersByTimeAsync(3999);
-      expect(requests).toHaveLength(2);
-      await vi.advanceTimersByTimeAsync(11001);
-      await checked;
-      expect(requests.length).toBeGreaterThan(2);
     });
 
     it("only asks the rate-limited one again, and logs no transaction", async () => {
