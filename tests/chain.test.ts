@@ -300,6 +300,27 @@ describe("chain provider requests", () => {
         expect(requests).toEqual(["first /block-height/0", "second /block-height/0"]);
       });
 
+      it.each([429, 500])("still gets an answer from a slow provider while the other one refuses (%i)", async (status) => {
+        const slow: Answer = (_path, signal) => new Promise((resolve, reject) => {
+          setTimeout(() => resolve(new Response(genesis)), 4000);
+          signal.addEventListener("abort", () => reject(signal.reason));
+        });
+        const refuses: Answer = () => new Response("", { status });
+        for (const { chain } of [providers(slow, refuses), providers(refuses, slow)]) {
+          const checked = chain.assertNetwork();
+          await vi.advanceTimersByTimeAsync(9000);
+          await expect(checked).resolves.toBeUndefined();
+        }
+      });
+
+      it("fails after 15 seconds when both hang", async () => {
+        const { chain, requests } = providers(hangs, hangs);
+        const checked = expect(chain.assertNetwork()).rejects.toThrow("timed out");
+        await vi.advanceTimersByTimeAsync(15000);
+        await checked;
+        expect(requests).toHaveLength(2);
+      });
+
       it("leaves time to ask a rate-limited first one again", async () => {
         let limited = true;
         const { chain, requests } = providers(() => {

@@ -90,26 +90,28 @@ export class Esplora {
   }
   /**
    * One lookup. A provider that fails, refuses or serves another network is followed by the next
-   * one; if none answers, those that answered 429 are asked again, up to twice. An unknown
-   * transaction is an answer. Lookups that belong together can get different providers' views, like
-   * one provider's view changing between them. `signal` can end the lookup sooner than its own 15 seconds, which cover every request and wait.
+   * one; if none answers, those that answered 429 are asked again, up to twice, and then those cut
+   * off to leave time for another, once, with all the time left. An unknown transaction is an answer. Lookups that belong together can get different providers' views, like
+   * one provider's view changing between them. `signal` can end the lookup sooner than its own 15
+   * seconds, which cover every request and wait.
    */
   private async read(path: string, signal?: AbortSignal) {
     const timeout = AbortSignal.timeout(15000);
     const ended = signal ? AbortSignal.any([timeout, signal]) : timeout;
     let asked = this.providers.map((_, i) => (this.current + i) % this.providers.length);
+    const slow = new Set<number>();
     for (let retry = 0; ; retry++) {
       const limited: number[] = [];
+      const cutOff: number[] = [];
       let longest = 0;
       let failure: unknown;
       for (const [position, index] of asked.entries()) {
         const provider = this.providers[index]!;
         const last = position === asked.length - 1 && !limited.length;
+        const cap = last || slow.has(index) ? undefined : AbortSignal.timeout(FAILOVER_AFTER_MS);
         this.current = index;
         try {
-          return await this.ask(
-            provider, path, last ? ended : AbortSignal.any([ended, AbortSignal.timeout(FAILOVER_AFTER_MS)]),
-          );
+          return await this.ask(provider, path, cap ? AbortSignal.any([ended, cap]) : ended);
         } catch (error) {
           if (error instanceof ChainNotFound) throw error;
           this.current = (index + 1) % this.providers.length;
@@ -120,16 +122,21 @@ export class Esplora {
           // A failure that can pass is the one to report: callers retry it.
           if (failure === undefined || (failure instanceof ChainError && failure.code !== "chain_unavailable")) failure = error;
           if (ended.aborted) throw failure;
+          if (cap?.aborted) {
+            slow.add(index);
+            cutOff.push(index);
+            continue;
+          }
           const wait = refusal?.status === 429 ? rateLimitWait(refusal, retry) : undefined;
           if (wait === undefined) continue;
           limited.push(index);
           longest = Math.max(longest, wait);
         }
       }
-      if (!limited.length) throw failure;
+      asked = [...limited, ...cutOff];
+      if (!asked.length) throw failure;
       await pause(longest, ended);
       if (ended.aborted) throw failure;
-      asked = limited;
     }
   }
   /** One provider's answer to `path`, once it is known to serve this network. */
