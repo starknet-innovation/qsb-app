@@ -66,7 +66,9 @@ Fireblocks publishes PQB under the MIT licence, with a command-line tool, a Type
 
 ## Support and terms
 
-We have not published support hours, response times, a security contact or service terms. Agree these with us in writing before any pilot. The published SDK release is MIT-licensed; the rest of this repository [has no project licence yet](../README.md#licensing-and-provenance).
+We have not published a support contact, response times or service terms. Agree these with us in writing before any pilot. The SDK and its examples are MIT-licensed; the rest of this repository [has no project licence yet](../README.md#licensing-and-provenance).
+
+Report vulnerabilities privately, as described in [Security](../SECURITY.md).
 
 Never put a seed, backup, passphrase or credential in a GitHub issue.
 
