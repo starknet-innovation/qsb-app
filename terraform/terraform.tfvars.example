@@ -35,7 +35,7 @@ api_keys_enabled = false
 # service_fee_enabled = true
 # service_fee_signers = ["user:signer@example.org"]
 
-# Optional partner-phase per-owner limits, all off by default (docs/OPERATIONAL-RUNBOOK.md#per-owner-limits).
+# Optional partner-phase per-owner limits, all off by default (docs/operator/OPERATIONAL-RUNBOOK.md#per-owner-limits).
 # owner_allowlist       = ["<partner address, exactly as it signs in>"]
 # owner_max_active_jobs = 2
 # owner_max_gpu_seconds = 26880

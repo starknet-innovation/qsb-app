@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <!--
-  Source of docs/key-custody.png; docs/KEY-CUSTODY.md is its text equivalent, so keep the two in step.
+  Source of docs/key-custody.png; docs/KEY-CUSTODY.md (clients) and
+  docs/operator/KEY-CUSTODY.md (operator credentials, existing Config A vaults) are its text equivalent, so keep them in step.
   After editing, re-render from the repository root:
     npx playwright screenshot --device "Desktop Chrome HiDPI" --viewport-size 1800,1000 --full-page docs/key-custody.html docs/key-custody.png
   (run `npx playwright install chromium` once first).
@@ -290,7 +291,7 @@
       <div><b>User</b><span>Web app: backup, passphrase and original wallet. SDK/CLI: external manager, durable journal and original wallet. The script does not bind that wallet; complete recovery material can enable an outside-service spend with another controlled helper, or for PQB none.</span></div>
       <div><b>QSB service</b><span>Can refuse or delay a withdrawal, but not redirect it: the destination is fixed by signatures made on the user's machine.</span></div>
       <div><b>Runpod and the GPU worker</b><span>Untrusted compute on public data. Runpod sees every search input, including the unsigned transaction template, and every output. Only independently CPU-verified hits can be used as solutions, and the CPU checks every returned hit.</span></div>
-      <div><b>Operator</b><span>The named operators, signing in with the organisation's 2-step verification. They reconcile records after an unknown outcome, re-pin a withdrawal whose grinder image produced nothing to the deployment's image, and write missing script reservations. They can't sign, and their tools never resubmit.</span></div>
+      <div><b>Operator</b><span>The named operators, signing in with the organisation's 2-step verification. They reconcile records after an unknown outcome, re-pin a withdrawal whose grinder image produced nothing to the deployment's image, raise the GPU cap of a withdrawal paused at it, and write missing script reservations. They can't sign, and their tools never resubmit.</span></div>
       <div><b>Fee signers</b><span>Optional. The users the fee key's IAM names, signing in with the organisation's 2-step verification. They sign spends of the fee address only, never of a vault; the sweep tool broadcasts nothing.</span></div>
       <div><b>MARA</b><span>Receives fully signed transactions and optional authorization/client-code credentials; withdrawals include the disclosed HORS preimages.</span></div>
     </div>
@@ -300,7 +301,7 @@
 
 <footer>
   <span>Source: starknet-innovation/qsb-app, main. Mainnet operations are off by default.</span>
-  <span>Key sources: src/lib/pqb.ts · server/pqb-reference.ts · src/lib/backup.ts · public/qsb/bridge.py · server/app.ts · docs/EXACT-SUBMIT.md · full list in docs/KEY-CUSTODY.md</span>
+  <span>Key sources: src/lib/pqb.ts · server/pqb-reference.ts · src/lib/backup.ts · public/qsb/bridge.py · server/app.ts · docs/operator/EXACT-SUBMIT.md · full list in docs/operator/KEY-CUSTODY.md</span>
 </footer>
 
 </body>

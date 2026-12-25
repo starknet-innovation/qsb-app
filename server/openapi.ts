@@ -1,6 +1,7 @@
 import { pqbHitsSchema } from "../src/lib/pqb";
 import { z } from "zod";
 import packageJson from "../package.json";
+import recordedExamples from "../docs/api/examples.json";
 import {
   API_ERROR_CODES,
   apiErrorCodes,
@@ -76,7 +77,7 @@ import {
 // otherwise describe what the handler returns; handlers don't parse those.
 
 /** Ids (components) and descriptions for the document. Local, so nothing leaks into zod's global registry. */
-const docs = z.registry<{ id?: string; description?: string }>();
+const docs = z.registry<{ id?: string; description?: string; examples?: unknown[] }>();
 const describe = <T extends z.ZodType>(schema: T, description: string): T => {
   docs.add(schema, { description });
   return schema;
@@ -149,7 +150,7 @@ const apiErrorCode = component(
     ...API_ERROR_CODES.map((code) => `- \`${code}\`: ${apiErrorCodes[code]}`),
   ].join("\n"),
 );
-component(
+const errorResponse = component(
   "ErrorResponse",
   z.object({
     error: describe(z.string(), "A human-readable message. Don't parse it."),
@@ -172,6 +173,10 @@ component(
   }),
   "Every JSON error response.",
 );
+docs.add(errorResponse, {
+  ...docs.get(errorResponse),
+  examples: [{ error: "Vault not found", code: "vault_not_found" }],
+});
 
 // Described responses.
 
@@ -283,6 +288,8 @@ const jobFields = {
     })
     .optional(),
 };
+/** The documented fields of a job record. */
+export const stableJobFields = Object.keys(jobFields);
 type _JobFields = Assert<
   Same<
     z.infer<z.ZodObject<typeof jobFields>>,
@@ -1373,6 +1380,25 @@ export function routeErrors(route: ApiRoute): Errors {
   );
 }
 
+/** One recorded exchange per route: tests/openapi-examples.test.ts drives createApp and checks the file. */
+export type ApiExamples = Record<
+  string,
+  {
+    params?: Record<string, string>;
+    query?: Record<string, string>;
+    request?: unknown;
+    responses: Record<string, unknown>;
+  }
+>;
+const examples: ApiExamples = recordedExamples;
+/** Long hex and public-state strings are cut in examples, ending in `…`: a PQB vault's alone is 43 KB. */
+export const shortenExample = (value: unknown): unknown =>
+  JSON.parse(JSON.stringify(value), (_, item) =>
+    typeof item === "string" && /^[0-9a-f]{129,}$|^\{"/.test(item) && item.length > 128
+      ? `${item.slice(0, 64)}…`
+      : item,
+  );
+
 const pascal = (name: string) => name[0].toUpperCase() + name.slice(1);
 const ref = (id: string) => ({ $ref: `#/components/schemas/${id}` });
 /** The component id for a route's schema, registering one when it has none. */
@@ -1507,12 +1533,15 @@ const parameter = (
   where: "path" | "query" | "header",
   required: boolean,
   schema: z.ZodType,
+  example?: string,
 ) => {
   const { description, ...json } = strip(
     z.toJSONSchema(schema, { ...jsonSchemaParams, io: "input" }),
   );
-  return { name, in: where, required, description, schema: json };
+  return { name, in: where, required, description, schema: json, ...exampleOf(example) };
 };
+
+const exampleOf = (example: unknown) => (example === undefined ? {} : { example });
 
 const securityOf = (auth: ReturnType<typeof routeAuth>) =>
   auth.kind === "none"
@@ -1527,6 +1556,7 @@ const securityOf = (auth: ReturnType<typeof routeAuth>) =>
 function operation(route: ApiRoute) {
   const responses: Record<string, unknown> = {};
   const keyed = acceptsIdempotencyKey(route);
+  const example = examples[route.operationId];
   for (const [status, response] of Object.entries(route.responses))
     responses[status] = {
       description: response.description,
@@ -1542,17 +1572,20 @@ function operation(route: ApiRoute) {
           }
         : {}),
       content: {
-        "application/json": { schema: ref(schemaIds.get(response.schema)!) },
+        "application/json": {
+          schema: ref(schemaIds.get(response.schema)!),
+          ...exampleOf(example?.responses[status]),
+        },
       },
     };
   const parameters = [
     ...Object.entries(route.params ?? {}).map(([name, schema]) =>
-      parameter(name, "path", true, schema),
+      parameter(name, "path", true, schema, example?.params?.[name]),
     ),
     ...Object.entries(route.query ?? {}).map(([name, schema]) =>
-      parameter(name, "query", false, schema),
+      parameter(name, "query", false, schema, example?.query?.[name]),
     ),
-    ...(keyed ? [parameter("Idempotency-Key", "header", false, idempotencyKey)] : []),
+    ...(keyed ? [parameter("Idempotency-Key", "header", false, idempotencyKey, "attempt-2026-01-15-0001")] : []),
   ];
   const errors = routeErrors(route);
   const statuses = Object.keys(errors).map(Number) as ErrorStatus[];
@@ -1585,7 +1618,10 @@ function operation(route: ApiRoute) {
           requestBody: {
             required: !route.bodyOptional,
             content: {
-              "application/json": { schema: ref(schemaIds.get(route.body)!) },
+              "application/json": {
+                schema: ref(schemaIds.get(route.body)!),
+                ...exampleOf(example?.request),
+              },
             },
           },
         }
@@ -1620,6 +1656,8 @@ export function openApiDocument() {
         "",
         "Every error is JSON with an `error` message and a stable `code` (`ApiErrorCode`). A route that doesn't exist returns a plain-text 404.",
         "",
+        "Examples are exchanges recorded from the server in a test, with a stand-in chain, miner and search. Their identifiers, addresses, transactions and tokens are placeholders: never pay an address shown here. Hex and public-state strings that end in `…` are cut; send and expect the full value. A job example shows only the stable fields.",
+        "",
         "Generated by `npm run openapi` from `server/openapi.ts` and the zod schemas the handlers parse. Don't edit it by hand.",
       ].join("\n"),
     },
@@ -1638,7 +1676,7 @@ export function openApiDocument() {
             "",
             "Verify the raw body before parsing it: `QSB-Signature` is `t=<unix seconds>,v1=<hex>`, where `v1` is HMAC-SHA256 with the webhook's secret over `<t>.<raw body>`. Refuse a stale `t`.",
             "",
-            `Answer any 2xx within ${REQUEST_TIMEOUT_MS / 1000} seconds; the body is ignored and redirects aren't followed. After a failed round the webhook waits ${RETRY_DELAYS_MS.map((ms) => (ms < 3600e3 ? `${ms / 60e3} min` : `${ms / 3600e3} h`)).join(", ")} between tries. An event is dropped after ${MAX_ATTEMPTS} failed attempts, and a webhook that fails ${FAILING_AFTER} rounds in a row is marked \`failing\`.`,
+            `Answer any 2xx within 1 second. Slower answers can time out, and no request waits longer than ${REQUEST_TIMEOUT_MS / 1000} seconds. The body is ignored and redirects aren't followed. After a failed round the webhook waits ${RETRY_DELAYS_MS.map((ms) => (ms < 3600e3 ? `${ms / 60e3} min` : `${ms / 3600e3} h`)).join(", ")} between tries. An event is dropped after ${MAX_ATTEMPTS} failed attempts, and a webhook that fails ${FAILING_AFTER} rounds in a row is marked \`failing\`.`,
           ].join("\n"),
           parameters: [
             {
@@ -1658,7 +1696,14 @@ export function openApiDocument() {
           ],
           requestBody: {
             required: true,
-            content: { "application/json": { schema: ref("OwnerEvent") } },
+            content: {
+              "application/json": {
+                schema: ref("OwnerEvent"),
+                ...exampleOf(
+                  (examples.listEvents?.responses[200] as { events: OwnerEvent[] } | undefined)?.events[0],
+                ),
+              },
+            },
           },
           responses: {
             "2XX": { description: "Received. The body is ignored." },

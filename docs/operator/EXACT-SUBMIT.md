@@ -16,7 +16,7 @@ The API service's request timeout is 120 seconds, to budget the chain reads, the
 
 ## Native verification
 
-See [consensus build and rules](../consensus/README.md). The deployment build packages the Core 27.2 consensus library and a thin linux/amd64 native wrapper into the runtime image, after running signed mutation tests in a network-disabled container of the image's own base (`server/Dockerfile`). Missing or failing binaries refuse the transaction before any intent or miner call. The wrapper uses no node and no wallet material.
+See [consensus build and rules](../../consensus/README.md). The deployment build packages the Core 27.2 consensus library and a thin linux/amd64 native wrapper into the runtime image, after running signed mutation tests in a network-disabled container of the image's own base (`server/Dockerfile`). Missing or failing binaries refuse the transaction before any intent or miner call. The wrapper uses no node and no wallet material.
 
 This is script-consensus verification with the activated flags, not a block validator or relay-policy checker. The exact-spend check supplies the bounded one- or two-input, one-output layout, balanced amounts and fee, and the QSB locktime range; chain reads supply confirmed unspent outputs. Core must be reassessed if another script soft fork activates.
 
@@ -28,4 +28,4 @@ An Esplora response is chain-provider evidence, not an independently operated fu
 
 ## Miner transport
 
-The transport follows [MARA's OpenAPI](https://slipstream.mara.com/docs/openapi.json). Runtime authorization, if configured, stays confined to the exact MARA origin. The optional credential is the `qsb-slipstream` Secret Manager secret: at runtime only the API's service account can read it, but anyone who can deploy runtime code can too. See "MARA Slipstream credential" in [`terraform/README.md`](../terraform/README.md#mara-slipstream-credential).
+The transport follows [MARA's OpenAPI](https://slipstream.mara.com/docs/openapi.json). Runtime authorization, if configured, stays confined to the exact MARA origin. The optional credential is the `qsb-slipstream` Secret Manager secret: at runtime only the API's service account can read it, but anyone who can deploy runtime code can too. See "MARA Slipstream credential" in [`terraform/README.md`](../../terraform/README.md#mara-slipstream-credential).

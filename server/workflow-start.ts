@@ -83,7 +83,7 @@ export async function startWithdrawalWorkflow(
     // Conflict, which the caller may retry, rather than report a start that may never happen. So does
     // a claim released again before this request could write its own. After START_SETTLE_MS it is a
     // start whose outcome was unknown, or whose name couldn't be recorded: the request fails, so an
-    // operator checks the workflow's executions (docs/OPERATIONAL-RUNBOOK.md, "Reconcile a workflow
+    // operator checks the workflow's executions (docs/operator/OPERATIONAL-RUNBOOK.md, "Reconcile a workflow
     // start").
     const requested = Date.parse(String(found?.requestedAt));
     if (found && !(Date.now() - requested < START_SETTLE_MS)) {

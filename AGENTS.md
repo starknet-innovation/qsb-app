@@ -34,7 +34,7 @@ These are the funds-safety invariants:
 ## Reviews and merges
 
 - **Review before opening.** Before opening a PR, have a new subagent review the whole diff against `main` from scratch. Give it the diff and this file, not the session's reasoning. It checks the diff for correctness and against every rule in this file. Fix what it finds and review again with another new subagent until one finds nothing, then open the PR.
-- **Docs.** Every PR updates the docs its change affects, in the same PR: the README files and `docs/`. If it changes who holds a key, passphrase or credential, or what the service receives, update `docs/KEY-CUSTODY.md`, edit `docs/key-custody.html` to match, and re-render `docs/key-custody.png` with the command at the top of that file. If you can't run a browser, still update the text and say in the PR description that the diagram is out of date.
+- **Docs.** Every PR updates the docs its change affects, in the same PR: the README files and `docs/`. If it changes who holds a key, passphrase or credential, or what the service receives, update `docs/KEY-CUSTODY.md` (what a client holds) or `docs/operator/KEY-CUSTODY.md` (what the operator holds), edit `docs/key-custody.html` to match, and re-render `docs/key-custody.png` with the command at the top of that file. If you can't run a browser, still update the text and say in the PR description that the diagram is out of date.
 - **Merging.** A PR is merged, closing its issue if it has one, only when all of these hold:
   - the reviews on the PR find zero defects;
   - if it closes an issue, every acceptance item in that issue is met;
