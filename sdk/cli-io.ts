@@ -145,6 +145,23 @@ async function readBounded(target: string, file: string): Promise<Buffer> {
 export async function readTextFile(io: CliIo, file: string): Promise<string> {
   return (await readBounded(resolveIn(io, file), file)).toString("utf8");
 }
+/**
+ * A file's complete lines, streamed: a grinder's hits file has no useful size limit. A last line without
+ * a newline is left out, since a copy made while the grinder writes can end inside one.
+ */
+export async function* readLines(io: CliIo, file: string): AsyncIterable<string> {
+  const handle = await open(resolveIn(io, file), "r", PRIVATE);
+  try {
+    let rest = "";
+    for await (const chunk of handle.createReadStream({ encoding: "utf8", autoClose: false })) {
+      const lines = (rest + chunk).split("\n");
+      rest = lines.pop()!;
+      yield* lines;
+    }
+  } finally {
+    await handle.close();
+  }
+}
 /** A PSBT file as base64: base64 text, or binary starting with the PSBT magic bytes. */
 export async function readPsbtFile(io: CliIo, file: string): Promise<string> {
   const bytes = await readBounded(resolveIn(io, file), file);

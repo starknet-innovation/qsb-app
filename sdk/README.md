@@ -134,6 +134,10 @@ You don't need to know whether the first request arrived. The service either has
 
 **`withdrawals.submit` got no answer** (`submission_uncertain`). Never submit again. Check `withdrawals.status`.
 
+## Without the hosted service
+
+`QsbExit` and the `qsb exit` commands finish a PQB withdrawal with no API, sign-in or network call: you run the GPU search and send the signed transaction to a miner. It takes the same `custody`, `authorizations` and `signer`, resumes the journal's intent, and claims the same assembly key, so a vault still authorizes one transaction whichever route finishes it. Steps, costs and what is tested: [Withdraw without the hosted service](https://github.com/starknet-innovation/qsb-app/blob/main/docs/EXIT-ROUTE.md).
+
 ## CLI and agent protocol
 
 The CLI uses a caller-owned executable via `--agent /absolute/path/to/adapter` or `QSB_AGENT`. It spawns it without a shell or arguments, sends one JSON request on stdin, and reads one JSON response on stdout. The adapter should communicate with your wallet, secret manager and durable store. QSB ships no secret-holding agent implementation.

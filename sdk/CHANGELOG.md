@@ -9,6 +9,7 @@ Changes to `@starknet-innovation/qsb-sdk` and the `qsb` CLI. Releases are GitHub
 - `withdrawals.cancel(vaultId)` and `qsb withdraw cancel` release a saved intent the service has no withdrawal for, so another can be created with a new fee or solver release. It is safe when the outcome of `create` is unknown. It needs a service with `POST /jobs/:id/cancel`.
 - `withdrawals.feeStatus(jobId)` and `qsb withdraw fee` compare a withdrawal's fixed fee rate with the miner's minimum.
 - `QsbError` with stable codes (`qsbErrorCodes`) for fee, resume, cancel and submission outcomes.
+- `QsbExit` and `qsb exit start|problem|hits|restart|assemble` finish a PQB withdrawal without the hosted service, on your own GPU and miner connection ([guide](https://github.com/starknet-innovation/qsb-app/blob/main/docs/EXIT-ROUTE.md)). Its error codes start with `exit_`.
 
 ### Changed
 
