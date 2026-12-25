@@ -267,8 +267,12 @@ describe("POST /api/vaults registers each script once on the deployment", () => 
     const vault = vaultFor(owners[0], script());
     expect(await f.register(vault)).toMatchObject({ status: 503, body: { code: "chain_unavailable" } });
     expect(f.rows()).toEqual({ vaults: [], reservations: [] });
-    // The network check's request got the deadline's signal too, not only the script's.
-    expect(f.signals.get("/block-height/0")?.aborted).toBe(true);
+    // The deadline ends the network check too, not only the script's read.
+    const slow = await fixture(new MemoryStore(), { scriptLookupMs: 100 });
+    slow.latency.ms = 200;
+    expect(await slow.register(vaultFor(owners[0], script()))).toMatchObject({ status: 503, body: { code: "chain_unavailable" } });
+    expect(slow.signals.get("/block-height/0")?.aborted).toBe(true);
+    expect(slow.lookups).toEqual([]);
     // Slow but inside the deadline: registered.
     f.latency.ms = 20;
     expect((await f.register(vault)).status).toBe(201);
