@@ -347,7 +347,9 @@ it("reports a deposit refused because another vault holds the script as final, a
     expect(error.message).not.toContain("isn't confirmed");
     // The pending deposit is dropped: nothing for this vault can be resent, and the server's own
     // resend gets the same final answer.
+    expect(error).toMatchObject({ code: "deposit_refused" });
     await expect(v.client.deposits.resubmit(v.vault.id)).rejects.toThrow("refused to resend the deposit (vault_script_registered)");
+    await expect(v.client.deposits.resubmit(v.vault.id)).rejects.toMatchObject({ code: "deposit_refused" });
     // And a new deposit is refused before anything is signed.
     expect((await v.client.vaults.list()).noDeposit).toEqual([v.vault.id]);
     await expect(

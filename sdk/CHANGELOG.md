@@ -12,7 +12,7 @@ Changes to `@starknet-innovation/qsb-sdk` and the `qsb` CLI. Releases are GitHub
 
 ### Changed
 
-- **Breaking for authorization stores that check key shapes:** cancelling and replacing an intent uses new keys, `qsb-intent:mainnet:<scriptHash>:cancelled`, then `…:1`, `…:1:cancelled` and so on. The assembly key is unchanged: a vault still authorizes one transaction.
+- **Breaking for authorization stores that check key shapes:** cancelling and replacing an intent uses new keys, `qsb-intent:mainnet:<scriptHash>:cancelled`, then `…:1`, `…:1:cancelled` and so on. The assembly key is unchanged: a vault still authorizes one transaction. Upgrade every process that shares the store before cancelling: an older SDK refuses a replaced intent.
 - `withdrawals.create` with the vault id alone returns a withdrawal the service already has, even if the fee minimum or solver release has changed since.
 - `withdrawals.submit` checks the miner's minimum again after approval.
 

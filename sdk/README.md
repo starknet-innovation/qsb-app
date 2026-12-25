@@ -110,7 +110,7 @@ The SDK throws a `QsbError` for each state below. Branch on its `code`, not its 
 
 - `fee_below_minimum`: the miner's minimum rose above the intent's fee. Wait, or replace the intent.
 - `withdrawal_solver_changed`: the service moved to another solver release. Replace the intent.
-- `withdrawal_unconfirmed` again, whose `cause` is an `ApiRequestError` with code `input_spent`: an input was spent elsewhere. If it was the helper output, replace the intent with another helper.
+- `withdrawal_unconfirmed` again, whose `cause` is an `ApiRequestError` with code `input_spent`: an input was spent elsewhere. If it was the helper output, replace the intent with another helper. The same goes for a `state_conflict` that persists: another withdrawal may have reserved the helper.
 
 **Replacing an intent.** Cancel it, then create another:
 

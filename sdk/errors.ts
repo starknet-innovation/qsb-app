@@ -7,7 +7,9 @@ export const qsbErrorCodes = {
     "The fee rate is below the miner's current minimum. Nothing was sent. A saved intent or a signed withdrawal stays valid: try again when the minimum falls.",
   miner_quote_unavailable: "The miner's minimum fee rate couldn't be read. Nothing was sent. Try again shortly.",
   refused_by_service:
-    "The service refused this request and wrote nothing. A saved intent stays valid; resume it once the reason is resolved.",
+    "The service refused this request and wrote nothing. A saved withdrawal intent or signed deposit stays valid: resume or resend it unchanged once the reason is resolved.",
+  deposit_refused:
+    "This vault takes no deposit. Don't resend this one or sign another for it. If it was sent before, it may still confirm, so keep the vault's backup.",
   withdrawal_intent_exists:
     "The vault has a saved intent with other terms. Resume it with the vault id alone, or cancel it before creating another.",
   withdrawal_intent_elsewhere:

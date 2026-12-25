@@ -133,6 +133,11 @@ describe("a withdrawal request the service did receive", () => {
     expect(`JOB#${(await s.resume()).job.id}`).toBe(row.sk);
     vi.stubEnv("SOLVER_RELEASE_ID", "");
     expect(`JOB#${(await s.resume()).job.id}`).toBe(row.sk);
+    // Naming a release compares it with the withdrawal's own, not with the one served now.
+    const named = (solverReleaseId: string) => s.client.withdrawals.create({ vaultId: s.vault.id, solverReleaseId, costAccepted: true });
+    vi.stubEnv("SOLVER_RELEASE_ID", retiredFixture.id);
+    await code(named(retiredFixture.id), "withdrawal_exists");
+    expect(`JOB#${(await named(servedFixture.id)).job.id}`).toBe(row.sk);
     expect(await s.jobs()).toHaveLength(1);
   }, 60000);
 

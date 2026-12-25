@@ -68,7 +68,7 @@ import { fundResubmitRequest, fundSubmitRequest, submitRequest } from "../server
 import type { Wallet } from "../src/lib/wallet";
 
 import { apiBase, isLoopback, signerWallet, type Signer } from "./signer";
-import { QsbError } from "./errors";
+import { QsbError, type QsbErrorCode } from "./errors";
 
 export { ApiRequestError };
 export type { CoordinatorSignedResult as SignedWithdrawal };
@@ -210,12 +210,12 @@ function ownerRefusal(error: unknown): error is ApiRequestError {
   return error instanceof ApiRequestError && error.code !== undefined && ownerRefusals[error.code] === error.status;
 }
 /** A final refusal of this request: nothing was written, reserved or sent by it. */
-function refused(error: ApiRequestError, what: string, next = ""): Error {
+function refused(error: ApiRequestError, what: string, next = "", code: QsbErrorCode = "refused_by_service"): Error {
   const reason =
     error.code === "owner_limits_invalid"
       ? "the deployment's per-owner limits are misconfigured; contact the operator"
       : error.message.replace(/\.$/, "");
-  return new QsbError("refused_by_service", `The deployment refused ${what} (${error.code}): ${reason}. Nothing was written or sent by this request.${next}`, {
+  return new QsbError(code, `The deployment refused ${what} (${error.code}): ${reason}. Nothing was written or sent by this request.${next}`, {
     cause: error,
   });
 }
@@ -762,6 +762,7 @@ export class QsbClient {
           error,
           "the deposit",
           " Don't resend this deposit or sign another for this vault. If it was sent before, it may still confirm: deposits.status shows it once it's mined, so keep this vault's backup.",
+          "deposit_refused",
         );
       }
       throw unconfirmed(error instanceof Error ? ` ${error.message}` : "");
@@ -788,6 +789,7 @@ export class QsbClient {
           error,
           "to resend the deposit",
           " Don't resend it or sign another deposit for this vault. If it was sent before, it may still confirm: deposits.status shows it once it's mined, so keep this vault's backup.",
+          "deposit_refused",
         );
       throw ownerRefusal(error) ? refused(error, "to resend the deposit", " Resend it once allowed; don't sign another.") : error;
     }
@@ -829,7 +831,7 @@ export class QsbClient {
       throw new Error("The deployment serves a different vault protocol. Nothing was created.");
     if (!created && !config.solverReleaseId)
       throw new Error("The deployment serves no solver right now. Nothing was created.");
-    if (input.solverReleaseId !== undefined && input.solverReleaseId !== config.solverReleaseId)
+    if (!saved && input.solverReleaseId !== undefined && input.solverReleaseId !== config.solverReleaseId)
       throw new Error("The deployment solver differs from the requested one. Nothing was created.");
     let manifest: Withdrawal;
     if (saved) {
@@ -838,7 +840,8 @@ export class QsbClient {
         (input.destination !== undefined && input.destination !== saved.destination) ||
         (input.helper !== undefined &&
           (!saved.helper || input.helper.txid.toLowerCase() !== saved.helper.txid || input.helper.vout !== saved.helper.vout)) ||
-        input.feeRate !== undefined
+        input.feeRate !== undefined ||
+        (input.solverReleaseId !== undefined && input.solverReleaseId !== saved.solverReleaseId)
       )
         throw created
           ? new QsbError("withdrawal_exists", "This vault already authorizes a withdrawal, and the service has it. Resume it unchanged with the vault id only.",
