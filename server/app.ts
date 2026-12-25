@@ -27,6 +27,7 @@ import {
   transactionIdParam,
   verifyRequest,
   webhookRequest,
+  withdrawalIdParam,
 } from "./api-schemas";
 import { assertVaultConfiguration, pinSolver, solverServesVault } from "../src/lib/provenance";
 import { pqbSharesSecrets } from "../src/lib/pqb";
@@ -1128,6 +1129,14 @@ export function createApp(
       }
       return c.json({ job: existing.job });
     }
+    // A request that arrives after its cancellation. One that races it fails on the id row below.
+    if ((await store.get(pk, `JOBID#${id}`))?.cancelledAt)
+      return apiError(
+        c,
+        409,
+        "withdrawal_cancelled",
+        "This withdrawal was cancelled before it was created. No withdrawal was reserved.",
+      );
     const vault = await store.get(pk, `VAULT#${manifest.vaultId}`);
     if (!vault) return apiError(c, 404, "vault_not_found", "Vault not found");
     const v = vault.vault as PublicVault;
@@ -1254,6 +1263,8 @@ export function createApp(
       );
     await store.atomicPut([
       { row: { pk, sk, version: 0, job } },
+      // Create-only, like the cancellation's: an id is either this job's or cancelled, never both.
+      { row: { pk, sk: `JOBID#${id}`, version: 0 } },
       ...(slot ? [slot] : []),
       // A charge by another withdrawal after the check above fails this creation instead.
       ...(budget ? [budget.creationFence()] : []),
@@ -1269,6 +1280,24 @@ export function createApp(
     ]);
     await startWorkflow(job);
     return c.json({ job }, 201);
+  });
+  // Open whatever the switches and limits say: it only ever prevents a job.
+  app.post("/api/jobs/:id/cancel", async (c) => {
+    const pk = `OWNER#${c.get("owner")}`,
+      id = withdrawalIdParam.parse(c.req.param("id")),
+      sk = `JOBID#${id}`;
+    const taken = await store.get(pk, sk);
+    // A job created before ids had their own row has only the job row.
+    if ((taken && !taken.cancelledAt) || (await store.get(pk, `JOB#${id}`)))
+      return apiError(
+        c,
+        409,
+        "withdrawal_exists",
+        "This withdrawal already exists, so it can't be cancelled.",
+      );
+    // Kept for good: the creation request may still arrive at any time.
+    if (!taken) await store.put({ pk, sk, version: 0, cancelledAt: new Date().toISOString() });
+    return c.json({ id, cancelled: true });
   });
   app.post("/api/jobs/:id/submit", async (c) => {
     if (!(dependencies.exactSubmit ?? exactSubmitEnabled()))

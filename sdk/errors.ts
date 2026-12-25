@@ -1,0 +1,50 @@
+/**
+ * Stable codes for the states a caller has to react to in code. A message may change; a code's
+ * meaning doesn't. When the service's own answer caused the error, `cause` is its ApiRequestError.
+ */
+export const qsbErrorCodes = {
+  fee_below_minimum:
+    "The fee rate is below the miner's current minimum. Nothing was sent. A saved intent or a signed withdrawal stays valid: try again when the minimum falls.",
+  miner_quote_unavailable: "The miner's minimum fee rate couldn't be read. Nothing was sent. Try again shortly.",
+  refused_by_service:
+    "The service refused this request and wrote nothing. A saved withdrawal intent or signed deposit stays valid: resume or resend it unchanged once the reason is resolved.",
+  deposit_refused:
+    "This vault takes no deposit. Don't resend this one or sign another for it. If it was sent before, it may still confirm, so keep the vault's backup.",
+  withdrawal_intent_exists:
+    "The vault has a saved intent with other terms. Resume it with the vault id alone, or cancel it before creating another.",
+  withdrawal_intent_elsewhere:
+    "The saved intent belongs to another vault record of the same script, usually on another deployment. Nothing was changed. Use the deployment and vault id it was created with.",
+  withdrawal_exists:
+    "The service already has a withdrawal for this vault. It can't be cancelled or replaced: resume that one.",
+  withdrawal_solver_changed:
+    "The service no longer serves the saved intent's solver release, and has no withdrawal for the intent. Cancel the intent, then create another.",
+  withdrawal_unconfirmed:
+    "It isn't known whether the service created the withdrawal. The intent is saved: resume it, or cancel it, which is refused if the service has it.",
+  withdrawal_cancelled:
+    "The service has cancelled this intent, but the journal doesn't record it yet. Cancel again to finish, then create another.",
+  withdrawal_intent_missing: "The vault has no saved intent to cancel. A new withdrawal can be created.",
+  withdrawal_authorized:
+    "One-time material may already be disclosed for this intent, so it can't be cancelled. Continue with the authorized withdrawal.",
+  withdrawal_cancel_unconfirmed:
+    "It isn't known whether the service cancelled the intent. Nothing was released: cancel again, or resume the intent.",
+  submission_disabled: "Submission to the miner is switched off. The signed withdrawal wasn't accepted; keep it.",
+  submission_uncertain:
+    "It isn't known whether the signed withdrawal reached the miner. Keep it, check its status, and never submit it again.",
+} as const;
+export type QsbErrorCode = keyof typeof qsbErrorCodes;
+export type QsbErrorDetails = {
+  /** sat/vB the transaction pays, and the miner's current minimum (`fee_below_minimum`). */
+  feeRate?: number;
+  minimumFeeRate?: number;
+  /** The withdrawal the service has (`withdrawal_exists`). */
+  jobId?: string;
+};
+
+export class QsbError extends Error {
+  readonly details: QsbErrorDetails;
+  constructor(readonly code: QsbErrorCode, message: string, options: { cause?: unknown; details?: QsbErrorDetails } = {}) {
+    super(message, options.cause === undefined ? undefined : { cause: options.cause });
+    this.name = "QsbError";
+    this.details = options.details ?? {};
+  }
+}
