@@ -88,7 +88,8 @@ export const MIN_QUEUE_WAIT_MS = handlerBudgets.minQueueWaitSeconds * 1000;
  * A private service: POST / with a JSON body, nothing else. `handle` gets the body and the time
  * left before the request's deadline: the handler's start plus `budgetMs`. Its result is the 200
  * response's JSON. A failure is a 500 with the error's class, and the error's class, message and
- * stack are logged, so the caller (the workflow) stops for an operator rather than retrying: this
+ * stack are logged. The caller (the workflow) then waits until this request can't be running and
+ * starts a new tick, a few times at most, before it stops for an operator (terraform/workflow.tf). This
  * service never answers 429 or 503. A handler still running at the deadline ends the process
  * (`exit(1)`): the caller sees a failure, never a success, and nothing of the request runs after
  * it. That ends only this request: each instance serves one request at a time
