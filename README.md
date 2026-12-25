@@ -2,6 +2,8 @@
 
 A web app, API and SDK for quantum-safe Bitcoin PQB vaults: vault secrets are generated and kept on the user's machine, a GPU search on a Runpod serverless endpoint solves the withdrawal puzzle, an independent CPU verifier re-checks every hit, and the user signs the withdrawal locally. Existing QSB Config A vaults stay readable; the deployment registers no new one and searches none.
 
+Evaluating QSB for custody? Start with [QSB for custodians](docs/CUSTODIANS.md).
+
 **Not a production release.** The service at https://qsbvault.app is open on Bitcoin mainnet, with no allowlist and no maximum amount, and it runs without production hardening. One completed PQB withdrawal is on record, from a [Ledger pilot](https://github.com/starknet-innovation/webapp-ledger-qsb#mainnet-ledger-pilot), and no external audit. Deposits are real bitcoin: use only small amounts you can afford to lose. [Status](docs/STATUS.md) describes the live settings and what's open. In this repository, the mainnet switches default to off.
 
 For new SDK and CLI vaults, [external ECDSA signing](docs/PQB.md#external-ecdsa-signing) supports native 2-of-3 or a threshold provider’s group key alongside PQB. Browser vaults use a seed-derived key. That quorum covers the ECDSA key only. The PQB seed is a single-party secret, so if ECDSA is broken, no quorum protects the vault ([quorum limit](docs/PQB.md#quorum-limit)).
@@ -37,6 +39,7 @@ The deployed API (`server/cloud-run.ts`, on Cloud Run) serves mainnet only. The 
 
 **For clients:**
 
+- [QSB for custodians](docs/CUSTODIANS.md): what a vault protects against, costs, timing and current limits. Start here.
 - [API](docs/API.md): the calls from deposit to withdrawal, errors, limits, events and webhooks, idempotency and API keys, with an [OpenAPI reference](docs/api/openapi.json) that has an example for every operation.
 - [Key custody](docs/KEY-CUSTODY.md): who holds each key and credential, what the service receives, and what a custody manager must guarantee.
 - [SDK and CLI](sdk/README.md): the TypeScript SDK and the `qsb` command.
