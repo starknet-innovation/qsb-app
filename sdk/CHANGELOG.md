@@ -2,6 +2,20 @@
 
 Changes to `@starknet-innovation/qsb-sdk` and the `qsb` CLI. Releases are GitHub prereleases tagged `sdk-v<version>`. While the version is `0.x`, any release may change the API; breaking changes are marked.
 
+## Unreleased
+
+### Added
+
+- `withdrawals.cancel(vaultId)` and `qsb withdraw cancel` release a saved intent the service has no withdrawal for, so another can be created with a new fee or solver release. It is safe when the outcome of `create` is unknown. It needs a service with `POST /jobs/:id/cancel`.
+- `withdrawals.feeStatus(jobId)` and `qsb withdraw fee` compare a withdrawal's fixed fee rate with the miner's minimum.
+- `QsbError` with stable codes (`qsbErrorCodes`) for fee, resume, cancel and submission outcomes.
+
+### Changed
+
+- **Breaking for authorization stores that check key shapes:** cancelling and replacing an intent uses new keys, `qsb-intent:mainnet:<scriptHash>:cancelled`, then `…:1`, `…:1:cancelled` and so on. The assembly key is unchanged: a vault still authorizes one transaction.
+- `withdrawals.create` with the vault id alone returns a withdrawal the service already has, even if the fee minimum or solver release has changed since.
+- `withdrawals.submit` checks the miner's minimum again after approval.
+
 ## 0.1.0-rc.2
 
 ### Added
