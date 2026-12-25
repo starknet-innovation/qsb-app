@@ -1,0 +1,1008 @@
+{
+  "createChallenge": {
+    "responses": {
+      "200": {
+        "id": "0b9f6a52-6c1e-4f0d-9a53-3d1c7e5b2a10",
+        "message": "QSB Vault sign-in\nOrigin: https://qsbvault.app\nAddress: bc1qqyqszqgpqyqszqgpqyqszqgpqyqszqgpyfl4f3\nNetwork: bitcoin-mainnet\nNonce: 0b9f6a52-6c1e-4f0d-9a53-3d1c7e5b2a10\nExpires: 2026-01-15T09:05:00.000Z\nThis signature authorizes this session only. It does not authorize a Bitcoin transaction."
+      }
+    },
+    "request": {
+      "address": "bc1qqyqszqgpqyqszqgpqyqszqgpqyqszqgpyfl4f3"
+    }
+  },
+  "verifyChallenge": {
+    "responses": {
+      "200": {
+        "token": "<session token>"
+      }
+    },
+    "request": {
+      "id": "0b9f6a52-6c1e-4f0d-9a53-3d1c7e5b2a10",
+      "signature": "<base64 BIP-322 signature>"
+    }
+  },
+  "getHealth": {
+    "responses": {
+      "200": {
+        "ok": true,
+        "network": "mainnet"
+      }
+    }
+  },
+  "getConfig": {
+    "responses": {
+      "200": {
+        "protocol": "qsb-config-a-v1",
+        "qsbCommit": "2c9172051d5c150ef0a994ca6b988a08a3ef9e85",
+        "kernelCommit": "2791ed0588f5014ccd688d48ba5502df2879f2f1",
+        "mainnetEnabled": true,
+        "checks": [
+          {
+            "id": "structure",
+            "label": "Script size and opcode budget",
+            "passed": true
+          },
+          {
+            "id": "gpu",
+            "label": "Native GPU differential tests",
+            "passed": true
+          },
+          {
+            "id": "funding",
+            "label": "Bitcoin Core funding inclusion",
+            "passed": true
+          },
+          {
+            "id": "consensus",
+            "label": "Full withdrawal consensus validation (offline regtest)",
+            "passed": true
+          },
+          {
+            "id": "wallet",
+            "label": "Xverse transaction compatibility",
+            "passed": false
+          },
+          {
+            "id": "miner",
+            "label": "Slipstream mainnet round trip",
+            "passed": false
+          }
+        ],
+        "network": "mainnet",
+        "operationsEnabled": true,
+        "solverReleaseId": "pqb-grinder-v1-94f757e03dd4e97d136ce7af8cd7fc7dede04ab9485f48d844c6912abaaa9ee6",
+        "solverProtocol": "pqb-v1",
+        "exactSubmitEnabled": true,
+        "apiKeysEnabled": false,
+        "billing": "not_configured",
+        "maxBtc": null,
+        "withdrawalDeadline": null,
+        "computeBudget": null,
+        "ownerLimits": {
+          "allowlist": false,
+          "allowlisted": null,
+          "maxActiveJobs": null,
+          "maxGpuSeconds": null
+        },
+        "serviceFeeAddress": null
+      }
+    }
+  },
+  "getRates": {
+    "responses": {
+      "200": {
+        "submit_fee_rate": 1,
+        "market_rate": 2,
+        "slipstream_rate": 4,
+        "effective_rate": 4,
+        "multiplier": 2,
+        "discounted_multiplier": 2,
+        "multiplier_discount_percent": 0
+      }
+    }
+  },
+  "getServiceFee": {
+    "responses": {
+      "200": {
+        "usd": 200,
+        "btcUsd": "100000.00",
+        "source": "coinbase",
+        "sats": "200000",
+        "address": "bc1qqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcr5ac3gx",
+        "quotedAt": "2026-01-15T09:00:00.000Z"
+      }
+    }
+  },
+  "createVault": {
+    "responses": {
+      "201": {
+        "vault": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "name": "Cold storage 1",
+          "createdAt": "2026-01-15T09:00:00.000Z",
+          "network": "mainnet",
+          "config": "PQB",
+          "scriptHex": "74013e8876a91409e015527c9538a275b9ade03882bedcccdd65ed88ad6eada8…",
+          "scriptHash": "db8d4350f33da348d5a9ab11d9846b3a69c15477733f02d43910693d490f83e2",
+          "paymentAddress": "bc1qqyqszqgpqyqszqgpqyqszqgpqyqszqgpyfl4f3",
+          "publicStateJson": "{\"config\":\"PQB\",\"full_script_hex\":\"74013e8876a91409e015527c9538a…",
+          "configuration": {
+            "protocol": "pqb-v1",
+            "generatorCommit": "eccdd09772edf14ab37fc63992b0626ad7ff2221",
+            "network": "mainnet",
+            "config": "PQB",
+            "scriptHash": "db8d4350f33da348d5a9ab11d9846b3a69c15477733f02d43910693d490f83e2",
+            "scriptBytesHash": "db8d4350f33da348d5a9ab11d9846b3a69c15477733f02d43910693d490f83e2",
+            "publicStateHash": "ca01b1923ac0573f1aa566f247bdab02004b5f756a80dd4fd0e335aa036ab2cc"
+          },
+          "status": "unfunded"
+        }
+      }
+    },
+    "request": {
+      "id": "11111111-1111-4111-8111-111111111111",
+      "name": "Cold storage 1",
+      "createdAt": "2026-01-15T09:00:00.000Z",
+      "network": "mainnet",
+      "config": "PQB",
+      "scriptHex": "74013e8876a91409e015527c9538a275b9ade03882bedcccdd65ed88ad6eada8…",
+      "scriptHash": "db8d4350f33da348d5a9ab11d9846b3a69c15477733f02d43910693d490f83e2",
+      "publicStateJson": "{\"config\":\"PQB\",\"full_script_hex\":\"74013e8876a91409e015527c9538a…",
+      "paymentAddress": "bc1qqyqszqgpqyqszqgpqyqszqgpqyqszqgpyfl4f3",
+      "status": "unfunded",
+      "configuration": {
+        "protocol": "pqb-v1",
+        "generatorCommit": "eccdd09772edf14ab37fc63992b0626ad7ff2221",
+        "network": "mainnet",
+        "config": "PQB",
+        "scriptHash": "db8d4350f33da348d5a9ab11d9846b3a69c15477733f02d43910693d490f83e2",
+        "scriptBytesHash": "db8d4350f33da348d5a9ab11d9846b3a69c15477733f02d43910693d490f83e2",
+        "publicStateHash": "ca01b1923ac0573f1aa566f247bdab02004b5f756a80dd4fd0e335aa036ab2cc"
+      }
+    }
+  },
+  "listPaymentUtxos": {
+    "responses": {
+      "200": {
+        "utxos": [
+          {
+            "txid": "9cde6af39f0b3ab88d153f7bc988e22249331caef1ef40adb796782baef3eed3",
+            "vout": 0,
+            "value": "300000"
+          },
+          {
+            "txid": "9cde6af39f0b3ab88d153f7bc988e22249331caef1ef40adb796782baef3eed3",
+            "vout": 1,
+            "value": "50000"
+          }
+        ]
+      }
+    }
+  },
+  "checkPaymentInput": {
+    "responses": {
+      "200": {
+        "previousTxHex": "0200000001030303030303030303030303030303030303030303030303030303…",
+        "confirmations": 1
+      }
+    },
+    "request": {
+      "txid": "9cde6af39f0b3ab88d153f7bc988e22249331caef1ef40adb796782baef3eed3",
+      "vout": 0,
+      "value": "300000"
+    }
+  },
+  "submitFunding": {
+    "responses": {
+      "201": {
+        "vault": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "name": "Cold storage 1",
+          "createdAt": "2026-01-15T09:00:00.000Z",
+          "network": "mainnet",
+          "config": "PQB",
+          "scriptHex": "74013e8876a91409e015527c9538a275b9ade03882bedcccdd65ed88ad6eada8…",
+          "scriptHash": "db8d4350f33da348d5a9ab11d9846b3a69c15477733f02d43910693d490f83e2",
+          "paymentAddress": "bc1qqyqszqgpqyqszqgpqyqszqgpqyqszqgpyfl4f3",
+          "publicStateJson": "{\"config\":\"PQB\",\"full_script_hex\":\"74013e8876a91409e015527c9538a…",
+          "configuration": {
+            "protocol": "pqb-v1",
+            "generatorCommit": "eccdd09772edf14ab37fc63992b0626ad7ff2221",
+            "network": "mainnet",
+            "config": "PQB",
+            "scriptHash": "db8d4350f33da348d5a9ab11d9846b3a69c15477733f02d43910693d490f83e2",
+            "scriptBytesHash": "db8d4350f33da348d5a9ab11d9846b3a69c15477733f02d43910693d490f83e2",
+            "publicStateHash": "ca01b1923ac0573f1aa566f247bdab02004b5f756a80dd4fd0e335aa036ab2cc"
+          },
+          "status": "submitted",
+          "funding": {
+            "txid": "5f80d76bcf4c9eb33f6e570788872c62f20c6b8a67e211154585f63007588afa",
+            "vout": 0,
+            "value": "200000"
+          }
+        },
+        "submission": "submitted"
+      }
+    },
+    "params": {
+      "id": "11111111-1111-4111-8111-111111111111"
+    },
+    "request": {
+      "rawTxHex": "02000000000101d3eef3ae2b7896b7ad40eff1ae1c334922e288c97b3f158db8…",
+      "amount": "200000",
+      "costAccepted": true
+    }
+  },
+  "getSignedFunding": {
+    "responses": {
+      "200": {
+        "txid": "5f80d76bcf4c9eb33f6e570788872c62f20c6b8a67e211154585f63007588afa",
+        "rawTxHex": "02000000000101d3eef3ae2b7896b7ad40eff1ae1c334922e288c97b3f158db8…",
+        "status": "submitted",
+        "submission": "submitted"
+      }
+    },
+    "params": {
+      "id": "11111111-1111-4111-8111-111111111111"
+    }
+  },
+  "resubmitFunding": {
+    "responses": {
+      "201": {
+        "vault": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "name": "Cold storage 1",
+          "createdAt": "2026-01-15T09:00:00.000Z",
+          "network": "mainnet",
+          "config": "PQB",
+          "scriptHex": "74013e8876a91409e015527c9538a275b9ade03882bedcccdd65ed88ad6eada8…",
+          "scriptHash": "db8d4350f33da348d5a9ab11d9846b3a69c15477733f02d43910693d490f83e2",
+          "paymentAddress": "bc1qqyqszqgpqyqszqgpqyqszqgpqyqszqgpyfl4f3",
+          "publicStateJson": "{\"config\":\"PQB\",\"full_script_hex\":\"74013e8876a91409e015527c9538a…",
+          "configuration": {
+            "protocol": "pqb-v1",
+            "generatorCommit": "eccdd09772edf14ab37fc63992b0626ad7ff2221",
+            "network": "mainnet",
+            "config": "PQB",
+            "scriptHash": "db8d4350f33da348d5a9ab11d9846b3a69c15477733f02d43910693d490f83e2",
+            "scriptBytesHash": "db8d4350f33da348d5a9ab11d9846b3a69c15477733f02d43910693d490f83e2",
+            "publicStateHash": "ca01b1923ac0573f1aa566f247bdab02004b5f756a80dd4fd0e335aa036ab2cc"
+          },
+          "status": "submitted",
+          "funding": {
+            "txid": "5f80d76bcf4c9eb33f6e570788872c62f20c6b8a67e211154585f63007588afa",
+            "vout": 0,
+            "value": "200000"
+          }
+        },
+        "submission": "submitted"
+      }
+    },
+    "params": {
+      "id": "11111111-1111-4111-8111-111111111111"
+    },
+    "request": {}
+  },
+  "getVaultFunding": {
+    "responses": {
+      "200": {
+        "vault": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "name": "Cold storage 1",
+          "createdAt": "2026-01-15T09:00:00.000Z",
+          "network": "mainnet",
+          "config": "PQB",
+          "scriptHex": "74013e8876a91409e015527c9538a275b9ade03882bedcccdd65ed88ad6eada8…",
+          "scriptHash": "db8d4350f33da348d5a9ab11d9846b3a69c15477733f02d43910693d490f83e2",
+          "paymentAddress": "bc1qqyqszqgpqyqszqgpqyqszqgpqyqszqgpyfl4f3",
+          "publicStateJson": "{\"config\":\"PQB\",\"full_script_hex\":\"74013e8876a91409e015527c9538a…",
+          "configuration": {
+            "protocol": "pqb-v1",
+            "generatorCommit": "eccdd09772edf14ab37fc63992b0626ad7ff2221",
+            "network": "mainnet",
+            "config": "PQB",
+            "scriptHash": "db8d4350f33da348d5a9ab11d9846b3a69c15477733f02d43910693d490f83e2",
+            "scriptBytesHash": "db8d4350f33da348d5a9ab11d9846b3a69c15477733f02d43910693d490f83e2",
+            "publicStateHash": "ca01b1923ac0573f1aa566f247bdab02004b5f756a80dd4fd0e335aa036ab2cc"
+          },
+          "status": "confirmed",
+          "funding": {
+            "txid": "5f80d76bcf4c9eb33f6e570788872c62f20c6b8a67e211154585f63007588afa",
+            "vout": 0,
+            "value": "200000"
+          }
+        },
+        "status": {
+          "confirmed": true,
+          "confirmations": 1,
+          "blockHash": "00000000000000000000a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "blockHeight": 2
+        },
+        "strayPayments": null,
+        "submission": "submitted",
+        "previousTxHex": "02000000000101d3eef3ae2b7896b7ad40eff1ae1c334922e288c97b3f158db8…"
+      }
+    },
+    "params": {
+      "id": "11111111-1111-4111-8111-111111111111"
+    }
+  },
+  "listVaults": {
+    "responses": {
+      "200": {
+        "vaults": [
+          {
+            "id": "11111111-1111-4111-8111-111111111111",
+            "name": "Cold storage 1",
+            "createdAt": "2026-01-15T09:00:00.000Z",
+            "network": "mainnet",
+            "config": "PQB",
+            "scriptHex": "74013e8876a91409e015527c9538a275b9ade03882bedcccdd65ed88ad6eada8…",
+            "scriptHash": "db8d4350f33da348d5a9ab11d9846b3a69c15477733f02d43910693d490f83e2",
+            "paymentAddress": "bc1qqyqszqgpqyqszqgpqyqszqgpqyqszqgpyfl4f3",
+            "publicStateJson": "{\"config\":\"PQB\",\"full_script_hex\":\"74013e8876a91409e015527c9538a…",
+            "configuration": {
+              "protocol": "pqb-v1",
+              "generatorCommit": "eccdd09772edf14ab37fc63992b0626ad7ff2221",
+              "network": "mainnet",
+              "config": "PQB",
+              "scriptHash": "db8d4350f33da348d5a9ab11d9846b3a69c15477733f02d43910693d490f83e2",
+              "scriptBytesHash": "db8d4350f33da348d5a9ab11d9846b3a69c15477733f02d43910693d490f83e2",
+              "publicStateHash": "ca01b1923ac0573f1aa566f247bdab02004b5f756a80dd4fd0e335aa036ab2cc"
+            },
+            "status": "confirmed",
+            "funding": {
+              "txid": "5f80d76bcf4c9eb33f6e570788872c62f20c6b8a67e211154585f63007588afa",
+              "vout": 0,
+              "value": "200000"
+            }
+          }
+        ],
+        "resendable": [],
+        "noDeposit": [],
+        "strayPayments": []
+      }
+    }
+  },
+  "cancelJob": {
+    "responses": {
+      "200": {
+        "id": "55555555-5555-4555-8555-555555555555",
+        "cancelled": true
+      }
+    },
+    "params": {
+      "id": "55555555-5555-4555-8555-555555555555"
+    }
+  },
+  "createJob": {
+    "responses": {
+      "200": {
+        "job": {
+          "id": "22222222-2222-4222-8222-222222222222",
+          "owner": "bc1qqyqszqgpqyqszqgpqyqszqgpqyqszqgpyfl4f3",
+          "vaultId": "11111111-1111-4111-8111-111111111111",
+          "createdAt": "2026-01-15T09:31:00.000Z",
+          "updatedAt": "2026-01-15T09:31:00.000Z",
+          "status": "queued",
+          "phase": {
+            "status": "queued"
+          },
+          "stage": "pinning",
+          "manifest": {
+            "vaultId": "11111111-1111-4111-8111-111111111111",
+            "funding": {
+              "txid": "5f80d76bcf4c9eb33f6e570788872c62f20c6b8a67e211154585f63007588afa",
+              "vout": 0,
+              "value": "200000"
+            },
+            "helper": {
+              "txid": "9cde6af39f0b3ab88d153f7bc988e22249331caef1ef40adb796782baef3eed3",
+              "vout": 1,
+              "value": "50000"
+            },
+            "destination": "bc1qqgpqyqszqgpqyqszqgpqyqszqgpqyqsz4desz8",
+            "outputScript": "00140202020202020202020202020202020202020202",
+            "outputValue": "235000",
+            "fee": "15000",
+            "idempotencyKey": "22222222-2222-4222-8222-222222222222",
+            "costAccepted": true
+          },
+          "manifestHash": "58e7ccfca2d1c43299265d9e5820f6069b33f7fda6f99c7b7a92d4995ede27c2",
+          "attempt": 0,
+          "computeSeconds": 0,
+          "revision": 0
+        }
+      },
+      "201": {
+        "job": {
+          "id": "22222222-2222-4222-8222-222222222222",
+          "owner": "bc1qqyqszqgpqyqszqgpqyqszqgpqyqszqgpyfl4f3",
+          "vaultId": "11111111-1111-4111-8111-111111111111",
+          "createdAt": "2026-01-15T09:31:00.000Z",
+          "updatedAt": "2026-01-15T09:31:00.000Z",
+          "status": "queued",
+          "phase": {
+            "status": "queued"
+          },
+          "stage": "pinning",
+          "manifest": {
+            "vaultId": "11111111-1111-4111-8111-111111111111",
+            "funding": {
+              "txid": "5f80d76bcf4c9eb33f6e570788872c62f20c6b8a67e211154585f63007588afa",
+              "vout": 0,
+              "value": "200000"
+            },
+            "helper": {
+              "txid": "9cde6af39f0b3ab88d153f7bc988e22249331caef1ef40adb796782baef3eed3",
+              "vout": 1,
+              "value": "50000"
+            },
+            "destination": "bc1qqgpqyqszqgpqyqszqgpqyqszqgpqyqsz4desz8",
+            "outputScript": "00140202020202020202020202020202020202020202",
+            "outputValue": "235000",
+            "fee": "15000",
+            "idempotencyKey": "22222222-2222-4222-8222-222222222222",
+            "costAccepted": true
+          },
+          "manifestHash": "58e7ccfca2d1c43299265d9e5820f6069b33f7fda6f99c7b7a92d4995ede27c2",
+          "attempt": 0,
+          "computeSeconds": 0,
+          "revision": 0
+        }
+      }
+    },
+    "request": {
+      "vaultId": "11111111-1111-4111-8111-111111111111",
+      "funding": {
+        "txid": "5f80d76bcf4c9eb33f6e570788872c62f20c6b8a67e211154585f63007588afa",
+        "vout": 0,
+        "value": "200000"
+      },
+      "helper": {
+        "txid": "9cde6af39f0b3ab88d153f7bc988e22249331caef1ef40adb796782baef3eed3",
+        "vout": 1,
+        "value": "50000"
+      },
+      "destination": "bc1qqgpqyqszqgpqyqszqgpqyqszqgpqyqsz4desz8",
+      "outputScript": "00140202020202020202020202020202020202020202",
+      "outputValue": "235000",
+      "fee": "15000",
+      "idempotencyKey": "22222222-2222-4222-8222-222222222222",
+      "costAccepted": true
+    }
+  },
+  "listJobs": {
+    "responses": {
+      "200": {
+        "jobs": [
+          {
+            "id": "22222222-2222-4222-8222-222222222222",
+            "owner": "bc1qqyqszqgpqyqszqgpqyqszqgpqyqszqgpyfl4f3",
+            "vaultId": "11111111-1111-4111-8111-111111111111",
+            "createdAt": "2026-01-15T09:31:00.000Z",
+            "updatedAt": "2026-01-15T09:31:00.000Z",
+            "status": "queued",
+            "phase": {
+              "status": "queued"
+            },
+            "stage": "pinning",
+            "manifest": {
+              "vaultId": "11111111-1111-4111-8111-111111111111",
+              "funding": {
+                "txid": "5f80d76bcf4c9eb33f6e570788872c62f20c6b8a67e211154585f63007588afa",
+                "vout": 0,
+                "value": "200000"
+              },
+              "helper": {
+                "txid": "9cde6af39f0b3ab88d153f7bc988e22249331caef1ef40adb796782baef3eed3",
+                "vout": 1,
+                "value": "50000"
+              },
+              "destination": "bc1qqgpqyqszqgpqyqszqgpqyqszqgpqyqsz4desz8",
+              "outputScript": "00140202020202020202020202020202020202020202",
+              "outputValue": "235000",
+              "fee": "15000",
+              "idempotencyKey": "22222222-2222-4222-8222-222222222222",
+              "costAccepted": true
+            },
+            "manifestHash": "58e7ccfca2d1c43299265d9e5820f6069b33f7fda6f99c7b7a92d4995ede27c2",
+            "attempt": 0,
+            "computeSeconds": 0,
+            "revision": 0
+          }
+        ]
+      }
+    }
+  },
+  "pauseJob": {
+    "responses": {
+      "200": {
+        "job": {
+          "id": "22222222-2222-4222-8222-222222222222",
+          "owner": "bc1qqyqszqgpqyqszqgpqyqszqgpqyqszqgpyfl4f3",
+          "vaultId": "11111111-1111-4111-8111-111111111111",
+          "createdAt": "2026-01-15T09:31:00.000Z",
+          "updatedAt": "2026-01-15T09:32:00.000Z",
+          "status": "paused",
+          "phase": {
+            "status": "paused",
+            "cause": {
+              "kind": "owner",
+              "unknownSubmission": false,
+              "operatorReview": false
+            }
+          },
+          "stage": "pinning",
+          "manifest": {
+            "vaultId": "11111111-1111-4111-8111-111111111111",
+            "funding": {
+              "txid": "5f80d76bcf4c9eb33f6e570788872c62f20c6b8a67e211154585f63007588afa",
+              "vout": 0,
+              "value": "200000"
+            },
+            "helper": {
+              "txid": "9cde6af39f0b3ab88d153f7bc988e22249331caef1ef40adb796782baef3eed3",
+              "vout": 1,
+              "value": "50000"
+            },
+            "destination": "bc1qqgpqyqszqgpqyqszqgpqyqszqgpqyqsz4desz8",
+            "outputScript": "00140202020202020202020202020202020202020202",
+            "outputValue": "235000",
+            "fee": "15000",
+            "idempotencyKey": "22222222-2222-4222-8222-222222222222",
+            "costAccepted": true
+          },
+          "manifestHash": "58e7ccfca2d1c43299265d9e5820f6069b33f7fda6f99c7b7a92d4995ede27c2",
+          "attempt": 0,
+          "computeSeconds": 0,
+          "revision": 0
+        }
+      }
+    },
+    "params": {
+      "id": "22222222-2222-4222-8222-222222222222"
+    }
+  },
+  "resumeJob": {
+    "responses": {
+      "202": {
+        "job": {
+          "id": "22222222-2222-4222-8222-222222222222",
+          "owner": "bc1qqyqszqgpqyqszqgpqyqszqgpqyqszqgpyfl4f3",
+          "vaultId": "11111111-1111-4111-8111-111111111111",
+          "createdAt": "2026-01-15T09:31:00.000Z",
+          "updatedAt": "2026-01-15T09:33:00.000Z",
+          "status": "queued",
+          "phase": {
+            "status": "queued"
+          },
+          "stage": "pinning",
+          "manifest": {
+            "vaultId": "11111111-1111-4111-8111-111111111111",
+            "funding": {
+              "txid": "5f80d76bcf4c9eb33f6e570788872c62f20c6b8a67e211154585f63007588afa",
+              "vout": 0,
+              "value": "200000"
+            },
+            "helper": {
+              "txid": "9cde6af39f0b3ab88d153f7bc988e22249331caef1ef40adb796782baef3eed3",
+              "vout": 1,
+              "value": "50000"
+            },
+            "destination": "bc1qqgpqyqszqgpqyqszqgpqyqszqgpqyqsz4desz8",
+            "outputScript": "00140202020202020202020202020202020202020202",
+            "outputValue": "235000",
+            "fee": "15000",
+            "idempotencyKey": "22222222-2222-4222-8222-222222222222",
+            "costAccepted": true
+          },
+          "manifestHash": "58e7ccfca2d1c43299265d9e5820f6069b33f7fda6f99c7b7a92d4995ede27c2",
+          "attempt": 0,
+          "computeSeconds": 0,
+          "revision": 1
+        }
+      }
+    },
+    "params": {
+      "id": "22222222-2222-4222-8222-222222222222"
+    }
+  },
+  "getSolvedResult": {
+    "responses": {
+      "200": {
+        "format": "qsb-coordinator-public-solved-result-v1",
+        "network": "mainnet",
+        "jobId": "22222222-2222-4222-8222-222222222222",
+        "vaultId": "11111111-1111-4111-8111-111111111111",
+        "manifestHash": "58e7ccfca2d1c43299265d9e5820f6069b33f7fda6f99c7b7a92d4995ede27c2",
+        "manifest": {
+          "vaultId": "11111111-1111-4111-8111-111111111111",
+          "funding": {
+            "txid": "5f80d76bcf4c9eb33f6e570788872c62f20c6b8a67e211154585f63007588afa",
+            "vout": 0,
+            "value": "200000"
+          },
+          "helper": {
+            "txid": "9cde6af39f0b3ab88d153f7bc988e22249331caef1ef40adb796782baef3eed3",
+            "vout": 1,
+            "value": "50000"
+          },
+          "destination": "bc1qqgpqyqszqgpqyqszqgpqyqszqgpqyqsz4desz8",
+          "outputScript": "00140202020202020202020202020202020202020202",
+          "outputValue": "235000",
+          "fee": "15000",
+          "idempotencyKey": "22222222-2222-4222-8222-222222222222",
+          "costAccepted": true
+        },
+        "solution": {
+          "sequence": 2147483648,
+          "locktime": 500000000,
+          "round1": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "round2": [
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18
+          ],
+          "pqb": {
+            "pinning": "2147483648 500000000 0 0 0 1",
+            "round0": "0,1,2,3,4,5,6,7 0 0 0 1",
+            "round1": "2,3,4,5,6,7,8,9,10 0 0 0 1"
+          }
+        }
+      }
+    },
+    "params": {
+      "id": "22222222-2222-4222-8222-222222222222"
+    }
+  },
+  "submitWithdrawal": {
+    "responses": {
+      "200": {
+        "txid": "1209e2ecc61957ec0955c5355d353c9fe4094896f60a33d2c2201955aead84a8",
+        "status": "submitted"
+      }
+    },
+    "params": {
+      "id": "22222222-2222-4222-8222-222222222222"
+    },
+    "request": {
+      "rawTxHex": "01000000000102d3eef3ae2b7896b7ad40eff1ae1c334922e288c97b3f158db8…"
+    }
+  },
+  "getTransactionStatus": {
+    "responses": {
+      "200": {
+        "txid": "1209e2ecc61957ec0955c5355d353c9fe4094896f60a33d2c2201955aead84a8",
+        "includedTxid": "1209e2ecc61957ec0955c5355d353c9fe4094896f60a33d2c2201955aead84a8",
+        "status": "confirmed",
+        "checkedAt": "2026-01-15T09:48:00.000Z",
+        "chain": {
+          "confirmed": true,
+          "confirmations": 1,
+          "blockHash": "00000000000000000000b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+          "blockHeight": 3,
+          "txid": "1209e2ecc61957ec0955c5355d353c9fe4094896f60a33d2c2201955aead84a8",
+          "outpointMatched": true,
+          "outputMatched": true
+        },
+        "miner": {
+          "visible": true,
+          "reportedConfirmed": true
+        },
+        "retrySafe": false,
+        "section7Inclusion": {
+          "format": "qsb-inclusion-judgment-v1",
+          "structurallyComplete": true,
+          "independentlyConfirmed": true,
+          "preflightIsInclusion": false,
+          "httpSuccessIsInclusion": false,
+          "section7Closed": false,
+          "observedByThisCheckout": true,
+          "overclaim": false,
+          "reason": "This status route queried Esplora and received a confirmed block hash, block height, and the same transaction id. That observation does not close section 7.",
+          "limits": [
+            "This status route queried Esplora for this transaction id.",
+            "HTTP success, a mempool preflight, and a miner-reported confirmation are not inclusion.",
+            "An Esplora status does not close section 7 in this checkout."
+          ]
+        }
+      }
+    },
+    "params": {
+      "id": "1209e2ecc61957ec0955c5355d353c9fe4094896f60a33d2c2201955aead84a8"
+    }
+  },
+  "getJobStatus": {
+    "responses": {
+      "200": {
+        "job": {
+          "id": "22222222-2222-4222-8222-222222222222",
+          "owner": "bc1qqyqszqgpqyqszqgpqyqszqgpqyqszqgpyfl4f3",
+          "vaultId": "11111111-1111-4111-8111-111111111111",
+          "createdAt": "2026-01-15T09:31:00.000Z",
+          "updatedAt": "2026-01-15T09:48:00.000Z",
+          "status": "confirmed",
+          "phase": {
+            "status": "confirmed"
+          },
+          "stage": "verification",
+          "manifest": {
+            "vaultId": "11111111-1111-4111-8111-111111111111",
+            "funding": {
+              "txid": "5f80d76bcf4c9eb33f6e570788872c62f20c6b8a67e211154585f63007588afa",
+              "vout": 0,
+              "value": "200000"
+            },
+            "helper": {
+              "txid": "9cde6af39f0b3ab88d153f7bc988e22249331caef1ef40adb796782baef3eed3",
+              "vout": 1,
+              "value": "50000"
+            },
+            "destination": "bc1qqgpqyqszqgpqyqszqgpqyqszqgpqyqsz4desz8",
+            "outputScript": "00140202020202020202020202020202020202020202",
+            "outputValue": "235000",
+            "fee": "15000",
+            "idempotencyKey": "22222222-2222-4222-8222-222222222222",
+            "costAccepted": true
+          },
+          "manifestHash": "58e7ccfca2d1c43299265d9e5820f6069b33f7fda6f99c7b7a92d4995ede27c2",
+          "attempt": 0,
+          "computeSeconds": 0,
+          "revision": 1,
+          "txid": "1209e2ecc61957ec0955c5355d353c9fe4094896f60a33d2c2201955aead84a8",
+          "solution": {
+            "sequence": 2147483648,
+            "locktime": 500000000,
+            "round1": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7
+            ],
+            "round2": [
+              10,
+              11,
+              12,
+              13,
+              14,
+              15,
+              16,
+              17,
+              18
+            ],
+            "pqb": {
+              "pinning": "2147483648 500000000 0 0 0 1",
+              "round0": "0,1,2,3,4,5,6,7 0 0 0 1",
+              "round1": "2,3,4,5,6,7,8,9,10 0 0 0 1"
+            }
+          }
+        },
+        "status": {
+          "confirmed": true,
+          "confirmations": 1,
+          "blockHash": "00000000000000000000b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+          "blockHeight": 3,
+          "txid": "1209e2ecc61957ec0955c5355d353c9fe4094896f60a33d2c2201955aead84a8",
+          "outpointMatched": true,
+          "outputMatched": true
+        },
+        "includedTxid": "1209e2ecc61957ec0955c5355d353c9fe4094896f60a33d2c2201955aead84a8"
+      }
+    },
+    "params": {
+      "id": "22222222-2222-4222-8222-222222222222"
+    }
+  },
+  "listEvents": {
+    "responses": {
+      "200": {
+        "events": [
+          {
+            "id": "evt_ca93c8282dfddb9ed05ffde525b410a3",
+            "type": "withdrawal.queued",
+            "subjectId": "22222222-2222-4222-8222-222222222222",
+            "status": "queued",
+            "stage": "pinning",
+            "at": "2026-01-15T09:31:00.000Z"
+          },
+          {
+            "id": "evt_392a38960b29bb2e9703b1e699ae1d63",
+            "type": "withdrawal.paused",
+            "subjectId": "22222222-2222-4222-8222-222222222222",
+            "status": "paused",
+            "stage": "pinning",
+            "at": "2026-01-15T09:32:00.000Z"
+          }
+        ],
+        "next": "MjAyNi0wMS0xNVQwOTozMjowMC4wMDBaI2V2dF8zOTJhMzg5NjBiMjliYjJlOTcwM2IxZTY5OWFlMWQ2Mw",
+        "hasMore": true
+      }
+    },
+    "query": {
+      "after": "MjAyNi0wMS0xNVQwOTozMTowMC4wMDBaI2V2dF9lYjc2ZGM0OGE0NDU1NGQyMTc4MzM2ZWQ4M2Q2YzU0YQ",
+      "limit": "2"
+    }
+  },
+  "recordFunding": {
+    "responses": {
+      "201": {
+        "vault": {
+          "id": "33333333-3333-4333-8333-333333333333",
+          "name": "Cold storage 1",
+          "createdAt": "2026-01-15T09:00:00.000Z",
+          "network": "mainnet",
+          "config": "PQB",
+          "scriptHex": "74013e8876a9145e75661520070f6763e6b34924e54d2764995a7988ad6eada8…",
+          "scriptHash": "ece006c6235aad95d060052d24cbff901a9d804ce11d985bba462218e7da863f",
+          "paymentAddress": "bc1qqyqszqgpqyqszqgpqyqszqgpqyqszqgpyfl4f3",
+          "publicStateJson": "{\"config\":\"PQB\",\"full_script_hex\":\"74013e8876a9145e75661520070f6…",
+          "configuration": {
+            "protocol": "pqb-v1",
+            "generatorCommit": "eccdd09772edf14ab37fc63992b0626ad7ff2221",
+            "network": "mainnet",
+            "config": "PQB",
+            "scriptHash": "ece006c6235aad95d060052d24cbff901a9d804ce11d985bba462218e7da863f",
+            "scriptBytesHash": "ece006c6235aad95d060052d24cbff901a9d804ce11d985bba462218e7da863f",
+            "publicStateHash": "449cfa1a71ceccdd553c8ba12517d661a804b134b733eec0c6614bb4cc795edd"
+          },
+          "status": "submitted",
+          "funding": {
+            "txid": "9df25869753d15e944b0067f6356d6ce46d9effb1be894a579326567f8ec6d89",
+            "vout": 0,
+            "value": "200000"
+          }
+        }
+      }
+    },
+    "params": {
+      "id": "33333333-3333-4333-8333-333333333333"
+    },
+    "request": {
+      "txid": "9df25869753d15e944b0067f6356d6ce46d9effb1be894a579326567f8ec6d89",
+      "amount": "200000",
+      "costAccepted": true
+    }
+  },
+  "createApiKey": {
+    "responses": {
+      "201": {
+        "key": "qsb_mainnet_<43 base64url characters>",
+        "apiKey": {
+          "id": "44444444-4444-4444-8444-444444444444",
+          "name": "Reporting",
+          "scopes": [
+            "read"
+          ],
+          "network": "mainnet",
+          "createdAt": "2026-01-15T09:49:00.000Z",
+          "expiresAt": "2026-02-14T09:49:00.000Z",
+          "status": "active"
+        }
+      }
+    },
+    "request": {
+      "name": "Reporting",
+      "scopes": [
+        "read"
+      ],
+      "expiresInDays": 30
+    }
+  },
+  "listApiKeys": {
+    "responses": {
+      "200": {
+        "apiKeys": [
+          {
+            "id": "44444444-4444-4444-8444-444444444444",
+            "name": "Reporting",
+            "scopes": [
+              "read"
+            ],
+            "network": "mainnet",
+            "createdAt": "2026-01-15T09:49:00.000Z",
+            "expiresAt": "2026-02-14T09:49:00.000Z",
+            "status": "active"
+          }
+        ]
+      }
+    }
+  },
+  "revokeApiKey": {
+    "responses": {
+      "200": {
+        "apiKey": {
+          "id": "44444444-4444-4444-8444-444444444444",
+          "name": "Reporting",
+          "scopes": [
+            "read"
+          ],
+          "network": "mainnet",
+          "createdAt": "2026-01-15T09:49:00.000Z",
+          "expiresAt": "2026-02-14T09:49:00.000Z",
+          "revokedAt": "2026-01-15T09:49:00.000Z",
+          "status": "revoked"
+        }
+      }
+    },
+    "params": {
+      "id": "44444444-4444-4444-8444-444444444444"
+    },
+    "request": {}
+  },
+  "createWebhook": {
+    "responses": {
+      "201": {
+        "webhook": {
+          "id": "wh_0123456789abcdef01234567",
+          "url": "https://custodian.example/qsb-events",
+          "events": [
+            "withdrawal.awaiting_authorization",
+            "withdrawal.confirmed"
+          ],
+          "status": "active",
+          "createdAt": "2026-01-15T09:49:00.000Z",
+          "failures": 0,
+          "pending": 0
+        },
+        "secret": "whsec_<43 base64url characters>"
+      }
+    },
+    "request": {
+      "url": "https://custodian.example/qsb-events",
+      "events": [
+        "withdrawal.awaiting_authorization",
+        "withdrawal.confirmed"
+      ]
+    }
+  },
+  "listWebhooks": {
+    "responses": {
+      "200": {
+        "webhooks": [
+          {
+            "id": "wh_0123456789abcdef01234567",
+            "url": "https://custodian.example/qsb-events",
+            "events": [
+              "withdrawal.awaiting_authorization",
+              "withdrawal.confirmed"
+            ],
+            "status": "active",
+            "createdAt": "2026-01-15T09:49:00.000Z",
+            "failures": 0,
+            "pending": 0
+          }
+        ]
+      }
+    }
+  },
+  "deleteWebhook": {
+    "responses": {
+      "200": {
+        "deleted": true
+      }
+    },
+    "params": {
+      "id": "wh_0123456789abcdef01234567"
+    }
+  }
+}

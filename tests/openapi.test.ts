@@ -237,6 +237,22 @@ describe("OpenAPI document", () => {
       expect(refs).toContain(`#/components/schemas/${id}`);
   });
 
+  it("gives an example of every request body, 2xx response and path parameter", () => {
+    for (const { path, method, operation } of operations) {
+      const at = `${method} ${path}`;
+      if (operation.requestBody)
+        expect(operation.requestBody.content["application/json"], at).toHaveProperty("example");
+      for (const [status, response] of Object.entries(operation.responses as Json))
+        if (Number(status) < 300)
+          expect(response.content["application/json"], `${at} ${status}`).toHaveProperty("example");
+      for (const p of ((operation.parameters ?? []) as Json[]).filter((p) => p.in === "path"))
+        expect(p, at).toHaveProperty("example");
+    }
+    expect(document.webhooks.ownerEvent.post.requestBody.content["application/json"].example).toMatchObject({
+      id: expect.stringMatching(/^evt_/),
+    });
+  });
+
   it("refuses a query parameter that isn't listed above", () => {
     const params = (method: string, path: string) =>
       (document.paths[path][method].parameters ?? []) as Json[];

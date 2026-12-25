@@ -2,7 +2,7 @@
 
 This folder deploys the **single Workflows application pipeline** to the Google Cloud project `qsb-app` in `europe-west2`: the API service → the `qsb-withdrawal` workflow → the coordinator service → Runpod, with the coordinator re-checking every hit on the CPU in-process ([how a withdrawal runs](../README.md#how-a-withdrawal-runs)). The web app and API are served at `https://qsbvault.app`. GPU searches run on a Runpod serverless endpoint that an operator creates by hand ([Runpod endpoint](#runpod-endpoint)); this stack declares no Runpod resource and no GPU infrastructure. The state bucket, image repository, custom roles, secrets and the GitHub deploy identity come from the [project-owner bootstrap](../ops/github-gcp/README.md), which also lists the order in which a new deployment is set up.
 
-Applying Terraform doesn't turn mainnet on and doesn't authorize a spend: the deploy-time switches do the first ([runbook](../docs/OPERATIONAL-RUNBOOK.md#deploy-time-mainnet-and-submit-switches)), and every withdrawal needs the user's approval.
+Applying Terraform doesn't turn mainnet on and doesn't authorize a spend: the deploy-time switches do the first ([runbook](../docs/operator/OPERATIONAL-RUNBOOK.md#deploy-time-mainnet-and-submit-switches)), and every withdrawal needs the user's approval.
 
 ## Resources
 
@@ -15,7 +15,7 @@ Applying Terraform doesn't turn mainnet on and doesn't authorize a spend: the de
 | Runtime image | One image for all three services, `europe-west2-docker.pkg.dev/qsb-app/qsb/app@sha256:…`, by digest. `QSB_SERVICE` picks the entry point (`server/cloud-run.ts`) |
 | Identities | One service account per service (`qsb-api`, `qsb-coordinator`, `qsb-webhooks`), the workflow's (`qsb-workflow`) and the schedule's (`qsb-scheduler`), with no keys; the operators' grants ([IAM](#iam-and-accepted-trade-offs)) |
 | Operations | Cloud Monitoring alert policies on 5xx responses of each service, on failed withdrawal executions, on withdrawals paused for an operator and on stray payments (log-based metrics); service logs in Cloud Logging |
-| Webhook retries (off by default) | With `webhook_dispatcher_enabled`, Cloud Run service `qsb-webhooks` and a Cloud Scheduler job that calls it every 5 minutes (`webhooks.tf`); see [Scheduled webhook dispatcher](../docs/OPERATIONAL-RUNBOOK.md#scheduled-webhook-dispatcher) |
+| Webhook retries (off by default) | With `webhook_dispatcher_enabled`, Cloud Run service `qsb-webhooks` and a Cloud Scheduler job that calls it every 5 minutes (`webhooks.tf`); see [Scheduled webhook dispatcher](../docs/operator/OPERATIONAL-RUNBOOK.md#scheduled-webhook-dispatcher) |
 | External | The Runpod serverless endpoint; the secrets `qsb-runpod` (the coordinator's Runpod API key) and optional `qsb-slipstream` (the API's MARA Slipstream credential), created by the bootstrap and given their values by a project owner; the optional Cloud KMS fee key; the Cloud DNS zone and the domain registration. Terraform reads these and never holds a secret value |
 
 Every service serves one request per instance. `max_instances` (default 2, at most 10) bounds the API's and the coordinator's instances, so at most that many requests run at once on each; the dispatcher runs on at most one. `max_instances = 0` freezes the stack: every service is scaled by hand to zero instances, so nothing reads or writes the records. No Cloud Armor policy, WAF or rate limit is set up.
@@ -39,12 +39,12 @@ The deploy reads them from `gs://qsb-app-tfstate/qsb/main/app.tfvars.json` and p
 | `domain`, `dns_zone` | `qsbvault.app`, `qsbvault-app` | the load balancer's certificate, the API's origin, and the zone that holds the domain |
 | `operator_members` | `user:` or `group:` members | the people who reconcile by hand; at least one, never a service account, domain or public member |
 | `runpod_endpoint_id`, `runpod_api_key_secret`, `grinder_image`, `grinder_commit` | all four, or all empty | the GPU backend; see [Runpod endpoint](#runpod-endpoint) |
-| `mainnet_enabled`, `exact_submit_enabled` | `false` by default | changed only with the user's explicit approval; see the [switch matrix](../docs/OPERATIONAL-RUNBOOK.md#deploy-time-mainnet-and-submit-switches) |
-| `api_keys_enabled` | `false` | scoped API keys ([docs/API.md](../docs/API.md#api-keys)); turned on only with the maintainer's explicit approval of third-party access |
+| `mainnet_enabled`, `exact_submit_enabled` | `false` by default | changed only with the user's explicit approval; see the [switch matrix](../docs/operator/OPERATIONAL-RUNBOOK.md#deploy-time-mainnet-and-submit-switches) |
+| `api_keys_enabled` | `false` | scoped API keys ([docs/operator/API.md](../docs/operator/API.md#api-keys)); turned on only with the maintainer's explicit approval of third-party access |
 | `slipstream_secret` | empty, or `qsb-slipstream` | the API's optional MARA Slipstream credential; see [MARA Slipstream credential](#mara-slipstream-credential) |
 | `service_fee_enabled`, `service_fee_signers` | `false`, empty | offers the optional USD 200 service fee; see [Service fee key](#service-fee-key) |
-| `webhook_dispatcher_enabled` | `false` | see [Scheduled webhook dispatcher](../docs/OPERATIONAL-RUNBOOK.md#scheduled-webhook-dispatcher) |
-| `owner_allowlist`, `owner_max_active_jobs`, `owner_max_gpu_seconds` | off | the [per-owner limits](../docs/OPERATIONAL-RUNBOOK.md#per-owner-limits) on the API and coordinator; they add no IAM grant and enable nothing |
+| `webhook_dispatcher_enabled` | `false` | see [Scheduled webhook dispatcher](../docs/operator/OPERATIONAL-RUNBOOK.md#scheduled-webhook-dispatcher) |
+| `owner_allowlist`, `owner_max_active_jobs`, `owner_max_gpu_seconds` | off | the [per-owner limits](../docs/operator/OPERATIONAL-RUNBOOK.md#per-owner-limits) on the API and coordinator; they add no IAM grant and enable nothing |
 | `max_instances` | `2` | instances per service; `0` freezes the stack |
 | `alert_notification_channels` | empty | existing Cloud Monitoring notification channels; empty creates the alert policies without notifications |
 
@@ -108,7 +108,7 @@ To stand it up, in this order:
 1. **Image.** Take the grinder image reference by digest and its pqb commit from the image build's job summary ([`worker/gpu/README.md`](../worker/gpu/README.md)): `ghcr.io/starknet-innovation/qsb-app-grinder@sha256:<64 hex>` is `grinder_image`, and the commit, also in the image's `io.starknet-innovation.qsb.pqb-commit` label, is `grinder_commit`. A tag is refused, and so is a commit other than the one `src/pqb-core/provenance.json` pins. The image is a public GHCR package, so Runpod pulls it with no registry credential.
 2. **Endpoint.** In the Runpod account, create a serverless endpoint that runs exactly that image reference (the coordinator compares the `image` Runpod's endpoint API reports for the endpoint itself), with no container registry credential set, and with:
    - GPU: RTX 4090 only (`NVIDIA GeForce RTX 4090`, pool `ADA_24`), with no other GPU type or pool;
-   - workers: minimum 0 and production maximum 8 pending Runpod support's explanation of the measured concurrency ceiling. The account limit and app ceiling are both 30 ([runbook](../docs/OPERATIONAL-RUNBOOK.md#gpu-capacity-and-spend));
+   - workers: minimum 0 and production maximum 8 pending Runpod support's explanation of the measured concurrency ceiling. The account limit and app ceiling are both 30 ([runbook](../docs/operator/OPERATIONAL-RUNBOOK.md#gpu-capacity-and-spend));
    - scaling: queue delay (`QUEUE_DELAY`), not request count: under request-count scaling Runpod reports no idle timeout and the coordinator refuses the endpoint;
    - idle timeout: set explicitly, at most 5 s (`maxIdleSeconds`); start-up (init) timeout: set explicitly, at most 120 s (`maxInitSeconds`). Runpod reports an unset start-up timeout as null, which the coordinator refuses;
    - execution timeout: 420 s (`executionTimeoutMs`);
@@ -120,14 +120,14 @@ To stand it up, in this order:
 
 Only the coordinator gets the four Runpod settings and the secret grant; the API and the webhook dispatcher get neither. The coordinator isn't attached to a VPC, so it reaches Runpod over Cloud Run's own outbound internet access. The key never appears in Terraform, state, a request body or a log.
 
-**Served release.** The stack serves one solver release derived from the upstream commit in `src/pqb-core/provenance.json` and the canonical digest of `contracts/pqb-grinder-v1.json`. Terraform derives the ID, requires the build manifest to record it and sets `SOLVER_RELEASE_ID` when the four Runpod settings are present. The release-ID prefix and the endpoint-ID and image patterns come from `server/grinder-identifiers.json`. [Release identity](../docs/GRINDER.md#the-served-release)
+**Served release.** The stack serves one solver release derived from the upstream commit in `src/pqb-core/provenance.json` and the canonical digest of `contracts/pqb-grinder-v1.json`. Terraform derives the ID, requires the build manifest to record it and sets `SOLVER_RELEASE_ID` when the four Runpod settings are present. The release-ID prefix and the endpoint-ID and image patterns come from `server/grinder-identifiers.json`. [Release identity](../docs/operator/GRINDER.md#the-served-release)
 
-**Limits.** The coordinator's environment (`GPU_WORKERS_MAX`, `GPU_WORKERS_MIN`, `GPU_EXECUTION_TIMEOUT_MS`, `GPU_MAX_IDLE_SECONDS`, `GPU_MAX_INIT_SECONDS`, `MAX_JOB_USD`, `MIN_USD_PER_GPU_HOUR`) and the `gpu_limits` output publish `workersMax`, `workersMin`, `executionTimeoutMs`, `maxIdleSeconds`, `maxInitSeconds`, `maxJobUsd` and `minUsdPerGpuHour` from `server/gpu-spend.json`, and the `gpu_limits` output also publishes `maxRaisedJobUsd`; Terraform doesn't duplicate those literals. The cap is USD 100 of reserved GPU time per withdrawal: each submission's worker start-up, execution timeout and idle wait. An audited operator raise can lift one paused withdrawal's cap to at most `maxRaisedJobUsd` (USD 300) ([runbook](../docs/OPERATIONAL-RUNBOOK.md#raise-a-withdrawals-gpu-cap)). For each withdrawal the coordinator reads the RTX 4090 price from Runpod, records it on the job and derives that job's GPU-seconds cap from it, so there is no fixed GPU-seconds cap to configure here. A price below `minUsdPerGpuHour` (USD 0.50 an hour) is refused like an unreadable one: nothing is submitted and the withdrawal pauses. When a tick has work to send, the coordinator reads the endpoint from Runpod and doesn't submit unless its image, GPU type, worker limits, timeouts and container settings match the above. Crash loops and Runpod's own retries are outside the cap, so it doesn't bound the whole invoice. The spend rules are in the runbook's [GPU capacity and spend](../docs/OPERATIONAL-RUNBOOK.md#gpu-capacity-and-spend). Applying Terraform doesn't call Runpod or start a workflow, and configuring the endpoint doesn't enable mainnet or exact submission.
+**Limits.** The coordinator's environment (`GPU_WORKERS_MAX`, `GPU_WORKERS_MIN`, `GPU_EXECUTION_TIMEOUT_MS`, `GPU_MAX_IDLE_SECONDS`, `GPU_MAX_INIT_SECONDS`, `MAX_JOB_USD`, `MIN_USD_PER_GPU_HOUR`) and the `gpu_limits` output publish `workersMax`, `workersMin`, `executionTimeoutMs`, `maxIdleSeconds`, `maxInitSeconds`, `maxJobUsd` and `minUsdPerGpuHour` from `server/gpu-spend.json`, and the `gpu_limits` output also publishes `maxRaisedJobUsd`; Terraform doesn't duplicate those literals. The cap is USD 100 of reserved GPU time per withdrawal: each submission's worker start-up, execution timeout and idle wait. An audited operator raise can lift one paused withdrawal's cap to at most `maxRaisedJobUsd` (USD 300) ([runbook](../docs/operator/OPERATIONAL-RUNBOOK.md#raise-a-withdrawals-gpu-cap)). For each withdrawal the coordinator reads the RTX 4090 price from Runpod, records it on the job and derives that job's GPU-seconds cap from it, so there is no fixed GPU-seconds cap to configure here. A price below `minUsdPerGpuHour` (USD 0.50 an hour) is refused like an unreadable one: nothing is submitted and the withdrawal pauses. When a tick has work to send, the coordinator reads the endpoint from Runpod and doesn't submit unless its image, GPU type, worker limits, timeouts and container settings match the above. Crash loops and Runpod's own retries are outside the cap, so it doesn't bound the whole invoice. The spend rules are in the runbook's [GPU capacity and spend](../docs/operator/OPERATIONAL-RUNBOOK.md#gpu-capacity-and-spend). Applying Terraform doesn't call Runpod or start a workflow, and configuring the endpoint doesn't enable mainnet or exact submission.
 
 **Who can read the key.** `qsb-runpod` can be read by:
 
 - the coordinator's service account, when it calls Runpod;
-- the operators, directly, for [reconciliation](../docs/OPERATIONAL-RUNBOOK.md#reconcile-an-unknown-gpu-submission);
+- the operators, directly, for [reconciliation](../docs/operator/OPERATIONAL-RUNBOOK.md#reconcile-an-unknown-gpu-submission);
 - project owners;
 - `qsb-deploy`, and so any deploy job that runs on the `qsb-deploy` environment: it can change the secret's IAM, and deploy code that runs as the coordinator.
 
@@ -155,13 +155,13 @@ To back out, set `slipstream_secret = ""` and deploy; the secret itself is left 
 
 ## Service fee key
 
-The optional service fee ([docs/API.md](../docs/API.md#service-fee)) is paid to the P2WPKH address of a Cloud KMS key. To offer it:
+The optional service fee ([docs/operator/API.md](../docs/operator/API.md#service-fee)) is paid to the P2WPKH address of a Cloud KMS key. To offer it:
 
 1. **Key.** A project owner creates it once, with `ops/service-fee-key/key.py` ([README](../ops/service-fee-key/README.md)): `qsb/service-fee`, `EC_SIGN_SECP256K1_SHA256`, HSM, in this project and region, with the named signers and read access for `qsb-deploy`.
 2. **Wire it.** Set `service_fee_enabled = true` and `service_fee_signers` to exactly the users `key.py` named, upload the tfvars and deploy. The plan reads the key, its version 1 and its public key, checks they're an enabled `EC_SIGN_SECP256K1_SHA256` HSM key in this project and region, reads the key's IAM policy and refuses it unless only `service_fee_signers` can sign, and adds the API's `QSB_SERVICE_FEE_PUBLIC_KEY` and, for each signer, `roles/serviceusage.serviceUsageConsumer` on the project (so the sweep, run with their own sign-in, can bill its Cloud KMS calls to this project), and nothing else. Terraform declares no Cloud KMS resource and grants no Cloud KMS role: `ops/service-fee-key` manages the key's IAM, and Terraform only checks it. No service account of the stack can sign.
-3. **Check.** `GET /v1/config` reports a `serviceFeeAddress`, and it's the address that `npm run service-fee -- address` prints ([runbook](../docs/OPERATIONAL-RUNBOOK.md#service-fee)).
+3. **Check.** `GET /v1/config` reports a `serviceFeeAddress`, and it's the address that `npm run service-fee -- address` prints ([runbook](../docs/operator/OPERATIONAL-RUNBOOK.md#service-fee)).
 
-To stop offering it, set `service_fee_enabled = false` and deploy. The key and what its address holds are left alone; moving the funds is in the [runbook](../docs/OPERATIONAL-RUNBOOK.md#service-fee).
+To stop offering it, set `service_fee_enabled = false` and deploy. The key and what its address holds are left alone; moving the funds is in the [runbook](../docs/operator/OPERATIONAL-RUNBOOK.md#service-fee).
 
 ## IAM and accepted trade-offs
 
@@ -198,9 +198,9 @@ Every update is a deploy from `main`: merge the reviewed change, and the deploy 
 - The non-hashed files (such as `qsb/*.py`) are replaced before `index.html`, so a page loaded mid-apply can mix versions.
 - A tab opened before the deploy asks for the old solver-worker file when it starts the worker, and that file is gone.
 
-**Caching.** Assets are cached for a year (`immutable`); every other file is revalidated on each request (`no-cache`), and Cloud CDN caches by those headers and never caches a missing object. So a deploy needs no cache invalidation. To clear the cache anyway: `gcloud compute url-maps invalidate-cdn-cache qsb-web --path '/*' --global --project qsb-app`. API requests are never cached and reach the API with their headers, cookies and query as the client sent them ([docs/API.md](../docs/API.md#request-headers)). No SPA error rewrite is configured, so API errors are never rewritten into a misleading HTML success.
+**Caching.** Assets are cached for a year (`immutable`); every other file is revalidated on each request (`no-cache`), and Cloud CDN caches by those headers and never caches a missing object. So a deploy needs no cache invalidation. To clear the cache anyway: `gcloud compute url-maps invalidate-cdn-cache qsb-web --path '/*' --global --project qsb-app`. API requests are never cached and reach the API with their headers, cookies and query as the client sent them ([docs/operator/API.md](../docs/operator/API.md#credentials-and-cors)). No SPA error rewrite is configured, so API errors are never rewritten into a misleading HTML success.
 
-**Rollback.** Revert `main` to an approved earlier commit through a reviewed PR, and review the plan the deploy makes. A rollback never releases consumed commitments or reservations, never duplicates paid work, and doesn't authorize a spend. Don't roll back reservation semantics or replay old workflows without a reviewed reconciliation decision ([runbook](../docs/OPERATIONAL-RUNBOOK.md#rollback)). The records database and the web bucket have `prevent_destroy`, and the database delete protection, so `terraform destroy` can't discard durable data; removal is a separate explicit action.
+**Rollback.** Revert `main` to an approved earlier commit through a reviewed PR, and review the plan the deploy makes. A rollback never releases consumed commitments or reservations, never duplicates paid work, and doesn't authorize a spend. Don't roll back reservation semantics or replay old workflows without a reviewed reconciliation decision ([runbook](../docs/operator/OPERATIONAL-RUNBOOK.md#rollback)). The records database and the web bucket have `prevent_destroy`, and the database delete protection, so `terraform destroy` can't discard durable data; removal is a separate explicit action.
 
 ## Validation without cloud changes
 
@@ -230,4 +230,4 @@ With `--deploy` it also requires `var.region` to be `europe-west2` and every pla
 
 ## Switches and limits
 
-`mainnet_enabled` and `exact_submit_enabled` are the [deploy-time switches](../docs/OPERATIONAL-RUNBOOK.md#deploy-time-mainnet-and-submit-switches). `owner_allowlist`, `owner_max_active_jobs` and `owner_max_gpu_seconds` (default: off) set the [per-owner limits](../docs/OPERATIONAL-RUNBOOK.md#per-owner-limits) on the API and coordinator; they add no IAM grant and enable nothing.
+`mainnet_enabled` and `exact_submit_enabled` are the [deploy-time switches](../docs/operator/OPERATIONAL-RUNBOOK.md#deploy-time-mainnet-and-submit-switches). `owner_allowlist`, `owner_max_active_jobs` and `owner_max_gpu_seconds` (default: off) set the [per-owner limits](../docs/operator/OPERATIONAL-RUNBOOK.md#per-owner-limits) on the API and coordinator; they add no IAM grant and enable nothing.

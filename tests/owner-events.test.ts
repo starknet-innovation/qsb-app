@@ -587,7 +587,7 @@ describe("error codes", () => {
 
 describe("operator notes", () => {
   it("lists every row the reconcile CLIs now write, and who can read webhook secrets", async () => {
-    const runbook = readFileSync(path.join(process.cwd(), "docs/OPERATIONAL-RUNBOOK.md"), "utf8");
+    const runbook = readFileSync(path.join(process.cwd(), "docs/operator/OPERATIONAL-RUNBOOK.md"), "utf8");
     // What a reconcile writes through the recorder beyond its own rows.
     const inner = new MemoryStore();
     await registerWebhook(inner, "owner-a", { url: "https://hooks.example.com/" }, receiver().resolve);
