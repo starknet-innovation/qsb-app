@@ -14,7 +14,7 @@ import {
   RunpodServerless,
   runpodSettledAfterMs,
 } from "../server/runpod";
-import { ProviderJobPending, ProviderRateLimited, UnreadableOutput, type WorkerRequest } from "../server/compute";
+import { ProviderJobPending, ProviderRateLimited, ProviderUnavailable, UnreadableOutput, type WorkerRequest } from "../server/compute";
 import { computeConfigured, configuredCompute } from "../server/compute-provider";
 import { assertGpuPrice, gpuSpendLimits } from "../server/gpu-spend";
 
@@ -1022,6 +1022,40 @@ describe("health", () => {
   it("is rate limited, not unavailable, on HTTP 429", async () => {
     const error = await failure(checking(json({ title: "Too Many Requests" }, 429)).provider.health());
     expect(error).toBeInstanceOf(ProviderRateLimited);
+  });
+});
+
+describe("a request Runpod didn't answer", () => {
+  const paths: [string, string, (p: RunpodServerless) => Promise<unknown>][] = [
+    ["status", `GET ${JOBS}/status/job-1`, (p) => p.status("job-1", identity, "2026-01-01T00:00:00.000Z")],
+    ["cancel", `POST ${JOBS}/cancel/job-1`, (p) => p.cancel("job-1")],
+    ["health", `GET ${JOBS}/health`, (p) => p.health()],
+    ["endpoint image", `GET ${ENDPOINT_URL}`, (p) => p.endpointImage()],
+    ["configuration", `GET ${ENDPOINT_URL}`, (p) => p.confirm()],
+  ];
+  const lost = () => { throw new TypeError("fetch failed"); };
+  it.each(paths)("is ProviderUnavailable for a %s request", async (_name, route, call) => {
+    for (const reply of [lost, json({}, 408), json({}, 500), json({}, 502), json({}, 503), { status: 504, text: "" }])
+      expect(await failure(call(world({ [route]: reply }).provider))).toBeInstanceOf(ProviderUnavailable);
+    // An answer that refuses the request isn't an outage.
+    for (const status of [400, 401, 403])
+      expect(await failure(call(world({ [route]: json({}, status) }).provider))).not.toBeInstanceOf(ProviderUnavailable);
+  });
+  it("is ProviderUnavailable when the API key can't be read, but not when the key is malformed", async () => {
+    const w = world();
+    w.readKey.mockRejectedValue(new Error("14 UNAVAILABLE"));
+    expect(await failure(w.provider.health())).toBeInstanceOf(ProviderUnavailable);
+    const bad = world();
+    bad.readKey.mockResolvedValue("short");
+    expect(await failure(bad.provider.health())).not.toBeInstanceOf(ProviderUnavailable);
+  });
+  it("is never ProviderUnavailable for a paid submission: its outcome is unknown", async () => {
+    for (const reply of [lost, json({}, 503)]) {
+      const w = world({ [`POST ${JOBS}/run`]: reply });
+      const error = await failure((await prep(w.provider))());
+      expect(error.message).toBe("SubmissionOutcomeUnknown");
+      expect(error).not.toBeInstanceOf(ProviderUnavailable);
+    }
   });
 });
 

@@ -28,7 +28,7 @@ for name, (repo, commit) in SOURCES.items():
             for filename in FILES:
                 target = staging / filename
                 target.parent.mkdir(parents=True, exist_ok=True)
-                subprocess.run(['curl', '--fail', '--silent', '--show-error', '--location', '--max-time', '60',
+                subprocess.run(['curl', '--fail', '--silent', '--show-error', '--location', '--retry', '4', '--max-time', '60',
                     f'https://raw.githubusercontent.com/{repo}/{commit}/{filename}', '--output', str(target)], check=True)
             (staging / '.commit').write_text(commit)
             (staging / '.scope').write_text(marker)

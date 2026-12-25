@@ -4,9 +4,9 @@ A web app, API and SDK for quantum-safe Bitcoin PQB vaults: vault secrets are ge
 
 Evaluating QSB for custody? Start with [QSB for custodians](docs/CUSTODIANS.md).
 
-**Not a production release.** It runs on Bitcoin mainnet without production hardening, and mainnet operations are off unless the deployment's switches turn them on. Do not use this repository to hold real funds. [Status](docs/STATUS.md) describes the deployment and what's open.
+**Not a production release.** The service at https://qsbvault.app is open on Bitcoin mainnet, with no allowlist and no maximum amount, and it runs without production hardening. One completed PQB withdrawal is on record, from a [Ledger pilot](https://github.com/starknet-innovation/webapp-ledger-qsb#mainnet-ledger-pilot), and no external audit. Deposits are real bitcoin: use only small amounts you can afford to lose. [Status](docs/STATUS.md) describes the live settings and what's open. In this repository, the mainnet switches default to off.
 
-For new SDK and CLI vaults, [external ECDSA signing](docs/PQB.md#external-ecdsa-signing) supports native 2-of-3 or a threshold provider’s group key alongside PQB. Browser vaults use a seed-derived key.
+For new SDK and CLI vaults, [external ECDSA signing](docs/PQB.md#external-ecdsa-signing) supports native 2-of-3 or a threshold provider’s group key alongside PQB. Browser vaults use a seed-derived key. That quorum covers the ECDSA key only. The PQB seed is a single-party secret, so if ECDSA is broken, no quorum protects the vault ([quorum limit](docs/PQB.md#quorum-limit)).
 
 ## What is included
 
@@ -26,9 +26,9 @@ For new SDK and CLI vaults, [external ECDSA signing](docs/PQB.md#external-ecdsa-
 
 ## How a withdrawal runs
 
-1. The browser generates the vault locally. The SDK registers a public descriptor produced and durably backed up by an external key manager ([SDK custody](sdk/README.md#pqb-external-custody)). Both register only public data. The user signs the one deposit in their wallet, and the API relays it to MARA Slipstream. If the deployment offers it, the user can choose to pay the optional USD 200 service fee in BTC as a second output of that deposit ([service fee](docs/API.md#service-fee)).
+1. The browser generates the vault locally. The SDK registers a public descriptor produced and durably backed up by an external key manager ([SDK custody](sdk/README.md#pqb-external-custody)). Both register only public data. The user signs the one deposit in their wallet, and the API relays it to MARA Slipstream. The user can choose to pay the optional USD 200 service fee, which qsbvault.app offers, in BTC as a second output of that deposit ([service fee](docs/API.md#service-fee)).
 2. `POST /api/jobs` in `createApp` (`server/app.ts`) checks the served solver release, reserves the vault's outpoints atomically, writes the job and calls `startWorkflow`, which starts an execution of the `qsb-withdrawal` workflow (`server/workflow-start.ts`).
-3. The workflow's `coordinateSearch` step calls the coordinator service (`terraform/workflow.tf`). The coordinator submits GPU work to the Runpod endpoint (`server/runpod.ts`), as many chunks at once as the endpoint's worker maximum allows (at most `workersMax`, 30, per withdrawal), polls them, and re-checks every hit with its own CPU reference (`server/pqb-reference.ts`). If the CPU refuses any candidate, the coordinator holds its chunk for operator review without applying a hit from that chunk. Before the first paid submission it reads the RTX 4090 price from Runpod and freezes it on the job; each withdrawal may reserve at most USD 100 of GPU worker time at that price, where every submission reserves a worker cold start, its execution timeout and the worker's idle wait after it. A temporary failure at its read-only chain identity check is retried; a persistent outage pauses the withdrawal and drains existing GPU jobs without repeating submissions.
+3. The workflow's `coordinateSearch` step calls the coordinator service (`terraform/workflow.tf`). The coordinator submits GPU work to the Runpod endpoint (`server/runpod.ts`), as many chunks at once as the endpoint's worker maximum allows (at most `workersMax`, 30, per withdrawal), polls them, and re-checks every hit with its own CPU reference (`server/pqb-reference.ts`). If the CPU refuses any candidate, the coordinator holds its chunk for operator review without applying a hit from that chunk. Before the first paid submission it reads the RTX 4090 price from Runpod and freezes it on the job; each withdrawal may reserve at most USD 100 of GPU worker time at that price (up to USD 300 after an audited operator raise), where every submission reserves a worker cold start, its execution timeout and the worker's idle wait after it. A temporary failure at its read-only chain identity check is retried; a persistent outage pauses the withdrawal and drains existing GPU jobs without repeating submissions.
 4. Once solved, the browser assembles and signs the withdrawal locally. `POST /api/jobs/:id/submit` checks the exact spend, runs the offline Core check and posts it once to MARA Slipstream ([exact submission](docs/EXACT-SUBMIT.md)).
 
 The GPU search is upstream's grinder from `fireblocks-labs/pqb` at the commit `src/pqb-core/provenance.json` pins; the served release is derived from that pin ([app / grinder boundary](docs/GRINDER.md), [PQB vaults](docs/PQB.md)). Crash loops and Runpod's own retries are outside the cap ([GPU capacity and spend](docs/OPERATIONAL-RUNBOOK.md#gpu-capacity-and-spend)).
@@ -37,7 +37,7 @@ The deployed API (`server/cloud-run.ts`, on Cloud Run) serves mainnet only. The 
 
 ## Documentation
 
-- [Status](docs/STATUS.md): the deployment, what's done and what's open.
+- [Status](docs/STATUS.md): the live settings, the deployment, what's done and what's open.
 - [First mainnet withdrawal](docs/FIRST-MAINNET-WITHDRAWAL.md): the on-chain record of the first deposit and withdrawal (#22).
 - [API](docs/API.md): prefixes, OpenAPI, errors, per-owner limits, events and webhooks, idempotency and API keys.
 - [Operational runbook](docs/OPERATIONAL-RUNBOOK.md): switches, GPU capacity and spend, incidents, reconciliation and rollback.
