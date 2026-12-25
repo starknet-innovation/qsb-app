@@ -7,7 +7,7 @@ import { ApiRequestError, QsbClient, preparedDepositSchema, publicApi } from "./
 import { QsbExit, exitWithdrawalSchema } from "./exit";
 import { ExternalAgentError, externalAgent } from "./agent";
 import { QsbError, qsbErrorCodes } from "./errors";
-import { Prompter, UsageError, assertOutputs, filePendingDeposits, readLines, readPsbtFile, readTextFile,
+import { Prompter, UsageError, assertOutputs, terminalSafe, filePendingDeposits, readLines, readPsbtFile, readTextFile,
   writePublicFile, type CliIo } from "./cli-io";
 
 const usage = `Usage: qsb <command> [options] (QSB_NETWORK must be mainnet)
@@ -22,7 +22,8 @@ No backups, passphrases, seeds, raw keys or session caches are accepted by this 
                   wallet signature (the agent's wallet.signMessage). withdraw create then has it signed.
   vault create --name <name> --descriptor <public JSON file>
   deposit prepare <vault> --amount <BTC> --fee-rate <sat/vB> --utxo <txid:vout>... --out <file>
-                  [--service-fee <max sats>]
+                  [--service-fee <max sats> [--service-fee-address <address>]]
+                  --service-fee-address refuses a fee quote that pays any other address.
   deposit submit --prepared <file> --signed <PSBT file> --accept-costs
   deposit status <vault> | deposit resubmit <vault>
   withdraw create <vault> [--helper <txid:vout>] --destination <address> --fee-rate <sat/vB> --accept-costs
@@ -72,7 +73,7 @@ const options = {
   name: { type: "string" }, descriptor: { type: "string" }, amount: { type: "string" },
   "fee-rate": { type: "string" }, utxo: { type: "string", multiple: true }, out: { type: "string" },
   prepared: { type: "string" }, signed: { type: "string" }, "accept-costs": { type: "boolean" },
-  "service-fee": { type: "string" }, helper: { type: "string" }, funding: { type: "string" }, destination: { type: "string" },
+  "service-fee": { type: "string" }, "service-fee-address": { type: "string" }, helper: { type: "string" }, funding: { type: "string" }, destination: { type: "string" },
   solver: { type: "string" }, "funding-tx": { type: "string" }, "helper-tx": { type: "string" }, "vault-id": { type: "string" },
   deposit: { type: "string" }, state: { type: "string" }, hits: { type: "string" }, queue: { type: "string" }, "approve-txid": { type: "string" },
   "approve-payout": { type: "string" }, require: { type: "string" }, help: { type: "boolean", short: "h" },
@@ -85,7 +86,7 @@ function point(value: string) {
 export async function runCli(argv: string[], io: CliIo): Promise<number> {
   const prompts = new Prompter(io);
   let diagnostic = "QSB setup failed. Check the API URL, payment identity and external agent.";
-  const print = (value: unknown) => io.stdout.write(JSON.stringify(value, null, 2) + "\n");
+  const print = (value: unknown) => io.stdout.write(terminalSafe(JSON.stringify(value, null, 2)) + "\n");
   try {
     const { values: v, positionals: words } = parseArgs({ args: argv, options, allowPositionals: true, strict: true });
     if (v.help || !words.length) { io.stdout.write(usage); return v.help ? 0 : 2; }
@@ -133,7 +134,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       if (action === "start") {
         const withdrawal = await exit.start({ costAccepted: cost(),
           approve: async (terms) => {
-            io.stderr.write(`New withdrawal intent, final once approved\nDeposit: ${terms.deposit.txid}:${terms.deposit.vout} (${terms.deposit.value} sats)\nDestination: ${terms.destination}\nPayout: ${terms.payout} sats\nFee: ${terms.fee} sats (${terms.feeRate} sat/vB)\n`);
+            io.stderr.write(terminalSafe(`New withdrawal intent, final once approved\nDeposit: ${terms.deposit.txid}:${terms.deposit.vout} (${terms.deposit.value} sats)\nDestination: ${terms.destination}\nPayout: ${terms.payout} sats\nFee: ${terms.fee} sats (${terms.feeRate} sat/vB)\n`));
             if (!terms.vaultInJournal)
               io.stderr.write("Warning: the journal had no record of this vault. Stop if it isn't the journal the vault has always used.\n");
             const approved = v["approve-payout"] ?? (io.interactive ? await prompts.line("Type the exact payout in sats to claim this intent: ") : undefined);
@@ -186,9 +187,13 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
           descriptor: JSON.parse(await readTextFile(io, need(v.descriptor, "--descriptor"))) })); return 0;
       case "deposit prepare": {
         arity(3); const file = out();
+        const feeAddress = v["service-fee-address"];
+        if (feeAddress !== undefined && !feeAddress) throw new UsageError("--service-fee-address is empty.");
+        if (feeAddress !== undefined && !v["service-fee"]) throw new UsageError("--service-fee-address needs --service-fee.");
         const prepared = await client.deposits.prepare(identifier(), { amount: parseBtc(need(v.amount, "--amount")),
           feeRate: need(v["fee-rate"], "--fee-rate"), utxos: (v.utxo ?? []).map(point),
-          ...(v["service-fee"] ? { serviceFee: { maxSats: v["service-fee"] } } : {}) });
+          ...(v["service-fee"] ? { serviceFee: { maxSats: v["service-fee"],
+            ...(feeAddress !== undefined ? { address: feeAddress } : {}) } } : {}) });
         await writePublicFile(io, file, JSON.stringify(prepared, null, 2) + "\n"); print(prepared); return 0;
       }
       case "deposit submit": {
@@ -221,7 +226,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
           throw new UsageError("Non-interactive submission requires --approve-txid after reviewing the exact transaction.");
         const signed = JSON.parse(await readTextFile(io, need(v.signed, "--signed")));
         const result = await client.withdrawals.submit(signed, { approve: async review => {
-          io.stderr.write(`Mainnet withdrawal ${review.txid}\nDestination: ${review.destination}\nPayout: ${review.outputValue} sats\nFee: ${review.fee} sats (${review.feeRate} sat/vB)\n`);
+          io.stderr.write(terminalSafe(`Mainnet withdrawal ${review.txid}\nDestination: ${review.destination}\nPayout: ${review.outputValue} sats\nFee: ${review.fee} sats (${review.feeRate} sat/vB)\n`));
           if (v["approve-txid"]) { io.stderr.write("Non-interactive approval: your external approval gate must have approved these exact bytes.\n"); return v["approve-txid"]; }
           return prompts.line("Type the exact transaction ID to submit: ");
         } });
