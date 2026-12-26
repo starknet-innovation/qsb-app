@@ -1060,6 +1060,19 @@ describe("owner limits", () => {
     expect(await saved()).toMatchObject({ status: "paused", error: expect.stringContaining("QSB_DEPLOYMENT_MAX_GPU_SECONDS_PER_DAY") });
   });
 
+  it("leaves a store failure reading the day's row to the workflow's retries, without pausing", async () => {
+    vi.stubEnv("QSB_DEPLOYMENT_MAX_GPU_SECONDS_PER_DAY", String(2 * UNIT));
+    await seed();
+    const get = store.get.bind(store);
+    vi.spyOn(store, "get").mockImplementation(async (rowPk, rowSk) => {
+      if (rowPk === DEPLOYMENT_GPU_PK) throw new Error("Unavailable");
+      return get(rowPk, rowSk);
+    });
+    await expect(handler(event)).rejects.toThrow("Unavailable");
+    expect(mocks.run).not.toHaveBeenCalled();
+    expect(await saved()).toMatchObject({ status: "queued" });
+  });
+
   it("never loosens the per-job cap", async () => {
     vi.stubEnv("QSB_OWNER_MAX_GPU_SECONDS", "1000000000");
     await seed({ gpuBudgetReservedSeconds: CAP - UNIT + 1 });

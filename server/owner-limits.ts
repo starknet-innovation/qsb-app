@@ -19,6 +19,9 @@ type Env = Record<string, string | undefined>;
 
 export class OwnerLimitsInvalid extends Error {}
 
+/** A GPU budget record that doesn't add up: it refuses, like a malformed limit, until reconciled. */
+export class GpuAccountingInvalid extends Error {}
+
 function positive(env: Env, name: string): number | null {
   const value = env[name]?.trim();
   if (!value) return null;
@@ -316,7 +319,7 @@ export async function deploymentGpuCharge(
   const sk = `DAY#${now.toISOString().slice(0, 10)}`;
   const row = await store.get(DEPLOYMENT_GPU_PK, sk);
   const used = row?.reservedSeconds ?? 0;
-  if (!seconds(used)) throw new Error(DEPLOYMENT_GPU_INVALID);
+  if (!seconds(used)) throw new GpuAccountingInvalid(DEPLOYMENT_GPU_INVALID);
   const total = (used as number) + SUBMISSION_RESERVATION_SECONDS;
   if (total > max) return undefined;
   return {
