@@ -13,14 +13,16 @@ import { MemoryStore } from "../server/store";
 const key = new Uint8Array(32).fill(9),
   pub = secp256k1.getPublicKey(key),
   payment = btc.p2wpkh(pub);
-function fixture(mode: "ok" | "spent" | "reorg" | "wrong-raw" = "ok") {
+function fixture(mode: "ok" | "spent" | "reorg" | "wrong-raw" = "ok", second?: "ok" | "spent" | "unmined" | "other-block" | "down") {
   const prev = new btc.Transaction();
   prev.addInput({ txid: "11".repeat(32), index: 0 });
   prev.addOutputAddress(payment.address!, 100000n);
   const raw = hex.encode(prev.toBytes(true, true)),
     block = "22".repeat(32);
-  const chain = new Esplora("https://example.invalid", async (url: any) => {
-    const p = new URL(String(url)).pathname;
+  const bases = second ? ["https://example.invalid", "https://second.invalid"] : "https://example.invalid";
+  const chain = new Esplora(bases, async (url: any) => {
+    const { pathname: p, origin } = new URL(String(url));
+    if (origin === "https://second.invalid" && second === "down" && p !== "/block-height/0") return new Response("", { status: 500 });
     let data: any;
     if (p === "/block-height/0")
       return new Response("000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f");
@@ -29,8 +31,10 @@ function fixture(mode: "ok" | "spent" | "reorg" | "wrong-raw" = "ok") {
         mode === "wrong-raw" ? raw.replace("0100000000", "0200000000") : raw,
       );
     if (p.endsWith("/status"))
-      data = { confirmed: true, block_height: 100, block_hash: block };
-    else if (p.includes("/outspend/")) data = { spent: mode === "spent" };
+      data = origin === "https://second.invalid" && second === "unmined"
+        ? { confirmed: false }
+        : { confirmed: true, block_height: 100, block_hash: origin === "https://second.invalid" && second === "other-block" ? "44".repeat(32) : block };
+    else if (p.includes("/outspend/")) data = { spent: (origin === "https://second.invalid" ? second : mode) === "spent" };
     else if (p.includes("/block-height/"))
       return new Response(mode === "reorg" ? "33".repeat(32) : block);
     else if (p.endsWith("/tip/height")) return new Response("102");
@@ -65,6 +69,20 @@ describe("chain checks and reservations", () => {
     await expect(
       reorg.chain.unspent(reorg.point, hex.encode(payment.script)),
     ).rejects.toThrow("reorganized");
+  });
+  it("treats an input as unspent, or spent, only when both providers say so", async () => {
+    const script = hex.encode(payment.script);
+    expect((await fixture("ok", "ok").chain.unspent(fixture().point, script)).confirmations).toBe(3);
+    await expect(fixture("spent", "spent").chain.unspent(fixture().point, script)).rejects.toThrow("already been spent");
+    expect(await fixture("ok", "ok").chain.status(fixture().point.txid)).toMatchObject({ confirmed: true });
+    await expect(fixture("ok", "unmined").chain.unspent(fixture().point, script)).rejects.toMatchObject({ code: "input_unconfirmed" });
+    await expect(fixture("ok", "other-block").chain.unspent(fixture().point, script)).rejects.toMatchObject({ code: "input_unconfirmed" });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await expect(fixture("ok", "down").chain.unspent(fixture().point, script)).rejects.toMatchObject({ code: "chain_unavailable" });
+    vi.restoreAllMocks();
+    for (const [first, second] of [["ok", "spent"], ["spent", "ok"]] as const)
+      await expect(fixture(first, second).chain.unspent(fixture().point, script))
+        .rejects.toMatchObject({ code: "chain_unavailable", message: expect.stringContaining("disagree") });
   });
   it("reserves both inputs and job atomically; a racing job leaves no partial rows", async () => {
     const store = new MemoryStore();

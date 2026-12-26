@@ -121,6 +121,7 @@
   "chain.ts | unspent | 409 attached | input_not_found | -",
   "chain.ts | unspent | ChainError | input_mismatch | Previous output amount or script mismatch.",
   "chain.ts | unspent | ChainError | input_unconfirmed | Input is unconfirmed or was reorganized out of the chain.",
+  "chain.ts | unspent | ChainError | chain_unavailable | Chain providers disagree about this input. Retry later.",
   "chain.ts | unspent | ChainError | input_spent | Input has already been spent.",
   "consensus.ts | verify | ConsensusError | consensus_rejected | -",
   "consensus.ts | verify | ConsensusError | consensus_rejected | -",
