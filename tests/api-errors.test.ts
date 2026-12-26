@@ -152,7 +152,7 @@ async function setup() {
     return route ? route() : new Response("", { status: 500 });
   });
   const miner = {
-    rates: vi.fn(async (): Promise<unknown> => ({})),
+    rates: vi.fn(async (): Promise<unknown> => ({ submit_fee_rate: 0, slipstream_rate: 0.001 })),
     status: vi.fn(async (): Promise<unknown> => {
       throw new Error("unknown");
     }),
@@ -1050,6 +1050,24 @@ describe("a deployment that serves PQB vaults only", () => {
     for (const point of [manifest.funding, manifest.helper!])
       expect(await f.store.get(`OUTPOINT#${point.txid}:${point.vout}`, "RESERVATION")).toMatchObject({ jobId });
     expect(workflow).toHaveBeenCalledOnce();
+  });
+
+  it("refuses a withdrawal fee below the miner's minimum, or when the minimum is unknown, writing and starting nothing", async () => {
+    vi.stubEnv("SOLVER_RELEASE_ID", servedRelease.id);
+    vi.stubEnv("WORKFLOW_NAME", "projects/qsb-test/locations/europe-west2/workflows/qsb-withdrawal");
+    const workflow = vi.spyOn(ExecutionsClient.prototype, "createExecution").mockResolvedValue([{ name: "execution" }] as never);
+    const f = await setup();
+    await f.putVault(confirmedVault);
+    vi.spyOn(f.chain, "unspent").mockResolvedValue({ previousTxHex: "00", confirmations: 1 });
+    const atomicPut = vi.spyOn(f.store, "atomicPut");
+    const create = (fee: bigint) => f.call("POST", "/jobs", { ...manifest, solverReleaseId: servedRelease.id,
+      fee: fee.toString(), outputValue: (BigInt(manifest.outputValue) + BigInt(manifest.fee) - fee).toString() }, { app: { ownerLimits: ownerOff } });
+    f.miner.rates.mockResolvedValue({ submit_fee_rate: 1, slipstream_rate: 1000 });
+    expect(await answer(await create(BigInt(manifest.fee)))).toMatchObject({ status: 400, body: { code: "withdrawal_invalid" } });
+    f.miner.rates.mockRejectedValue(new Error("down"));
+    expect(await answer(await create(BigInt(manifest.fee)))).toMatchObject({ status: 503, body: { code: "miner_rate_unavailable" } });
+    expect(atomicPut).not.toHaveBeenCalled();
+    expect(workflow).not.toHaveBeenCalled();
   });
 
   it("reports the served solver in GET /config: the grinder release and pqb-v1, or null without a served release", async () => {

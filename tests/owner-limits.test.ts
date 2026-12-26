@@ -50,7 +50,7 @@ async function fixture(limits?: OwnerLimits, store = new MemoryStore()) {
     network: "mainnet",
   });
   const chain = { unspent: vi.fn().mockResolvedValue({}), raw: vi.fn(), status: vi.fn() };
-  const miner = { submit: vi.fn(), test: vi.fn(), credential: vi.fn(), rates: vi.fn() };
+  const miner = { submit: vi.fn(), test: vi.fn(), credential: vi.fn(), rates: vi.fn(async () => ({ submit_fee_rate: 0, slipstream_rate: 0.001 })) };
   const app = createApp(store, {
     enabled: true,
     exactSubmit: true,

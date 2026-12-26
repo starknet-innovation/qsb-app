@@ -61,6 +61,7 @@ async function setup(options: Parameters<typeof createApp>[1] = {}) {
   const hooks = receiver();
   const app = createApp(store, {
     enabled: true,
+    miner: { rates: async () => ({ submit_fee_rate: 0, slipstream_rate: 0.001 }) } as never,
     webhooks: { transport: hooks.transport, resolve: hooks.resolve },
     ...options,
   });
