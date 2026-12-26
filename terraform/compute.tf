@@ -25,7 +25,7 @@ locals {
     var.service_fee_enabled ? { QSB_SERVICE_FEE_PUBLIC_KEY = local.service_fee_public_key } : {})
     coordinator = merge(local.records_env, {
       QSB_NETWORK = var.network, SOLVER_RELEASE_ID = local.solver_release_id, QSB_MAINNET_ENABLED = tostring(var.mainnet_enabled)
-      }, local.gpu_limit_env, local.owner_limit_env, local.compute ? {
+      }, local.gpu_limit_env, local.deployment_gpu_env, local.owner_limit_env, local.compute ? {
       RUNPOD_ENDPOINT_ID = var.runpod_endpoint_id, RUNPOD_API_KEY_SECRET = "projects/${var.project}/secrets/${var.runpod_api_key_secret}/versions/latest",
       QSB_GRINDER_IMAGE  = var.grinder_image, QSB_GRINDER_COMMIT = var.grinder_commit
     } : {})

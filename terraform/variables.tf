@@ -196,6 +196,15 @@ variable "owner_max_gpu_seconds" {
     error_message = "Use an integer number of seconds of at least one submission's reservation (maxInitSeconds + executionTimeoutMs / 1000 + maxIdleSeconds in server/gpu-spend.json), or null for no owner budget."
   }
 }
+variable "deployment_max_gpu_seconds_per_day" {
+  description = "GPU seconds all withdrawals together may reserve in one UTC day (QSB_DEPLOYMENT_MAX_GPU_SECONDS_PER_DAY, coordinator only). Once a day's reservations can't cover another submission, new paid submissions wait for the next day; running work is untouched. It only adds to the per-withdrawal and per-owner limits, and must cover at least one submission's reservation. The default, 1,000,000 seconds (about 278 GPU hours), is a recommendation to review. Null: no daily cap."
+  type        = number
+  default     = 1000000
+  validation {
+    condition     = var.deployment_max_gpu_seconds_per_day == null ? true : var.deployment_max_gpu_seconds_per_day >= local.submission_reservation_seconds && var.deployment_max_gpu_seconds_per_day <= 9007199254740991 && floor(var.deployment_max_gpu_seconds_per_day) == var.deployment_max_gpu_seconds_per_day
+    error_message = "Use an integer number of seconds of at least one submission's reservation, or null for no daily cap."
+  }
+}
 variable "build_manifest_path" {
   type        = string
   default     = null

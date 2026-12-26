@@ -31,6 +31,8 @@ locals {
     MAX_JOB_USD              = tostring(local.gpu_spend.maxJobUsd)
     MIN_USD_PER_GPU_HOUR     = tostring(local.gpu_spend.minUsdPerGpuHour)
   }
+  # The coordinator's daily cap across all withdrawals, when set (server/owner-limits.ts).
+  deployment_gpu_env = var.deployment_max_gpu_seconds_per_day == null ? {} : { QSB_DEPLOYMENT_MAX_GPU_SECONDS_PER_DAY = tostring(var.deployment_max_gpu_seconds_per_day) }
   # Unset switches add no keys, so a default plan leaves both environments as they were.
   owner_limit_env = merge(
     length(var.owner_allowlist) > 0 ? { QSB_OWNER_ALLOWLIST = join(",", sort(var.owner_allowlist)) } : {},
@@ -237,18 +239,19 @@ locals {
 resource "terraform_data" "deploy_settings" {
   input = {
     shown = {
-      network                    = var.network
-      mainnet_enabled            = var.mainnet_enabled
-      exact_submit_enabled       = var.exact_submit_enabled
-      api_keys_enabled           = var.api_keys_enabled
-      webhook_dispatcher_enabled = var.webhook_dispatcher_enabled
-      service_fee_enabled        = var.service_fee_enabled
-      max_instances              = var.max_instances
-      owner_max_active_jobs      = var.owner_max_active_jobs
-      owner_max_gpu_seconds      = var.owner_max_gpu_seconds
-      grinder_commit             = var.grinder_commit
-      runpod_api_key_secret      = var.runpod_api_key_secret
-      slipstream_secret          = var.slipstream_secret
+      network                            = var.network
+      mainnet_enabled                    = var.mainnet_enabled
+      exact_submit_enabled               = var.exact_submit_enabled
+      api_keys_enabled                   = var.api_keys_enabled
+      webhook_dispatcher_enabled         = var.webhook_dispatcher_enabled
+      service_fee_enabled                = var.service_fee_enabled
+      max_instances                      = var.max_instances
+      owner_max_active_jobs              = var.owner_max_active_jobs
+      owner_max_gpu_seconds              = var.owner_max_gpu_seconds
+      deployment_max_gpu_seconds_per_day = var.deployment_max_gpu_seconds_per_day
+      grinder_commit                     = var.grinder_commit
+      runpod_api_key_secret              = var.runpod_api_key_secret
+      slipstream_secret                  = var.slipstream_secret
     }
     identifying = {
       for name, values in {

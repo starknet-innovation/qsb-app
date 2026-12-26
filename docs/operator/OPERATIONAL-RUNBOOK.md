@@ -125,7 +125,7 @@ A withdrawal pinned to a release this deployment no longer registers or searches
 
 ### Per-owner limits
 
-Three Terraform variables, all off by default, limit one owner. They reach the API and coordinator services only and only add refusals: the per-job allowance above always applies. See [API.md](API.md#per-owner-limits) for the routes and error codes.
+Three Terraform variables, all off by default, limit one owner. They reach the API and coordinator services only and only add refusals: the per-job allowance above always applies. See [API.md](API.md#per-owner-limits) for the routes and error codes. A fourth, `deployment_max_gpu_seconds_per_day`, is on by default and caps all owners together per day; it is described after them.
 
 **Every limit is per address.** An owner is the address string exactly as the wallet signed in, with no normalisation: a differently spelled form of the same wallet address is another owner, with its own `OWNER#` partition, slots and GPU budget. Without an allowlist, a fresh address gets fresh limits; with one, a partner with N listed addresses gets N of each.
 
@@ -141,6 +141,8 @@ Three Terraform variables, all off by default, limit one owner. They reach the A
 - **One write.** The coordinator commits the `OWNER#` job row, the `SYSTEM#RUNPOD#` admission row and, when configured, the owner's `LIMIT#GPU_SECONDS` row in one Firestore transaction. Firestore IAM is database-wide, so the coordinator's records role covers all three rows; no per-row grant is involved.
 - **Charging.** Before each paid POST, the coordinator charges the owner in the same conditional write as the job's reservation: what the job has reserved beyond its `ownerGpuChargedSeconds`. A job that started before the limit was set is charged its earlier reservations at its next submission; withdrawals that finished earlier are never charged. Charges are never refunded, whatever the outcome.
 - **At the budget** the coordinator behaves as at the per-job cap: it starts no new paid submission, lets running chunks finish, and pauses with "Owner GPU-time budget reached". It never touches or resubmits in-flight work. Job creation is refused once less than one submission's reservation is left, and fails with a 409 if another withdrawal charges the budget in between, so no inputs are reserved to a withdrawal that can't search.
+
+**`deployment_max_gpu_seconds_per_day`** (`QSB_DEPLOYMENT_MAX_GPU_SECONDS_PER_DAY`, coordinator only; default 1,000,000 seconds, null turns it off): GPU seconds all withdrawals together may reserve in one UTC day. Each paid submission charges what it reserves to the `SYSTEM#GPU_BUDGET` row for that day (`DAY#YYYY-MM-DD`), in the same transaction as the job's reservation and endpoint claim. Once the day can't cover another submission, the coordinator sends nothing new and polls again, as when the endpoint is full; running chunks finish, nothing is paused, and the next day starts a new row. A malformed value pauses withdrawals like the per-job cap, rather than lifting the cap. It caps spend per day across all owners, which the per-owner limits can't do while any fresh address is a new owner.
 
 To give an owner more GPU time, raise the variable and apply, then resume their paused withdrawals. Lowering a limit below current use refuses new work only. Record any change in the deployment record, as for the mainnet switches.
 

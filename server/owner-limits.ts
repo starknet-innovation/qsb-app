@@ -205,7 +205,7 @@ export class OwnerGpuBudget {
     job: Job,
     reservedSeconds: number,
     reserve: (job: Job) => void,
-    endpoint: AtomicWrite,
+    shared: AtomicWrite[],
   ): Promise<boolean> {
     for (let attempt = 0; attempt < 5; attempt++) {
       const total = this.total(job, reservedSeconds);
@@ -224,14 +224,13 @@ export class OwnerGpuBudget {
         await this.store.atomicPut([
           { row: { ...row, version: version + 1, job: next }, expected: version },
           { row: budget, expected: this.row?.version },
-          endpoint,
+          ...shared,
         ]);
       } catch (error) {
         // A changed job row (a pause, say) fails as a plain save would.
         if (!(error instanceof Conflict)) throw error;
         if ((await this.store.get(row.pk, row.sk))?.version !== version) throw error;
-        if ((await this.store.get(endpoint.row.pk, endpoint.row.sk))?.version !== endpoint.expected)
-          throw new EndpointAdmissionChanged();
+        if (await sharedRowChanged(this.store, shared)) throw new EndpointAdmissionChanged();
         const latest = await this.store.get(this.pk, GPU_SECONDS_SK);
         // The store may report a transaction conflict before the other write commits.
         if (latest?.version === this.row?.version) throw new EndpointAdmissionChanged();
@@ -247,11 +246,19 @@ export class OwnerGpuBudget {
   }
 }
 
+/** A deployment-wide row (an endpoint claim or the day's GPU budget) that another withdrawal wrote first. */
 export class EndpointAdmissionChanged extends Error {}
+
+async function sharedRowChanged(store: Store, shared: AtomicWrite[]) {
+  for (const write of shared)
+    if ((await store.get(write.row.pk, write.row.sk))?.version !== write.expected) return true;
+  return false;
+}
 
 /**
  * Save a paid submission's intent before its POST: `reserve` records the per-job reservation and the
- * never-resubmit marker. The endpoint claim and any owner charge commit with it.
+ * never-resubmit marker. The shared writes (the endpoint claim and any deployment charge) and any
+ * owner charge commit with it.
  */
 export async function saveGpuReservation(
   store: Store,
@@ -261,13 +268,13 @@ export async function saveGpuReservation(
   reservedSeconds: number,
   budget: OwnerGpuBudget | null,
   reserve: (job: Job) => void,
-  endpoint: AtomicWrite,
+  shared: AtomicWrite[],
 ): Promise<boolean> {
-  if (budget) return budget.save(row, version, job, reservedSeconds, reserve, endpoint);
+  if (budget) return budget.save(row, version, job, reservedSeconds, reserve, shared);
   const next = structuredClone(job);
   reserve(next);
   try {
-    await store.atomicPut([{ row: { ...row, version: version + 1, job: next }, expected: version }, endpoint]);
+    await store.atomicPut([{ row: { ...row, version: version + 1, job: next }, expected: version }, ...shared]);
   } catch (error) {
     if (error instanceof Conflict && (await store.get(row.pk, row.sk))?.version === version)
       throw new EndpointAdmissionChanged();
@@ -275,4 +282,45 @@ export async function saveGpuReservation(
   }
   reserve(job);
   return true;
+}
+
+export const DEPLOYMENT_GPU_PK = "SYSTEM#GPU_BUDGET";
+const DEPLOYMENT_GPU_INVALID = "Deployment GPU-time accounting invalid; reconcile before resuming.";
+
+/**
+ * QSB_DEPLOYMENT_MAX_GPU_SECONDS_PER_DAY: GPU seconds all withdrawals together may reserve in one
+ * UTC day. Null when unset. A malformed value throws, so it refuses instead of lifting the cap.
+ */
+export function deploymentGpuSecondsPerDay(env: Env = process.env): number | null {
+  const max = positive(env, "QSB_DEPLOYMENT_MAX_GPU_SECONDS_PER_DAY");
+  if (max !== null && max < MIN_OWNER_GPU_SECONDS)
+    throw new OwnerLimitsInvalid(
+      `QSB_DEPLOYMENT_MAX_GPU_SECONDS_PER_DAY must be at least ${MIN_OWNER_GPU_SECONDS}, one submission's reservation.`,
+    );
+  return max;
+}
+
+/**
+ * The day's deployment-wide charge for one paid submission: its reservation (a worker start-up, the
+ * execution timeout and the idle wait), added to today's row (UTC), as a conditional write for the
+ * same transaction as the job's own reservation. Null when no daily cap is set; undefined when
+ * today's cap can't cover it, so the submission waits, like a full endpoint, and the next day
+ * starts a new row. The cap is at least one submission, so a new day always admits one.
+ */
+export async function deploymentGpuCharge(
+  store: Store,
+  now = new Date(),
+  max = deploymentGpuSecondsPerDay(),
+): Promise<AtomicWrite | null | undefined> {
+  if (max === null) return null;
+  const sk = `DAY#${now.toISOString().slice(0, 10)}`;
+  const row = await store.get(DEPLOYMENT_GPU_PK, sk);
+  const used = row?.reservedSeconds ?? 0;
+  if (!seconds(used)) throw new Error(DEPLOYMENT_GPU_INVALID);
+  const total = (used as number) + SUBMISSION_RESERVATION_SECONDS;
+  if (total > max) return undefined;
+  return {
+    row: { pk: DEPLOYMENT_GPU_PK, sk, version: (row?.version ?? -1) + 1, reservedSeconds: total, updatedAt: now.toISOString() },
+    expected: row?.version,
+  };
 }

@@ -86,6 +86,8 @@ A deployment can limit what one owner, the signed-in wallet address, may do. `GE
 - **Active withdrawals.** `maxActiveJobs` is the most withdrawals you can have queued or searching. Over it, creating or resuming one returns 429 `owner_active_withdrawal_limit`. Pausing a withdrawal frees a slot.
 - **GPU budget.** `maxGpuSeconds` covers all your withdrawals together. Once it can't cover another submission, `POST /jobs` returns 429 `owner_gpu_budget_reached`, and running withdrawals pause.
 
+The deployment can also cap GPU time for all owners together each UTC day. When that day is full, a withdrawal stays `queued` or `searching` without starting new GPU work until the next day; nothing is refused, and running work continues.
+
 If two requests race for the last slot, the loser gets 409 `state_conflict`. 503 `owner_limits_invalid` means the deployment's limits are misconfigured, and `ownerLimits` is then null: contact the service operator.
 
 Sign-in, all other reads, pausing, [cancelling](#cancel-a-withdrawal-that-was-never-created) and `POST /jobs/{id}/submit` always stay open, so a limit can't stop you from submitting a withdrawal that is already solved.

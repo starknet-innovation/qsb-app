@@ -35,7 +35,7 @@ describe("shared Runpod admission", () => {
     const outcomes = await Promise.allSettled(jobs.map(({ job, row, budget }, index) =>
       saveGpuReservation(store, row, 0, job, 545, budget, (next) => {
         next.gpuBudgetReservedSeconds = 545;
-      }, [firstClaim!, secondClaim!][index])));
+      }, [[firstClaim!], [secondClaim!]][index])));
     expect(outcomes.filter(({ status }) => status === "fulfilled")).toHaveLength(1);
     const lost = outcomes.findIndex(({ status }) => status === "rejected");
     expect(outcomes[lost]).toMatchObject({ reason: expect.any(EndpointAdmissionChanged) });

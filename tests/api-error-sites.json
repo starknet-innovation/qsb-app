@@ -144,6 +144,7 @@
   "owner-limits.ts | positive | OwnerLimitsInvalid | owner_limits_invalid | `${name} must be a positive integer.`",
   "owner-limits.ts | gpuSeconds | OwnerLimitsInvalid | owner_limits_invalid | `QSB_OWNER_MAX_GPU_SECONDS must be at least ${MIN_OWNER_GPU_SECONDS}, one submission's reservation.`",
   "owner-limits.ts | save | Conflict | state_conflict | Owner GPU-time budget kept changing; nothing was submitted.",
+  "owner-limits.ts | deploymentGpuSecondsPerDay | OwnerLimitsInvalid | owner_limits_invalid | `QSB_DEPLOYMENT_MAX_GPU_SECONDS_PER_DAY must be at least ${MIN_OWNER_GPU_SECONDS}, one submission's reservation.`",
   "providers.ts | minerSecret | MinerAuthenticationError | miner_unavailable | Miner API credential is unavailable. Contact the service operator.",
   "providers.ts | secretFor | MinerAuthenticationError | miner_unavailable | Miner credential destination is invalid.",
   "providers.ts | credential | 503 attached | miner_unavailable | -",
