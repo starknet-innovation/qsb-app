@@ -200,6 +200,7 @@
   "transaction-checks.ts | parse | ChainError | chain_error | Duplicate transaction input.",
   "transaction-checks.ts | assertOutput | ChainError | chain_error | Transaction output does not match the approved intent.",
   "transaction-checks.ts | invalid | ChainError | funding_transaction_invalid | message",
+  "transaction-checks.ts | invalid | ChainError | funding_transaction_invalid | message",
   "transaction-checks.ts | vaultCosignatureSighashAll | ChainError | chain_error | Withdrawal authorization missing.",
   "transaction-checks.ts | vaultCosignatureSighashAll | ChainError | chain_error | Withdrawal authorization missing.",
   "transaction-checks.ts | helperSighashAll | ChainError | chain_error | Withdrawal authorization or wallet signature missing.",
@@ -213,10 +214,6 @@
   "transaction-checks.ts | assertWithdrawalSpendAgainstJob | ChainError | chain_error | Withdrawal destination or fee mismatch.",
   "transaction-checks.ts | assertWithdrawalSpendAgainstJob | ChainError | chain_error | Withdrawal destination or fee mismatch.",
   "transaction-checks.ts | assertWithdrawalSpendAgainstJob | MinerInclusionError | exact_spend_mismatch | ExactSpendMismatch",
-  "transaction-checks.ts | checkFunding | ChainError | chain_error | Invalid funding transaction.",
-  "transaction-checks.ts | checkFunding | ChainError | chain_error | Wallet signature missing.",
-  "transaction-checks.ts | checkFunding | ChainError | chain_error | Previous output value missing.",
-  "transaction-checks.ts | checkFunding | ChainError | chain_error | Funding fee or change mismatch.",
   "transaction-checks.ts | checkWithdrawal | ChainError | job_state_invalid | Withdrawal is not ready for authorization.",
   "webhooks.ts | update | Conflict | state_conflict | Webhook settings kept changing"
 ]

@@ -58,7 +58,8 @@ function deposit(seed = 1) {
   tx.addInput({ txid: new Uint8Array(32).fill(seed), index: 0, sequence: 0xfffffffe });
   tx.addOutput({ amount: 50_000n, script: hex.decode(scriptHex) });
   tx.addOutputAddress(owner, 40_000n, BITCOIN_NETWORK);
-  return hex.encode(tx.toBytes(true, false));
+  tx.updateInput(0, { finalScriptWitness: [new Uint8Array(72).fill(1), new Uint8Array(33).fill(2)] }, true);
+  return hex.encode(tx.toBytes(true, true));
 }
 
 /** A coordinator withdrawal awaiting authorization, and the exact transaction it authorizes. */

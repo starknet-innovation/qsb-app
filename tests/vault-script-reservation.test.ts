@@ -523,7 +523,8 @@ describe("a deposit write and its script's reservation change together", () => {
     const tx = new btc.Transaction({ allowUnknownInputs: true, allowUnknownOutputs: true, version: 2 });
     tx.addInput({ txid: randomBytes(32), index: 0 });
     tx.addOutput({ script: hex.decode(scriptHex), amount: 50_000n });
-    return { fields, rawTxHex: hex.encode(tx.toBytes(true, false)) };
+    tx.updateInput(0, { finalScriptWitness: [new Uint8Array(72).fill(1), new Uint8Array(33).fill(2)] }, true);
+    return { fields, rawTxHex: hex.encode(tx.toBytes(true, true)) };
   };
   const working = () => {
     const submitted: string[] = [];

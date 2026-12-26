@@ -4,7 +4,7 @@ import { type PublicVault } from "../src/lib/model";
 import { assertVaultConfiguration } from "../src/lib/provenance";
 import { Conflict, scriptReservation, type AtomicWrite, type Row, type Store } from "./store";
 import { ChainError } from "./chain";
-import { matchVaultFunding } from "./transaction-checks";
+import { assertRelayableFunding, matchVaultFunding } from "./transaction-checks";
 import { transactionId } from "./miner-inclusion";
 import {
   exactSubmitEnabled,
@@ -136,6 +136,8 @@ export async function submitFunding(
   } else {
     if (vault.status !== "unfunded")
       throw new ChainError("Vault already has a funding intent. Reconcile that transaction first.", "funding_intent_exists");
+    // A new deposit only: a recorded one is resent as it was accepted.
+    assertRelayableFunding(tx);
     // Read the miner credential before recording the intent: a failure here has sent nothing and
     // leaves the vault unfunded, so the user can simply try again.
     credential = await miner.credential();

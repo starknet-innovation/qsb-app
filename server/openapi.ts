@@ -594,10 +594,9 @@ export const unreachedErrorSites: Record<string, string> = {
   "transaction-checks.ts | vaultCosignatureSighashAll":
     "Only assertWithdrawalSpendAgainstJob calls it, which rethrows as exact_spend_mismatch.",
   "transaction-checks.ts | assertOutput":
-    "assertWithdrawalSpendAgainstJob rethrows it as exact_spend_mismatch; checkFunding isn't called by a route.",
+    "assertWithdrawalSpendAgainstJob rethrows it as exact_spend_mismatch.",
   "transaction-checks.ts | parse":
-    "assertWithdrawalSpendAgainstJob rethrows it as exact_spend_mismatch; checkWithdrawal parses the same bytes only after that passed; checkFunding isn't called by a route.",
-  "transaction-checks.ts | checkFunding": "No route calls it.",
+    "assertWithdrawalSpendAgainstJob rethrows it as exact_spend_mismatch; checkWithdrawal parses the same bytes only after that passed.",
   "owner-limits.ts | save":
     "Only the coordinator's paid-submission save calls OwnerGpuBudget.save; no route does.",
 };
