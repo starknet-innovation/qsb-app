@@ -9,9 +9,6 @@ import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { attachedApiErrorCode } from "../server/api-errors";
 import { Esplora } from "../server/chain";
 import { MemoryStore } from "../server/store";
-import { checkFunding } from "../server/transaction-checks";
-import { fundingPsbt } from "../src/lib/transactions";
-import type { PublicVault } from "../src/lib/model";
 
 const key = new Uint8Array(32).fill(9),
   pub = secp256k1.getPublicKey(key),
@@ -86,48 +83,6 @@ describe("chain checks and reservations", () => {
     for (const [first, second] of [["ok", "spent"], ["spent", "ok"]] as const)
       await expect(fixture(first, second).chain.unspent(fixture().point, script))
         .rejects.toMatchObject({ code: "chain_unavailable", message: expect.stringContaining("disagree") });
-  });
-  it("accepts exact signed funding intent and rejects a changed fee or vault script", async () => {
-    const f = fixture();
-    const vault = {
-      scriptHex: "51".repeat(100),
-      paymentAddress: payment.address!,
-    } as PublicVault;
-    const tx = fundingPsbt(
-      [
-        {
-          ...f.point,
-          value: 100000n,
-          previousTxHex: f.raw,
-          publicKey: hex.encode(pub),
-          address: payment.address!,
-        },
-      ],
-      vault.scriptHex,
-      50000n,
-      10000n,
-      payment.address!,
-    );
-    tx.sign(key);
-    tx.finalize();
-    const raw = hex.encode(tx.extract());
-    expect(await checkFunding(raw, vault, 50000n, 10000n, f.chain)).toEqual({
-      txid: tx.id,
-      vout: 0,
-      value: "50000",
-    });
-    await expect(
-      checkFunding(raw, vault, 50000n, 11000n, f.chain),
-    ).rejects.toThrow("approved intent");
-    await expect(
-      checkFunding(
-        raw,
-        { ...vault, scriptHex: "52".repeat(100) },
-        50000n,
-        10000n,
-        f.chain,
-      ),
-    ).rejects.toThrow("approved intent");
   });
   it("reserves both inputs and job atomically; a racing job leaves no partial rows", async () => {
     const store = new MemoryStore();

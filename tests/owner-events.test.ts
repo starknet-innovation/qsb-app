@@ -181,7 +181,8 @@ describe("owner event log", () => {
       const tx = new btc.Transaction({ allowUnknownOutputs: true, allowUnknownInputs: true, version: 2 });
       tx.addInput({ txid: new Uint8Array(32).fill(seed), index: 0, sequence: 0xfffffffe });
       tx.addOutput({ amount: 50_000n, script: hex.decode(fields[seed - 1].scriptHex) });
-      return hex.encode(tx.toBytes(true, false));
+      tx.updateInput(0, { finalScriptWitness: [new Uint8Array(72).fill(1), new Uint8Array(33).fill(2)] }, true);
+      return hex.encode(tx.toBytes(true, true));
     };
     const vaults = [crypto.randomUUID(), crypto.randomUUID()];
     for (const [i, id] of vaults.entries()) {
@@ -211,7 +212,8 @@ describe("owner event log", () => {
     const tx = new btc.Transaction({ allowUnknownOutputs: true, allowUnknownInputs: true, version: 2 });
     tx.addInput({ txid: new Uint8Array(32).fill(4), index: 0, sequence: 0xfffffffe });
     tx.addOutput({ amount: 50_000n, script: hex.decode(scriptHex) });
-    const raw = hex.encode(tx.toBytes(true, false));
+    tx.updateInput(0, { finalScriptWitness: [new Uint8Array(72).fill(1), new Uint8Array(33).fill(2)] }, true);
+    const raw = hex.encode(tx.toBytes(true, true));
     const id = crypto.randomUUID();
     await f.store.put({ pk: `OWNER#${address}`, sk: `VAULT#${id}`, version: 0, vault: {
       id, ...pqbVaultFields(), paymentAddress: address, network: "mainnet", status: "unfunded",
@@ -536,7 +538,8 @@ describe("the resend path", () => {
     const tx = new btc.Transaction({ allowUnknownOutputs: true, allowUnknownInputs: true, version: 2 });
     tx.addInput({ txid: new Uint8Array(32).fill(3), index: 0, sequence: 0xfffffffe });
     tx.addOutput({ amount: 50_000n, script: hex.decode(scriptHex) });
-    const raw = hex.encode(tx.toBytes(true, false));
+    tx.updateInput(0, { finalScriptWitness: [new Uint8Array(72).fill(1), new Uint8Array(33).fill(2)] }, true);
+    const raw = hex.encode(tx.toBytes(true, true));
     const run = async (outcome: "refused" | "accepted" | "known") => {
       const miner = new Slipstream("https://slipstream.test", async () => undefined);
       const f = await setup({ miner, exactSubmit: true });
@@ -571,7 +574,8 @@ describe("error codes", () => {
     const tx = new btc.Transaction({ allowUnknownOutputs: true, allowUnknownInputs: true, version: 2 });
     tx.addInput({ txid: new Uint8Array(32).fill(6), index: 0, sequence: 0xfffffffe });
     tx.addOutput({ amount: 50_000n, script: hex.decode(scriptHex) });
-    const raw = hex.encode(tx.toBytes(true, false));
+    tx.updateInput(0, { finalScriptWitness: [new Uint8Array(72).fill(1), new Uint8Array(33).fill(2)] }, true);
+    const raw = hex.encode(tx.toBytes(true, true));
     const miner = new Slipstream("https://slipstream.test", async () => undefined);
     const f = await setup({ miner, exactSubmit: true });
     const a = await f.as(address);
