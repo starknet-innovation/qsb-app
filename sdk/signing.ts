@@ -144,7 +144,7 @@ export class VaultSigning {
   }
 
   /**
-   * The request to assemble: from the kept solved result when there is one, otherwise from `offered`.
+   * The request to assemble: from the kept solved result when there is one, otherwise the one `offered` returns.
    * A kept result is passed over only when an earlier SDK, which doesn't keep results, bound another
    * solution; that one is then the only one that can be assembled.
    */
