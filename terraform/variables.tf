@@ -187,12 +187,12 @@ variable "owner_max_active_jobs" {
     error_message = "Use a positive integer up to 9007199254740991, or null for no limit."
   }
 }
-variable "owner_max_gpu_seconds" {
-  description = "GPU seconds one owner may reserve across all of its withdrawals, never refunded (QSB_OWNER_MAX_GPU_SECONDS). It only adds to the per-withdrawal USD cap in server/gpu-spend.json, and must cover at least one submission's reservation: a worker start-up, the execution timeout and the idle wait. Null: no owner budget."
+variable "owner_max_gpu_seconds_per_day" {
+  description = "GPU seconds one owner's withdrawals may reserve in one UTC day, never refunded (QSB_OWNER_MAX_GPU_SECONDS_PER_DAY). Keep it below deployment_max_gpu_seconds_per_day. It only adds to the per-withdrawal USD cap in server/gpu-spend.json, and must cover at least one submission's reservation: a worker start-up, the execution timeout and the idle wait. Null: no owner budget."
   type        = number
   default     = null
   validation {
-    condition     = var.owner_max_gpu_seconds == null ? true : var.owner_max_gpu_seconds >= local.submission_reservation_seconds && var.owner_max_gpu_seconds <= 9007199254740991 && floor(var.owner_max_gpu_seconds) == var.owner_max_gpu_seconds
+    condition     = var.owner_max_gpu_seconds_per_day == null ? true : var.owner_max_gpu_seconds_per_day >= local.submission_reservation_seconds && var.owner_max_gpu_seconds_per_day <= 9007199254740991 && floor(var.owner_max_gpu_seconds_per_day) == var.owner_max_gpu_seconds_per_day
     error_message = "Use an integer number of seconds of at least one submission's reservation (maxInitSeconds + executionTimeoutMs / 1000 + maxIdleSeconds in server/gpu-spend.json), or null for no owner budget."
   }
 }

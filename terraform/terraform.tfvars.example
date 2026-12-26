@@ -38,5 +38,5 @@ api_keys_enabled = false
 # Optional partner-phase per-owner limits, all off by default (docs/operator/OPERATIONAL-RUNBOOK.md#per-owner-limits).
 # owner_allowlist       = ["<partner address, exactly as it signs in>"]
 # owner_max_active_jobs = 2
-# owner_max_gpu_seconds = 26880
+# owner_max_gpu_seconds_per_day = 720000
 # deployment_max_gpu_seconds_per_day = 1000000 # the default; null turns the daily cap off

@@ -36,7 +36,7 @@ import { outputScript } from "../src/lib/transactions";
 import { canonicalManifest, type Job, type PublicVault, type Withdrawal } from "../src/lib/model";
 import { withVaultConfiguration } from "../src/lib/provenance";
 import { adoptPqb } from "../src/lib/pqb";
-import { GPU_SECONDS_SK, type OwnerLimits } from "../server/owner-limits";
+import { ownerGpuDaySk, type OwnerLimits } from "../server/owner-limits";
 import { grinderRelease as servedRelease } from "../src/lib/releases/registry.generated";
 import qsbSolverRelease from "../src/lib/releases/qsb-solver-pqb-aws-sm86-v0-2-0.json";
 import { pqbVaultFields } from "./pqb-vault-fixture";
@@ -498,7 +498,7 @@ const cases: [ApiErrorCode, number, (f: Fixture) => Response | Promise<Response>
     vi.stubEnv("SOLVER_RELEASE_ID", servedRelease.id);
     await f.putVault(confirmedVault);
     vi.spyOn(f.chain, "unspent").mockResolvedValue({ previousTxHex: "00", confirmations: 1 });
-    await f.store.put({ pk, sk: GPU_SECONDS_SK, version: 0, reservedSeconds: 3600 });
+    await f.store.put({ pk, sk: ownerGpuDaySk(new Date()), version: 0, reservedSeconds: 3600 });
     return f.call("POST", "/jobs", manifest, { app: { ownerLimits: { ...ownerOff, maxGpuSeconds: 3600 } } });
   }],
   ["owner_limits_invalid", 503, (f) => {

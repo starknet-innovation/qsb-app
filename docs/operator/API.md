@@ -39,7 +39,7 @@ Three deployment switches limit one owner. Each is off when unset or empty. [`se
 
 - **`QSB_OWNER_ALLOWLIST`** (Terraform `owner_allowlist`): the owners who may register a vault, deposit (`/fund`, `/fund/submit`, `/fund/signed`, `/fund/resubmit`), create or resume a withdrawal, or register a webhook. The coordinator pauses other owners' withdrawals.
 - **`QSB_OWNER_MAX_ACTIVE_JOBS`** (Terraform `owner_max_active_jobs`): the most withdrawals one owner may have queued or searching.
-- **`QSB_OWNER_MAX_GPU_SECONDS`** (Terraform `owner_max_gpu_seconds`): GPU seconds reserved across all of one owner's withdrawals. Once it can't cover another submission, `POST /api/jobs` refuses and the coordinator pauses the withdrawal.
+- **`QSB_OWNER_MAX_GPU_SECONDS_PER_DAY`** (Terraform `owner_max_gpu_seconds_per_day`): GPU seconds one owner's withdrawals may reserve in one UTC day. Once today's budget can't cover another submission, `POST /api/jobs` refuses and the coordinator pauses the withdrawal until the owner resumes it, after midnight UTC.
 
 A malformed value, including a GPU budget smaller than one submission's reservation, refuses these routes with 503 `owner_limits_invalid`, and `GET /api/config` then reports `ownerLimits: null`. The configuration route never returns the allowlist itself.
 

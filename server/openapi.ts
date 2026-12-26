@@ -418,7 +418,7 @@ const configResponse = z.object({
         ),
         maxGpuSeconds: describe(
           z.number().int().nullable(),
-          "GPU seconds one owner may reserve across its withdrawals, or null.",
+          "GPU seconds one owner's withdrawals may reserve in one UTC day, or null.",
         ),
       })
       .nullable(),
@@ -600,8 +600,8 @@ export const unreachedErrorSites: Record<string, string> = {
   "transaction-checks.ts | checkFunding": "No route calls it.",
   "owner-limits.ts | deploymentGpuSecondsPerDay":
     "Only the coordinator reads the daily GPU cap, before a paid submission; no route does.",
-  "owner-limits.ts | save":
-    "Only the coordinator's paid-submission save calls OwnerGpuBudget.save; no route does.",
+  "owner-limits.ts | ownerGpuCharge":
+    "Only the coordinator charges the owner's daily GPU budget, before a paid submission; no route does.",
 };
 
 // A store write that loses a version race.

@@ -35,7 +35,7 @@ describe("the deployment's daily GPU cap", () => {
       return { job, row, charge: (await deploymentGpuCharge(store, day, 10_000))! };
     }));
     const outcomes = await Promise.allSettled(jobs.map(({ job, row, charge }) =>
-      saveGpuReservation(store, row, 0, job, 545, null, (next) => { next.gpuBudgetReservedSeconds = 545; }, [charge])));
+      saveGpuReservation(store, row, 0, job, (next) => { next.gpuBudgetReservedSeconds = 545; }, [charge])));
     expect(outcomes.filter((o) => o.status === "fulfilled")).toHaveLength(1);
     expect(outcomes.find((o) => o.status === "rejected")).toMatchObject({ reason: expect.any(EndpointAdmissionChanged) });
     expect(await store.get(DEPLOYMENT_GPU_PK, "DAY#2026-12-26")).toMatchObject({ reservedSeconds: 545 });

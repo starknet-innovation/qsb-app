@@ -18,7 +18,7 @@ import { pinSolver } from "../src/lib/provenance";
 import { REVIEW, UNKNOWN_SUBMISSION, resumeRefusal } from "../src/lib/withdrawal-machine";
 import { raiseGpuCap, raiseGpuCapCli, type RaiseCapDecision } from "../server/raise-gpu-cap";
 import { runRaiseCapCli } from "../scripts/raise-gpu-cap";
-import { OWNER_GPU_BUDGET_REACHED } from "../server/owner-limits";
+import { OWNER_GPU_BUDGET_REACHED, ownerGpuDaySk } from "../server/owner-limits";
 import { fixtureVault, servedFixture } from "./solver-fixture";
 
 // Synthetic identifiers only: no provider, database or workflow is reached.
@@ -65,7 +65,6 @@ const cappedJob = (): Job => ({
   completedAttempts: [],
   gpuSubmissions: 490,
   gpuBudgetReservedSeconds: CAP,
-  ownerGpuChargedSeconds: CAP,
   computeProvider: "runpod-serverless",
   gpuUsdPerHour: PRICE,
   gpuPriceReadAt: "2026-12-03T09:00:00.000Z",
@@ -79,7 +78,7 @@ async function seed(extra: Partial<Job> = {}) {
   await store.put({ pk, sk, version: 0, job: { ...cappedJob(), ...extra } });
   // Rows a raise must never touch: an outpoint reservation and the owner's GPU budget.
   await store.put({ pk: `OUTPOINT#${"c".repeat(64)}:0`, sk: "RESERVATION", version: 0, jobId, owner });
-  await store.put({ pk, sk: "LIMIT#GPU_SECONDS", version: 2, chargedSeconds: CAP });
+  await store.put({ pk, sk: ownerGpuDaySk(new Date(0)), version: 2, reservedSeconds: CAP });
 }
 const job = async () => (await store.get(pk, sk))!.job as Job;
 const rows = () => structuredClone([...store.rows]);
@@ -122,7 +121,7 @@ describe("raising a withdrawal's GPU cap", () => {
     });
     expect((await store.get(pk, sk))!.version).toBe(1);
     expect(await store.get(`OUTPOINT#${"c".repeat(64)}:0`, "RESERVATION")).toMatchObject({ version: 0, jobId });
-    expect(await store.get(pk, "LIMIT#GPU_SECONDS")).toEqual({ pk, sk: "LIMIT#GPU_SECONDS", version: 2, chargedSeconds: CAP });
+    expect(await store.get(pk, ownerGpuDaySk(new Date(0)))).toEqual({ pk, sk: ownerGpuDaySk(new Date(0)), version: 2, reservedSeconds: CAP });
     expect(store.rows.size).toBe(4);
   });
 
@@ -197,13 +196,6 @@ describe("raising a withdrawal's GPU cap", () => {
       error: OWNER_GPU_BUDGET_REACHED,
       phase: { status: "paused", cause: { kind: "owner_gpu_budget", unknownSubmission: false, operatorReview: false } },
     }, "NotGpuCapPause"],
-    // What the coordinator writes when the owner budget refuses a submission under the job's own cap.
-    ["an owner GPU budget refusal recorded as a cap pause", {
-      error: OWNER_GPU_BUDGET_REACHED,
-      gpuBudgetReservedSeconds: 100 * UNIT,
-      ownerGpuChargedSeconds: 100 * UNIT,
-    }, "NotGpuCapPause"],
-    ["an owner GPU budget refusal recorded as a cap pause, at the cap", { error: OWNER_GPU_BUDGET_REACHED }, "NotGpuCapPause"],
     ["a cap pause with reservations under the cap", { gpuBudgetReservedSeconds: CAP - UNIT }, "NotGpuCapPause"],
     ["a cap pause that needs operator review", {
       phase: { status: "paused", cause: { kind: "gpu_limit", unknownSubmission: false, operatorReview: true } },
@@ -284,7 +276,7 @@ describe("the owner's resume after a raise", () => {
     expect(accepted.status).toBe(202);
     expect(await job()).toMatchObject({
       status: "queued", revision: 9, gpuCapSeconds: RAISED, gpuCapRaisedUsd: 300,
-      gpuBudgetReservedSeconds: CAP, ownerGpuChargedSeconds: CAP, gpuUsdPerHour: PRICE, computeSeconds: 100_000,
+      gpuBudgetReservedSeconds: CAP, gpuUsdPerHour: PRICE, computeSeconds: 100_000,
     });
   });
 });

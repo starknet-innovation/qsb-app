@@ -215,8 +215,6 @@ export type Job = {
   gpuSubmissions?: number;
   /** Durable worst-case GPU seconds reserved before paid POSTs; never refunded. */
   gpuBudgetReservedSeconds?: number;
-  /** How much of gpuBudgetReservedSeconds the owner's GPU budget has been charged (QSB_OWNER_MAX_GPU_SECONDS). */
-  ownerGpuChargedSeconds?: number;
   /** The provider's job ID of a single-submission row; meaningful only with `computeProvider`. */
   runpodId?: string;
   /** Who ran the row's paid submissions. Only `runpod-serverless` state is ever polled. */

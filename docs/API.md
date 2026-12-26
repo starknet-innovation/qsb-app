@@ -84,7 +84,7 @@ A deployment can limit what one owner, the signed-in wallet address, may do. `GE
 
 - **Allowlist.** Other owners get 403 `owner_not_allowlisted` when they register a vault, deposit, export a signed deposit (`GET /vaults/{id}/fund/signed`), create or resume a withdrawal, or register a webhook. Running withdrawals of an owner who isn't listed pause.
 - **Active withdrawals.** `maxActiveJobs` is the most withdrawals you can have queued or searching. Over it, creating or resuming one returns 429 `owner_active_withdrawal_limit`. Pausing a withdrawal frees a slot.
-- **GPU budget.** `maxGpuSeconds` covers all your withdrawals together. Once it can't cover another submission, `POST /jobs` returns 429 `owner_gpu_budget_reached`, and running withdrawals pause.
+- **GPU budget.** `maxGpuSeconds` is the GPU time all your withdrawals together may reserve in one UTC day. Once today's budget can't cover another submission, `POST /jobs` returns 429 `owner_gpu_budget_reached`, and running withdrawals pause with `phase.cause.kind` `owner_gpu_budget`. Resume them after midnight UTC.
 
 The deployment can also cap GPU time for all owners together each UTC day. When that day is full, a withdrawal stays `queued` or `searching` without starting new GPU work until the next day; nothing is refused, and running work continues.
 
@@ -162,7 +162,8 @@ A job's `status` is `queued`, `searching`, `paused`, `failed`, `awaiting_authori
 - `phase.cause.operatorReview` is true, or the job has `reviewHeld`: contact the service operator. Until they have reviewed it, resume returns 409 `operator_review_required`.
 - `phase.cause.kind` is `owner`, `chain_unavailable`, `compute_interrupted` or `incomplete_unit`: call `POST /jobs/{id}/resume`. For `chain_unavailable`, wait until the chain provider answers again.
 - `phase.cause.kind` is `provider_unconfirmed`: the service couldn't confirm its GPU provider's settings or price, and submitted nothing. Wait, then resume. If it pauses for the same reason again, contact the service operator.
-- Any other kind: contact the service operator before you resume. The cause is on the service's side, such as a GPU cap or budget that is used up (`gpu_limit`, `owner_gpu_budget`), a switch or allowlist (`deployment_blocked`), or a solver release that is no longer served (`solver_not_served`). Until the cause is fixed, a resume is refused or the withdrawal pauses again.
+- `phase.cause.kind` is `owner_gpu_budget`: your GPU budget for today is used up. Resume after midnight UTC.
+- Any other kind: contact the service operator before you resume. The cause is on the service's side, such as the withdrawal's GPU cap (`gpu_limit`), a switch or allowlist (`deployment_blocked`), or a solver release that is no longer served (`solver_not_served`). Until the cause is fixed, a resume is refused or the withdrawal pauses again.
 
 `POST /jobs/{id}/submit` returns `submitted`, `confirmed`, `conflict` or `uncertain`. On `uncertain`, don't submit again and don't sign a replacement. Keep the helper input unspent, and read `GET /transactions/{txid}/status`. `conflict` means a different transaction spent the deposit, so this one can never confirm: contact the service operator, and don't submit again or spend the helper input.
 
