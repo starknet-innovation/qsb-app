@@ -639,6 +639,23 @@ run "owner_limits_api_and_coordinator_only" {
     error_message = "Owner limits need no new coordinator grant: its budget row is a records write."
   }
 }
+run "rate_limit_off_by_default" {
+  command = plan
+  assert {
+    condition     = length(google_compute_security_policy.api) == 0 && google_compute_backend_service.api.security_policy == null
+    error_message = "No Cloud Armor policy unless rate_limit_enabled."
+  }
+}
+run "rate_limit_on" {
+  command = plan
+  variables { rate_limit_enabled = true }
+  assert {
+    condition = length(google_compute_security_policy.api) == 1 && alltrue([
+      for r in google_compute_security_policy.api[0].rule : r.action == "allow" || (try(r.rate_limit_options[0].enforce_on_key, "") == "IP" && try(r.rate_limit_options[0].exceed_action, "") == "deny(429)")
+    ]) && contains([for r in google_compute_security_policy.api[0].rule : try(r.rate_limit_options[0].rate_limit_threshold[0].count, 0)], 20)
+    error_message = "The policy throttles per address, answers 429, and limits sign-in to 20 a minute."
+  }
+}
 run "reject_owner_allowlist_separator" {
   command = plan
   variables { owner_allowlist = ["bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4,bc1qexamplepartner0000000000"] }

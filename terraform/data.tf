@@ -244,6 +244,7 @@ resource "terraform_data" "deploy_settings" {
       webhook_dispatcher_enabled = var.webhook_dispatcher_enabled
       service_fee_enabled        = var.service_fee_enabled
       max_instances              = var.max_instances
+      rate_limit_enabled         = var.rate_limit_enabled
       owner_max_active_jobs      = var.owner_max_active_jobs
       owner_max_gpu_seconds      = var.owner_max_gpu_seconds
       grinder_commit             = var.grinder_commit
@@ -287,6 +288,7 @@ resource "terraform_data" "deploy_settings" {
     google_storage_bucket_object.index,
     google_compute_backend_bucket.web,
     google_compute_region_network_endpoint_group.api,
+    google_compute_security_policy.api,
     google_compute_backend_service.api,
     google_compute_url_map.web,
     google_compute_managed_ssl_certificate.web,

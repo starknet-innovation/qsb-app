@@ -31,7 +31,7 @@ The first command records the examples in [`docs/api/examples.json`](../api/exam
 
 Provider failures map as follows. `chain_unavailable` is a 503, once every chain provider has failed: no answer (DNS, a refused connection, the 15-second timeout), a redirect (never followed) or an error status. `chain_error` is a 502 when the answer doesn't parse (a schema failure, a body that isn't JSON, transaction bytes that don't decode), and a 409 when it is too large or fails a check (another network, a hash mismatch, an inconsistent tip). `miner_unavailable` is a 503: the credential can't be read or was refused. `miner_request_failed` is a 502: no response, a timeout, an error status such as a 5xx or 429, or a malformed body. These 5xx bodies never carry the provider's validation `issues`. Their `error` is the generic `Unable to complete the request. Please retry.`, except for two 503s: a chain provider's error status returns `Chain lookup failed (<status>). Retry before signing.`, and a `MinerAuthenticationError` (the credential can't be read, the miner answers 401 or 403, or the credential is for another destination) returns that error's own message.
 
-Errors produced in front of the app have no `code`: the load balancer's and Cloud Run's own, for example when no instance is free, the request times out or its container fails, and Hono's plain-text 404 for a route that doesn't exist.
+Errors produced in front of the app have no `code`: the load balancer's and Cloud Run's own, for example when no instance is free, the request times out or its container fails, Cloud Armor's 429 when `rate_limit_enabled` is on and an address goes over its limit, and Hono's plain-text 404 for a route that doesn't exist.
 
 ## Per-owner limits
 

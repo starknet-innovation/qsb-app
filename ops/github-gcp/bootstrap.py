@@ -48,6 +48,8 @@ APIS = [
 DEPLOY_ROLES = [
     'roles/cloudscheduler.admin',
     'roles/compute.loadBalancerAdmin',
+    # The API's Cloud Armor policy (terraform/web.tf, rate_limit_enabled).
+    'roles/compute.securityAdmin',
     'roles/datastore.owner',
     'roles/dns.admin',
     'roles/iam.roleViewer',
@@ -80,7 +82,7 @@ PLAN_ROLE = {
             'cloudscheduler.jobs.get',
             'compute.backendBuckets.get', 'compute.backendServices.get', 'compute.globalAddresses.get',
             'compute.globalForwardingRules.get', 'compute.regionNetworkEndpointGroups.get',
-            'compute.sslCertificates.get', 'compute.sslPolicies.get', 'compute.targetHttpsProxies.get',
+            'compute.securityPolicies.get', 'compute.sslCertificates.get', 'compute.sslPolicies.get', 'compute.targetHttpsProxies.get',
             'compute.urlMaps.get',
             'datastore.databases.get', 'datastore.databases.getMetadata', 'datastore.indexes.get',
             'datastore.indexes.list',
