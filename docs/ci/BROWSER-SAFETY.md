@@ -12,8 +12,8 @@ list of the wallet's confirmed outputs (loading, failed and empty reads, and
 reading again), and the app's service status and vault-row actions, which follow
 the server's switches and chain state. Wallet, provider and submission
 calls use local stubs. Chromium uses a non-listening loopback proxy for external
-origins (bypassing localhost), so optional fonts fail promptly without DNS
-timeouts. The CI command additionally blocks new outbound IPv4 and
+origins (bypassing localhost), so any external request fails promptly without
+DNS timeouts. The CI command additionally blocks new outbound IPv4 and
 IPv6 connections, from both Chromium and the API server, while keeping loopback
 available. It restores the rules before uploading failure artifacts. It receives
 no secrets and never exercises a real miner or funded transaction.

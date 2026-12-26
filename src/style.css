@@ -1,4 +1,19 @@
-@import url("https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;450;500;550;600;650;700&family=Manrope:wght@400;500;600;650;700;750;800&display=swap");
+/* Served from this origin: the page where secrets are typed loads nothing from another host.
+   Latin subsets of the variable fonts, from Fontsource 6.0.0 (SIL OFL 1.1, see src/fonts). */
+@font-face {
+  font-family: "DM Sans";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 1000;
+  src: url("./fonts/dm-sans-latin-wght-normal.woff2") format("woff2-variations");
+}
+@font-face {
+  font-family: "Manrope";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 200 800;
+  src: url("./fonts/manrope-latin-wght-normal.woff2") format("woff2-variations");
+}
 :root {
   font-family: "DM Sans", sans-serif;
   color: #1b2f29;

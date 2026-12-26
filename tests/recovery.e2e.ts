@@ -70,8 +70,8 @@ test("cold recovery restores an encrypted disposable vault locally in a fresh br
         blockedWrites.push({ method: request.method(), url: request.url() });
         await route.abort("blockedbyclient");
       } else if (new URL(request.url()).origin !== new URL(baseURL!).origin) {
-        // The UI currently requests Google Fonts; restoration must also work
-        // with that optional styling request blocked.
+        // The UI makes no cross-origin requests; any that appears is blocked
+        // and fails the check below.
         await route.abort("blockedbyclient");
       } else {
         await route.continue();
@@ -139,13 +139,8 @@ test("cold recovery restores an encrypted disposable vault locally in a fresh br
     const external = requestedUrls.filter(
       (url) => new URL(url).origin !== new URL(baseURL!).origin,
     );
-    expect(
-      external.every(
-        (url) =>
-          new URL(url).hostname === "fonts.googleapis.com" &&
-          new URL(url).pathname === "/css2",
-      ),
-    ).toBe(true);
+    // Fonts are served from the app's origin too: nothing leaves it.
+    expect(external).toEqual([]);
     for (const url of requestedUrls) {
       const decoded = decodeURIComponent(url);
       expect(decoded).not.toContain(password);
