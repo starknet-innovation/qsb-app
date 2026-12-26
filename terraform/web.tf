@@ -8,7 +8,7 @@ locals {
     "X-Frame-Options: DENY",
     "Referrer-Policy: no-referrer",
     "Strict-Transport-Security: max-age=31536000; includeSubDomains",
-    "Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'",
+    "Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'",
   ]
   api_paths = ["/api/*", "/v1/*"]
   # Content-hashed bundles (assets/*), index.html, which alone names them, and every other built file.
