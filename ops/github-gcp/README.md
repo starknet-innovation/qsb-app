@@ -10,7 +10,7 @@
 - **Custom roles**: the four Firestore records roles in [`terraform/policies/roles.json`](../../terraform/policies/roles.json) (`qsbApiRecords`, `qsbCoordinatorRecords`, `qsbWebhookRecords`, `qsbOperatorRecords`), which Terraform grants and checks against that file; `qsbDeploySecrets`, which lets the deploy read a secret's metadata and change its IAM policy, never read a version; and `qsbPlanRead`, the plan's read-only role.
 - **Secrets** `qsb-runpod` and `qsb-slipstream`, each replicated in `europe-west2` only, with no version. It never adds a secret value.
 - **Deploy service account** `qsb-deploy`, with no key. Its roles:
-  - unconditional: Cloud Scheduler admin, Compute load balancer admin, Datastore owner, DNS admin, IAM role viewer, service account admin, service account user, Logging config writer, Monitoring alert policy editor, Cloud Run admin, Service Usage admin, Storage admin, Workflows admin, and `qsbDeploySecrets`;
+  - unconditional: Cloud Scheduler admin, Compute load balancer admin, Compute security admin (the API's Cloud Armor policy), Datastore owner, DNS admin, IAM role viewer, service account admin, service account user, Logging config writer, Monitoring alert policy editor, Cloud Run admin, Service Usage admin, Storage admin, Workflows admin, and `qsbDeploySecrets`;
   - project IAM admin, under the condition that every grant it adds or removes is one of the roles `roles.json` lists: the four records roles and `roles/logging.logWriter`, `roles/logging.viewer`, `roles/serviceusage.serviceUsageConsumer` and `roles/workflows.invoker`;
   - Artifact Registry writer on the `qsb` repository.
 - **Plan service account** `qsb-plan`, with no key. It reads the stack and changes nothing but its own records:
@@ -83,6 +83,15 @@ In this order. Every step is a project owner's; nothing in the repository runs t
 - the app tfvars;
 - the first apply;
 - updating a custom role when `roles.json` changes: the bootstrap only creates roles, and a plan refuses a role whose permissions differ from the file. Update it with `gcloud iam roles update <role> --project qsb-app --permissions <the file's list, comma-separated>`, then deploy.
+
+## Turning on API rate limits in an existing project
+
+The bootstrap's Cloud Armor grants apply to new projects. Before setting `rate_limit_enabled = true` where the bootstrap already ran, a project owner runs:
+
+```sh
+gcloud projects add-iam-policy-binding qsb-app --member serviceAccount:qsb-deploy@qsb-app.iam.gserviceaccount.com --role roles/compute.securityAdmin --condition None
+gcloud iam roles update qsbPlanRead --project qsb-app --add-permissions compute.securityPolicies.get
+```
 
 ## Checks
 

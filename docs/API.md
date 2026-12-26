@@ -43,6 +43,7 @@ Every error the API returns has a JSON body with a message and a code:
 
 - `error` is for people. Its wording can change, so don't parse it.
 - `code` is stable and machine-readable. Branch on it.
+- A 429 without a JSON body comes from the load balancer when the deployment limits requests per client address: about 20 a minute to `/auth/*` and 300 a minute to everything else. The window is a rolling minute and the answer carries no `Retry-After`: wait a minute and retry.
 - `invalid_request` usually adds `issues`, each with a `path` and a `message`; a malformed `GET /events` query doesn't. `operations_disabled` from `POST /vaults/{id}/fund` adds the release `checks`.
 - A code isn't tied to one HTTP status. For example, `vault_not_found` is a 404 from the vault routes and a 409 from deposit submission.
 - Errors produced in front of the API, such as a load balancer timeout or a route that doesn't exist, have no `code` and may not be JSON.
