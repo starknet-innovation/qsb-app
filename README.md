@@ -4,7 +4,7 @@ A web app, API and SDK for quantum-safe Bitcoin PQB vaults: vault secrets are ge
 
 Evaluating QSB for custody? Start with [QSB for custodians](docs/CUSTODIANS.md).
 
-**Not a production release.** The service at https://qsbvault.app is open on Bitcoin mainnet, with no allowlist and no maximum amount, and it runs without production hardening. One completed PQB withdrawal is on record, from a [Ledger pilot](https://github.com/starknet-innovation/webapp-ledger-qsb#mainnet-ledger-pilot), and no external audit. Deposits are real bitcoin: use only small amounts you can afford to lose. [Status](docs/STATUS.md) describes the live settings and what's open. In this repository, the mainnet switches default to off.
+**Not a production release.** The service at https://qsbvault.app is open on Bitcoin mainnet, with no allowlist and no maximum amount, and it runs without production hardening. Two completed PQB withdrawals are on record, both from single-signer Ledger vaults ([Status](docs/STATUS.md#done)), and no external audit. Deposits are real bitcoin: use only small amounts you can afford to lose. [Status](docs/STATUS.md) describes the live settings and what's open. In this repository, the mainnet switches default to off.
 
 For new SDK and CLI vaults, [external ECDSA signing](docs/PQB.md#external-ecdsa-signing) supports native 2-of-3 or a threshold provider’s group key alongside PQB. Browser vaults use a seed-derived key. That quorum covers the ECDSA key only. The PQB seed is a single-party secret, so if ECDSA is broken, no quorum protects the vault ([quorum limit](docs/PQB.md#quorum-limit)).
 
