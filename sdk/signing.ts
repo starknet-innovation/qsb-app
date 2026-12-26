@@ -7,7 +7,7 @@ import { canonical, assertVaultConfiguration } from "../src/lib/provenance";
 import { canonicalManifest, publicVaultSchema, vaultInputIndex, type Job, type PublicVault, type Withdrawal } from "../src/lib/model";
 import { assertVaultPrevious, helperPsbt, verifyWithdrawalCommitment, type FundingInput } from "../src/lib/transactions";
 import { rebuildWithdrawalFromSolvedResult, signedCoordinatorResult } from "../src/mainnet/localSignature";
-import { coordinatorSignedResultSchema, type CoordinatorSignedResult, type CoordinatorSolvedResult } from "../src/mainnet/coordinatorResult";
+import { coordinatorSignedResultSchema, coordinatorSolvedResultSchema, type CoordinatorSignedResult, type CoordinatorSolvedResult } from "../src/mainnet/coordinatorResult";
 import { pqbStart, pqbTransaction, validatePqbPublicState } from "../src/lib/pqb";
 import { legacySighashAll } from "../src/pqb-core/tx";
 import type { Wallet } from "../src/lib/wallet";
@@ -22,6 +22,12 @@ export function decodePsbt(psbt: string | Uint8Array): Uint8Array {
 }
 const intentKey = (vault: Pick<PublicVault, "scriptHash">) => `qsb-intent:${NETWORK_ID}:${vault.scriptHash}`;
 export const assemblyKey = (vault: PublicVault) => `qsb-assembly:${NETWORK_ID}:${vault.scriptHash}`;
+/** What the journal binds a vault's one assembly to: its public transaction and solution. */
+export function bindingOf(request: WithdrawalSigningRequest): string {
+  return digest(canonical({ manifestHash: request.solved.manifestHash,
+    transaction: request.transaction, solution: request.solved.solution,
+    ...(request.pqbCosign ? { pqbCosign: request.pqbCosign } : {}) }));
+}
 export const policyKey = (vault: Pick<PublicVault, "scriptHash">) => `qsb-policy:${NETWORK_ID}:${vault.scriptHash}`;
 /** The vault's one deposit, recorded before its bytes leave and never removed. */
 export const depositKey = (vault: Pick<PublicVault, "scriptHash">) => `qsb-deposit:${NETWORK_ID}:${vault.scriptHash}`;
@@ -115,13 +121,61 @@ export class VaultSigning {
       helperAddress: this.deps.wallet.address, helperPublicKey: this.deps.wallet.publicKey };
   }
 
+  /**
+   * The solved result the journal keeps for the vault's current intent (`<intent key>:solved`), or
+   * undefined. It is kept just before the assembly is bound. A cancelled intent's kept result is
+   * superseded. Cancel and release refuse once an assembly has started, but they can't be atomic with
+   * one running in another process, hence the rule never to cancel or release while one may run.
+   */
+  async keptSolved(vault: Pick<PublicVault, "scriptHash">): Promise<CoordinatorSolvedResult | undefined> {
+    const { key, text } = await this.currentIntent(vault);
+    if (text === undefined) return undefined;
+    const kept = await this.deps.authorizations.get(`${key}:solved`);
+    return kept === undefined ? undefined : coordinatorSolvedResultSchema.parse(JSON.parse(kept));
+  }
+
+  /**
+   * Whether this vault's one assembly has started: bound, or its solved result kept for the current
+   * intent. From then on the intent can't be cancelled and no new search is useful.
+   */
+  async assemblyStarted(vault: Pick<PublicVault, "scriptHash">): Promise<boolean> {
+    return await this.deps.authorizations.get(assemblyKey(vault as PublicVault)) !== undefined
+      || await this.keptSolved(vault) !== undefined;
+  }
+
+  /**
+   * The request to assemble: from the kept solved result when there is one, otherwise from `offered`.
+   * A kept result is passed over only when an earlier SDK, which doesn't keep results, bound another
+   * solution; that one is then the only one that can be assembled.
+   */
+  async assemblyRequest(vault: PublicVault, offered: () => Promise<CoordinatorSolvedResult>,
+    build: (solved: CoordinatorSolvedResult) => Promise<WithdrawalSigningRequest>): Promise<WithdrawalSigningRequest> {
+    const kept = await this.keptSolved(vault);
+    if (kept) {
+      const request = await build(kept);
+      const bound = await this.deps.authorizations.get(assemblyKey(vault));
+      if (bound === undefined || bound === bindingOf(request)) return request;
+    }
+    return build(await offered());
+  }
+
   /** Bind this exact spend in the journal, have the custody authorize it, and check what comes back. */
   async assemble(request: WithdrawalSigningRequest): Promise<CoordinatorSignedResult> {
     const key = assemblyKey(request.vault);
     // Bind public transaction AND solution before any preimages or signatures can be disclosed.
-    const binding = digest(canonical({ manifestHash: request.solved.manifestHash,
-      transaction: request.transaction, solution: request.solved.solution,
-      ...(request.pqbCosign ? { pqbCosign: request.pqbCosign } : {}) }));
+    const binding = bindingOf(request);
+    // An older SDK bound assemblies without keeping the solved result: never keep one it didn't bind.
+    const bound = await this.deps.authorizations.get(key);
+    if (bound !== undefined && bound !== binding)
+      throw new Error("The journal already binds this vault's one assembly to another solution.");
+    // Keep the public solved result itself first, so the binding never names a solution that only the
+    // service holds: a failed custody call can be retried from the journal alone.
+    if (bound === undefined) {
+      const intent = await this.currentIntent(request.vault);
+      if (intent.text !== JSON.stringify(canonicalManifest(request.solved.manifest)))
+        throw new Error("The job differs from the externally authorized withdrawal intent.");
+      await this.deps.authorizations.claim(`${intent.key}:solved`, canonical(request.solved));
+    }
     await this.deps.authorizations.claim(key, binding);
     const response = await this.deps.custody.authorizeWithdrawal(structuredClone(request));
     const raw = hex.encode(hex.decode(z.string().regex(/^(?:[0-9a-f]{2})+$/i).max(3000000).parse(response)));

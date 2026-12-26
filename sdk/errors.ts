@@ -42,7 +42,7 @@ export const qsbErrorCodes = {
   exit_transaction_mismatch:
     "The funding or helper transaction isn't the one this withdrawal needs. Nothing was claimed. Supply the raw transaction of the vault's recorded deposit, never of another payment to its script, and the helper output's transaction when the saved intent spends one.",
   exit_assembly_bound:
-    "The journal already binds this vault to one signed transaction, so a new search can't be used. Assemble again with the solution that was bound: the last exit file, or the hosted withdrawal.",
+    "The journal has started this vault's one transaction, so a new search or a release can't be used. Assemble again: the journal keeps the solution, or, for an assembly an earlier SDK bound, use the last exit file or the hosted withdrawal.",
   exit_hit_invalid:
     "Lines of the hits file don't reproduce, and no other line is a solution. They come from another problem file, a faulty GPU or a damaged file. A round's ranges from this run don't count as searched: search them again without its --done file.",
   submission_disabled: "Submission to the miner is switched off. The signed withdrawal wasn't accepted; keep it.",
