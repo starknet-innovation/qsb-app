@@ -26,7 +26,7 @@ ALLOWED = {
     'google_storage_bucket_object', 'google_compute_backend_bucket', 'google_compute_region_network_endpoint_group',
     'google_compute_backend_service', 'google_compute_url_map', 'google_compute_managed_ssl_certificate',
     'google_compute_ssl_policy', 'google_compute_target_https_proxy', 'google_compute_global_address',
-    'google_compute_global_forwarding_rule', 'google_dns_record_set',
+    'google_compute_global_forwarding_rule', 'google_dns_record_set', 'google_compute_security_policy',
 }
 EXPECTED = {
     'google_firestore_database': {'records'},
