@@ -144,8 +144,6 @@ To pay it, add it to the vault's one deposit as output 1, after the vault output
 
 ## Cancel a withdrawal that was never created
 
-**Not available on qsbvault.app yet** (checked on 25 December 2026). The route is in this repository but not deployed there, and the published SDK 0.1.0-rc.2 has no cancel. Until it is deployed, the route answers 404 with no `code`. That cancels nothing, so don't create a replacement.
-
 If you don't know whether a `POST /jobs` succeeded, you can send the same manifest again: it returns the existing job or creates it. To give that withdrawal up instead, for example to change its destination or fee, call `POST /jobs/{id}/cancel` with the manifest's `idempotencyKey` as the id. Ids are matched exactly, letter case included.
 
 - **200 `{ "id": …, "cancelled": true }`**: the service has no such withdrawal and will never create one with this id. If the original request arrives later, it gets 409 `withdrawal_cancelled`. You can now create another withdrawal with a new `idempotencyKey`.

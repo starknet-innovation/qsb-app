@@ -3,7 +3,7 @@
 Run a disposable wallet against the in-process QSB API. You need Node.js 22.13+ and npm. No credentials, Bitcoin or GPU account are required. The demo uses mainnet transaction formats with simulated funds. **Never send BTC to this wallet.** It discards its keys and databases on exit.
 
 ```sh
-git clone --branch sdk-v0.1.0-rc.2 --depth 1 https://github.com/starknet-innovation/qsb-app.git
+git clone --branch sdk-v0.1.0-rc.3 --depth 1 https://github.com/starknet-innovation/qsb-app.git
 cd qsb-app
 npm ci
 npm run demo:sdk

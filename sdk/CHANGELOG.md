@@ -2,7 +2,18 @@
 
 Changes to `@starknet-innovation/qsb-sdk` and the `qsb` CLI. Releases are GitHub prereleases tagged `sdk-v<version>`. While the version is `0.x`, any release may change the API; breaking changes are marked.
 
-## Unreleased
+## 0.1.0-rc.3
+
+### Upgrading from 0.1.0-rc.2
+
+1. **Check your authorization store before upgrading, above all with a withdrawal in progress.** It must accept any key in both `get` and `claim`, and return nothing for a key it doesn't hold. This release reads `qsb-deposit:mainnet:<scriptHash>` and `qsb-intent:mainnet:<scriptHash>:cancelled` for ordinary withdrawals, and adds numbered intent keys after a cancellation. A store that accepts only the old keys can block deposits, stop withdrawals from being created, resumed, signed or submitted, and stop a cancellation halfway.
+2. **Upgrade every process that shares the store together, and don't go back.** The new records are permanent, and 0.1.0-rc.2 ignores them. It can't continue a vault whose intent was cancelled. It could also prepare a second deposit for a vault that already has a recorded one, and this release would then refuse to withdraw that second deposit.
+3. **Have the deposit outpoint ready for each vault that has no deposit record and no saved withdrawal intent.** This applies to vaults funded with an earlier release, including a deposit signed there and resent with `deposits.resubmit`. It also applies when you cancel an intent from an earlier release without resuming it first. Take the outpoint from your own records, not from the service, and pass it once as `funding` on the first `withdrawals.create`. A deposit made with the SDK pays the vault at output 0.
+4. **Keep `pendingDeposits` durable, and keep each prepared deposit until its deposit confirms.** Once `deposits.submit` has recorded a deposit, the vault takes no other. If you lose the signed bytes, call `deposits.resubmit` first: it resends the service's copy if there is one. If the service has none, because the bytes never arrived or the miner rejected them, sign the same prepared deposit again and submit it. It must still meet the miner's minimum, and its inputs must be unspent. Without the prepared deposit either, that vault can't be used. Never discard a vault's recovery material while its deposit may still confirm.
+5. **Update a custody manager that reads the intent key or keeps its own rule of one intent per vault.** After a cancellation it must accept the replacement intent, as described under Changed. It must still authorize only one transaction per vault. `ExternalCustody`, `AuthorizationStore` and `WithdrawalSigningRequest` have the same shape as before.
+6. **Branch on `QsbError.code`** where your code matched error messages and the error has a code. Several messages changed.
+
+Signed withdrawals are off until an owner turns them on, so `Signer.signMessage` can wait.
 
 ### Added
 
@@ -11,7 +22,7 @@ Changes to `@starknet-innovation/qsb-sdk` and the `qsb` CLI. Releases are GitHub
 - `account.requireSignedWithdrawals(required)`, `account.signedWithdrawals()` and `qsb account signed-withdrawals [--require on|off]`: an owner can require their wallet's BIP-322 signature on each new withdrawal, so a session or API key alone can't create one. `Signer.signMessage` (agent operation `wallet.signMessage`) is optional and used only then. `withdrawals.create` signs when the service asks. It needs a service with `/account/signed-withdrawals`.
 - `QsbError` with stable codes (`qsbErrorCodes`) for fee, resume, cancel and submission outcomes.
 - `qsb deposit prepare --service-fee-address <address>` refuses a service-fee quote that pays any other address, as `serviceFee.address` already does in the SDK.
-- `QsbExit` and `qsb exit start|problem|hits|restart|assemble` finish a PQB withdrawal without the hosted service, on your own GPU and miner connection ([guide](https://github.com/starknet-innovation/qsb-app/blob/main/docs/EXIT-ROUTE.md)). Its own error codes start with `exit_`. `exit.start` takes the deposit from the journal's deposit record when there is one, and refuses another `deposit`, or a saved intent with another deposit (`funding_mismatch`).
+- `QsbExit` and `qsb exit start|problem|hits|restart|assemble` finish a PQB withdrawal without the hosted service, on your own GPU and miner connection ([guide](https://github.com/starknet-innovation/qsb-app/blob/sdk-v0.1.0-rc.3/docs/EXIT-ROUTE.md)). Its own error codes start with `exit_`. `exit.start` takes the deposit from the journal's deposit record when there is one, and refuses another `deposit`, or a saved intent with another deposit (`funding_mismatch`).
 
 ### Changed
 
@@ -21,6 +32,7 @@ Changes to `@starknet-innovation/qsb-sdk` and the `qsb` CLI. Releases are GitHub
 - `withdrawals.submit` checks the miner's minimum again after approval.
 - The CLI writes control, invisible and direction-changing characters in what it prints as `\uXXXX` escapes, so text from the service can't change what the terminal shows. JSON output keeps the same value. Nothing changes for custodians upgrading.
 - `vaults.list()` reads `GET /vaults` a page at a time (`?limit=50&after=…`), and always returns `resendable`, `noDeposit` and `strayPayments`. Calls that need one vault read only that one (`?id=…`). An older server ignores these parameters and still works.
+- When a command fails with a `QsbError`, the `qsb` CLI's error message now starts with its code, and any API code follows on a later line. `withdraw submit` and `exit start` can write the terms to review to stderr first, so search for the code instead of reading the first line. Exit codes are unchanged.
 
 ## 0.1.0-rc.2
 
