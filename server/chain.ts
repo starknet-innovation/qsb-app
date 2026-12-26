@@ -122,7 +122,8 @@ export class Esplora {
    * One lookup. The next provider is asked too once one fails, refuses, serves another network or
    * takes three seconds, and the first answer wins; the slower one can still give it. An unknown
    * transaction is an answer. Lookups that belong together can get different providers' views, like
-   * one provider's view changing between them. `signal` can end the lookup sooner than its own 15
+   * one provider's view changing between them. Whether an input is confirmed and unspent, before paid work
+   * starts, is checked with every provider (`readEach`). `signal` can end the lookup sooner than its own 15
    * seconds, which cover every request and wait.
    */
   private async read(path: string, signal?: AbortSignal) {
@@ -165,6 +166,23 @@ export class Esplora {
       });
     } finally {
       timers.forEach(clearTimeout);
+      time.finish();
+    }
+  }
+  /**
+   * Every provider's answer to `path`, asked together, for a fact one provider alone must not
+   * settle. An unknown transaction is `null`. Any other failure fails the lookup, so a caller
+   * retries rather than act on one provider's word. Same 15-second bound as `read`.
+   */
+  private async readEach(path: string, signal?: AbortSignal) {
+    const time = deadline(15000, signal);
+    try {
+      return await Promise.all(this.providers.map((provider) =>
+        this.persist(provider, path, time.signal, () => {}).catch((error: unknown) => {
+          if (error instanceof ChainNotFound) return null;
+          throw error;
+        })));
+    } finally {
       time.finish();
     }
   }
@@ -260,6 +278,18 @@ export class Esplora {
       blockHeight: s.block_height,
     };
   }
+  /**
+   * Whether every provider reports the transaction confirmed in this block. For a fact that would
+   * start paid work: one provider alone can't make an input look confirmed.
+   */
+  private async confirmedEverywhere(id: string, hash: string) {
+    if (this.providers.length < 2) return true;
+    return (await this.readEach(`/tx/${id}/status`)).every((text) => {
+      if (text === null) return false;
+      const s = answer(() => statusSchema.parse(JSON.parse(text)));
+      return s.confirmed && s.block_hash === hash;
+    });
+  }
   /** Follow the funding outpoint because a valid legacy scriptSig mutation changes txid. */
   async withdrawalInclusion(manifest: Withdrawal) {
     const approved = withdrawalSchema.parse(manifest);
@@ -350,19 +380,21 @@ export class Esplora {
         "Previous output amount or script mismatch.",
         "input_mismatch",
       );
-    const [s, spent] = await Promise.all([
+    const [s, answers] = await Promise.all([
       this.status(point.txid),
-      this.read(`/tx/${point.txid}/outspend/${point.vout}`),
+      this.readEach(`/tx/${point.txid}/outspend/${point.vout}`),
     ]);
-    if (!s.confirmed)
+    if (!s.confirmed || !s.blockHash || !(await this.confirmedEverywhere(point.txid, s.blockHash)))
       throw new ChainError(
         "Input is unconfirmed or was reorganized out of the chain.",
         "input_unconfirmed",
       );
-    const outspend = answer(() =>
-      z.object({ spent: z.boolean() }).parse(JSON.parse(spent)),
-    );
-    if (outspend.spent)
+    // Every provider must agree: one alone can't make a spent input look unspent, or the reverse.
+    const spent = answers.map((text) =>
+      text === null ? undefined : answer(() => z.object({ spent: z.boolean() }).parse(JSON.parse(text))).spent);
+    if (spent.some((x) => x === undefined || x !== spent[0]))
+      throw new ChainError("Chain providers disagree about this input. Retry later.", "chain_unavailable");
+    if (spent[0])
       throw new ChainError("Input has already been spent.", "input_spent");
     return { previousTxHex: raw, confirmations: s.confirmations };
   }
