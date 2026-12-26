@@ -1141,7 +1141,7 @@ export const apiRoutes: readonly ApiRoute[] = [
         "withdrawal_cancelled",
         "withdrawal_invalid",
       ],
-      503: ["operations_disabled", "solver_not_served"],
+      503: ["operations_disabled", "solver_not_served", "miner_rate_unavailable"],
     }),
   },
   {
