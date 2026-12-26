@@ -25,6 +25,8 @@ jobs:
         with:
           node-version: 22.23.2
       - run: npm ci --ignore-scripts
+      # Runtime dependencies (the web app, server and SDK) carry no known high or critical advisory.
+      - run: npm audit --omit=dev --audit-level=high
       - run: npm run vendor
       # The grinder comes from upstream pqb at the pinned commit when the worker image builds
       # (worker/gpu/Dockerfile): no CUDA source, a copy of upstream's or any other, lives in this repository.
