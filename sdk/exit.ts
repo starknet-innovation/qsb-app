@@ -4,17 +4,17 @@ import { hex } from "@scure/base";
 import { z } from "zod";
 import { NETWORK_ID } from "../src/lib/network";
 import { withVaultConfiguration } from "../src/lib/provenance";
-import { canonicalManifest, outpoint, publicVaultSchema, txid, withdrawalSchema, type Job } from "../src/lib/model";
+import { canonicalManifest, outpoint, publicVaultSchema, txid, withdrawalSchema, type Job, type Withdrawal } from "../src/lib/model";
 import { outputScript, parseFeeRate, withdrawalFeeForRate } from "../src/lib/transactions";
 import { checkPqbHit, pqbPacket, pqbSelection } from "../src/lib/pqb";
-import { coordinatorSolvedResultSchema, type CoordinatorSignedResult } from "../src/mainnet/coordinatorResult";
+import { coordinatorSolvedResultSchema, type CoordinatorSignedResult, type CoordinatorSolvedResult } from "../src/mainnet/coordinatorResult";
 import { comb, HitChecker, HitMismatch, problemFromPacket, problemTxt } from "../src/pqb-core/grind";
 import { pinFields } from "../src/pqb-core/spend";
 import type { AuthorizationStore, ExternalCustody, VaultDescriptor } from "./custody";
 import { QsbError } from "./errors";
 import { publicRuntime } from "./public-runtime";
 import { signerWallet, type Signer } from "./signer";
-import { assemblyKey, depositKey, digest, policyKey, VaultSigning } from "./signing";
+import { depositKey, digest, policyKey, VaultSigning } from "./signing";
 
 const opts = { allowUnknownInputs: true, allowUnknownOutputs: true };
 const rawHex = z.string().regex(/^(?:[0-9a-f]{2})+$/i).max(3000000);
@@ -243,22 +243,49 @@ export class QsbExit {
   }
 
   private async unassembled({ vault }: ExitWithdrawal) {
-    if (await this.options.authorizations.get(assemblyKey(vault)) !== undefined)
-      throw new QsbError("exit_assembly_bound", "The journal already binds this vault's one assembly.");
+    if (await this.signing.assemblyStarted(vault))
+      throw new QsbError("exit_assembly_bound", await this.signing.keptSolved(vault)
+        ? "The journal keeps the solution of this vault's one assembly: run assemble. If an earlier SDK bound another solution, run assemble with the exit file that holds it."
+        : "The journal already binds this vault's one assembly.");
+  }
+
+  /**
+   * Release the journal's saved intent without the hosted service, so `start` can claim new terms.
+   * Refused once the vault's one assembly has started: from then on only that transaction can be
+   * signed. A hosted service that still holds a withdrawal for the released intent isn't told: its
+   * search is wasted, and it keeps the deposit reserved, so finish the vault through this route.
+   * `approve` sees the intent and must return its payout to release it.
+   */
+  async release(value: ExitWithdrawal, approve: (manifest: Withdrawal) => string | Promise<string>): Promise<{ released: Withdrawal }> {
+    const withdrawal = await this.bound(value);
+    await this.unassembled(withdrawal);
+    if (await approve(structuredClone(withdrawal.manifest)) !== withdrawal.manifest.outputValue)
+      throw new Error("The release wasn't approved. Nothing was changed.");
+    // Checked again just before the record: another process may have started the assembly meanwhile.
+    await this.unassembled(withdrawal);
+    const { key, text } = await this.signing.currentIntent(withdrawal.vault);
+    if (text !== JSON.stringify(withdrawal.manifest))
+      throw new QsbError("exit_file_outdated", "The exit file differs from the externally authorized withdrawal intent.");
+    await this.options.authorizations.claim(`${key}:cancelled`, digest(text));
+    return { released: withdrawal.manifest };
   }
 
   /** The signed transaction, through the same custody callbacks, journal and checks as the hosted route. */
   async assemble(value: ExitWithdrawal): Promise<CoordinatorSignedResult> {
     const withdrawal = await this.bound(value), { vault, manifest } = withdrawal;
-    const { solution, next } = progress(withdrawal);
-    if (next) throw new Error(`Solve the ${next.stage} stage first.`);
-    const solved = coordinatorSolvedResultSchema.parse({ format: "qsb-coordinator-public-solved-result-v1",
-      network: NETWORK_ID, jobId: manifest.idempotencyKey, vaultId: vault.id,
-      manifestHash: digest(JSON.stringify(manifest)), manifest, solution });
-    return this.signing.assemble(await this.signing.request(vault, solved, withdrawal.fundingPreviousTxHex, async (helper) => ({
+    // The journal's kept solution for this intent, when there is one, is the one assembled: it wins
+    // over the file's hits, which may be missing or another solution.
+    const build = (solved: CoordinatorSolvedResult) => this.signing.request(vault, solved, withdrawal.fundingPreviousTxHex, async (helper) => ({
       ...helper, value: BigInt(helper.value), previousTxHex: withdrawal.helperPreviousTxHex!,
       publicKey: this.wallet.publicKey, address: this.wallet.address,
-    })));
+    }));
+    return this.signing.assemble(await this.signing.assemblyRequest(vault, async () => {
+      const { solution, next } = progress(withdrawal);
+      if (next) throw new Error(`Solve the ${next.stage} stage first.`);
+      return coordinatorSolvedResultSchema.parse({ format: "qsb-coordinator-public-solved-result-v1",
+        network: NETWORK_ID, jobId: manifest.idempotencyKey, vaultId: vault.id,
+        manifestHash: digest(JSON.stringify(manifest)), manifest, solution });
+    }, build));
   }
 
   /** The file, checked against the journal: GPU work on another intent would be wasted. */
