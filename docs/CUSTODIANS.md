@@ -37,18 +37,18 @@ Commercial pricing for custodians is not published.
 
 ## How long it takes
 
-Allow hours for a withdrawal. The search depends on chance and on GPU availability, and the transaction must then be mined. We do not have enough completed withdrawals to publish a typical or maximum time. One [test search](https://github.com/starknet-innovation/qsb-app/issues/168) took just under three hours on an earlier GPU setup.
+Allow hours for a withdrawal. The search depends on chance and on GPU availability, and the transaction must then be mined. We do not have enough completed withdrawals to publish a typical or maximum time. In the second December 2026 withdrawal, the search took about an hour and a half once it was running, and the whole round trip took most of a day, including time waiting for people.
 
 Do not use QSB for funds you may need at short notice.
 
 ## Current limits
 
-- **Little mainnet evidence.** One completed round trip with a standard vault of this type is on record: the December 2026 pilot, with a Ledger and a private build of its web app. It is not evidence for the published SDK, or for browser, 2-of-3 or MPC vaults.
+- **Little mainnet evidence.** Two completed round trips with standard, single-signer vaults of this type are on record, both in December 2026 and both with a Ledger: the pilot, on a private build of the web app, and one on the public Ledger page with the published SDK 0.1.0-rc.2. The second needed help from a QSB operator before its search could run. Neither is evidence for browser, 2-of-3 or MPC vaults.
 - **One deposit per vault.** A withdrawal spends the whole deposit to a single destination. Later payments to the vault cannot be recovered through QSB.
-- **One withdrawal attempt per vault.** Once you start a withdrawal, you cannot change its destination, amount or fee, or replace it with another. If miner rates rise above your fee, the search reaches its GPU limit, or the miner rejects the transaction or does not answer, QSB does not start again or resend automatically. The bitcoin can stay in the vault with no tested way to recover it.
+- **One withdrawal attempt per vault.** Once QSB has accepted a withdrawal, you cannot cancel it, change its destination, amount or fee, or replace it with another. If miner rates rise above your fee, the search reaches its GPU limit, or the miner rejects the transaction or does not answer, QSB does not start again or resend automatically. The bitcoin can stay in the vault with no tested way to recover it.
 - **Lost recovery material cannot be replaced.** QSB holds no copy. If you lose the vault seed, or the signers a 2-of-3 or MPC vault needs, the bitcoin is lost.
 - **One miner route and one GPU provider.** Ordinary Bitcoin nodes do not relay these transactions, so QSB submits through MARA Slipstream. Searches run on Runpod. Neither has a fallback.
-- **No tested way out without QSB.** Your recovery material is enough to build a withdrawal elsewhere, but we have not tested this end to end. You would need your own GPUs and a miner that accepts the transaction. Fireblocks' tools may not work with 2-of-3 and MPC vaults, which use QSB's own changes.
+- **No tested way out without QSB.** The [exit route](EXIT-ROUTE.md) explains how to withdraw without the hosted service. It needs a release newer than SDK 0.1.0-rc.2, which lacks the commands it uses. No mainnet withdrawal has been completed that way. You would need your recovery material, your record of past authorizations, your own GPU and a miner that accepts the transaction.
 - **No test network.** You can try the offline demo, then mainnet.
 - **Wallet sign-in only.** API keys are documented but switched off, so your integration signs in with a wallet and renews the session every hour.
 - **Single-key funding wallet.** The wallet that signs in must also fund the deposit, from a single-key SegWit address (P2WPKH or P2SH-P2WPKH). Multisig script and Taproot addresses do not work. The 2-of-3 option applies to the vault, not to this wallet.

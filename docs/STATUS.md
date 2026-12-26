@@ -2,7 +2,7 @@
 
 The code in this repository searches with upstream's PQB grinder on a Runpod serverless endpoint (RTX 4090 only) and serves PQB vaults only. It runs in the Google Cloud project `qsb-app` in `europe-west2`, serving the web app and API at https://qsbvault.app ([terraform/README.md](../terraform/README.md)).
 
-**The service is open on Bitcoin mainnet.** Anyone with a supported wallet can deposit and withdraw. It isn't a production release: one completed PQB withdrawal is on record, from a Ledger pilot ([Done](#done)), and no external audit. Deposits are real bitcoin, so use only small amounts you can afford to lose. What remains to be confirmed is under [Open](#open).
+**The service is open on Bitcoin mainnet.** Anyone with a supported wallet can deposit and withdraw. It isn't a production release: two completed PQB withdrawals are on record, both from single-signer Ledger vaults ([Done](#done)), and no external audit. Deposits are real bitcoin, so use only small amounts you can afford to lose. What remains to be confirmed is under [Open](#open).
 
 ## Live service
 
@@ -43,6 +43,7 @@ The USD 200 service fee is opt-in and not enforced: paying it or not changes not
 
 - The first mainnet deposit and withdrawal (#22), from a Config A vault on an earlier deployment of this app. The on-chain record is in [FIRST-MAINNET-WITHDRAWAL.md](FIRST-MAINNET-WITHDRAWAL.md).
 - One PQB v1 vault round trip on mainnet through qsbvault.app, 4–5 December 2026: a deposit and a one-input withdrawal with a Ledger Nano S Plus and a private build of the Ledger web app. The [pilot record](https://github.com/starknet-innovation/webapp-ledger-qsb#mainnet-ledger-pilot) links both transactions.
+- A second PQB v1 round trip on mainnet through qsbvault.app, in December 2026: a deposit and a one-input withdrawal with a Ledger Nano S Plus, the public Ledger web app and the published SDK 0.1.0-rc.2. An operator had to raise the Runpod endpoint's maximum workers before its search could start. The search then took 63 GPU jobs, none failed, over 96 minutes.
 - Phases 1 and 2 of the non-custodial API and SDK (#85): `/v1`, the OpenAPI spec, scoped API keys, per-owner limits, signed webhooks, and the TypeScript SDK and `qsb` CLI ([API](API.md)).
 - Each deposit's QSB version, deposit outpoint, status and flagged stray payments, in the vault list and an export (#27).
 
@@ -57,7 +58,7 @@ The USD 200 service fee is opt-in and not enforced: paying it or not changes not
 **To check on the deployment:**
 
 - **Caller records.** The API's access line records the caller's address as the second-to-last `X-Forwarded-For` entry, the address the load balancer received the request from ([runbook](operator/OPERATIONAL-RUNBOOK.md#who-called-the-api)). Until the check below passes, treat the logged address as unverified. The check sends a request through the load balancer to a path only it uses (for example `/v1/caller-check-<random>`, which answers 404 and is still logged), with its own made-up `X-Forwarded-For: 192.0.2.1`, and finds its line by that path. The logged `caller.address` must be the checker's real address, not `192.0.2.1`, and `requestId` must be the trace ID of Cloud Run's request entry for the same request. If either shows the value sent, or is missing, remove that field from `server/cloud-run.ts`.
-- **More complete withdrawals.** The Ledger pilot ([Done](#done)) is the only completed PQB withdrawal on record. None is recorded from the browser wallet flow, with its two inputs, or from a 2-of-3 or threshold-signed vault. The largest round chunks took 199–219 seconds on RTX 4090s with synthetic inputs, within the 360-second grind limit. Record each such first withdrawal and check its `usage` against those measurements ([runbook](operator/OPERATIONAL-RUNBOOK.md#measured-gpu-usage)).
+- **More complete withdrawals.** The two Ledger round trips ([Done](#done)) are the only completed PQB withdrawals on record. None is recorded from the browser wallet flow, with its two inputs, or from a 2-of-3 or threshold-signed vault. The largest round chunks took 199–219 seconds on RTX 4090s with synthetic inputs, within the 360-second grind limit. Record each such first withdrawal and check its `usage` against those measurements ([runbook](operator/OPERATIONAL-RUNBOOK.md#measured-gpu-usage)).
 - **Runpod's automatic retries.** Check whether Runpod retries a failed serverless job on its own (the endpoint health reports a `retried` count). The coordinator reserves one execution timeout per submission; a retry would run the same request again, outside that reservation.
 - **Price source.** The coordinator reads the RTX 4090 price from `price.serverless` in Runpod's GPU catalog. Confirm against Runpod's documentation and the first invoice that this is the rate billed for the endpoint's workers.
 
