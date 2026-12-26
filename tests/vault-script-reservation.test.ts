@@ -267,8 +267,12 @@ describe("POST /api/vaults registers each script once on the deployment", () => 
     const vault = vaultFor(owners[0], script());
     expect(await f.register(vault)).toMatchObject({ status: 503, body: { code: "chain_unavailable" } });
     expect(f.rows()).toEqual({ vaults: [], reservations: [] });
-    // The network check's request got the deadline's signal too, not only the script's.
-    expect(f.signals.get("/block-height/0")?.aborted).toBe(true);
+    // The deadline ends the network check too, not only the script's read.
+    const slow = await fixture(new MemoryStore(), { scriptLookupMs: 100 });
+    slow.latency.ms = 200;
+    expect(await slow.register(vaultFor(owners[0], script()))).toMatchObject({ status: 503, body: { code: "chain_unavailable" } });
+    expect(slow.signals.get("/block-height/0")?.aborted).toBe(true);
+    expect(slow.lookups).toEqual([]);
     // Slow but inside the deadline: registered.
     f.latency.ms = 20;
     expect((await f.register(vault)).status).toBe(201);
@@ -287,7 +291,11 @@ describe("POST /api/vaults registers each script once on the deployment", () => 
     }
     f.funded.delete(vault.scriptHash);
     f.network.genesis = "00".repeat(32);
+    // A passed network check is reused for ten minutes; the first check after that refuses.
+    const later = Date.now() + 10 * 60_000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => later);
     expect(await f.register(vault)).toMatchObject({ status: 409, body: { code: "chain_error" } });
+    clock.mockRestore();
     expect(f.rows()).toEqual({ vaults: [], reservations: [] });
     f.network.genesis = NETWORK_CONFIG.genesisHash;
     expect((await f.register(vault)).status).toBe(201);

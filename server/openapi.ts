@@ -617,12 +617,13 @@ const reservations = source(
   ["store.ts | canonicalReservationWrites"],
   { 409: ["state_conflict"] },
 );
-// Any chain read checks the provider's network first. A request that fails
-// before any response, or an error status, is a 503 chain_unavailable. An
-// answer that doesn't parse is a 502 chain_error; one that is too large or
-// fails a check (another network, inconsistent) a 409 chain_error.
+// Any chain read first needs a check of the provider's network, at most ten
+// minutes old. A request that fails before any response, or an error status,
+// from every provider is a 503 chain_unavailable. An answer that doesn't parse
+// is a 502 chain_error; one that is too large or fails a check (another
+// network, inconsistent) a 409 chain_error.
 const chainRead = source(
-  ["chain.ts | read", "chain.ts | answer", "chain.ts | assertNetwork"],
+  ["chain.ts | unlessAborted", "chain.ts | ask", "chain.ts | fetchText", "chain.ts | answer"],
   {
     409: ["chain_error"],
     502: ["chain_error"],
@@ -630,7 +631,7 @@ const chainRead = source(
   },
 );
 const chainLookup = source(
-  ["chain.ts | read", "chain.ts | raw", "chain.ts | status"],
+  ["chain.ts | fetchText", "chain.ts | raw", "chain.ts | status"],
   merge(chainRead, { 409: ["chain_transaction_not_found"] }),
 );
 // A vout past the previous transaction's outputs is a 409 input_not_found.

@@ -28,6 +28,14 @@ export type SearchEvent = {
 };
 
 /**
+ * Seconds to wait after each failed network check in a row; the check after the last one pauses the
+ * withdrawal. Five to seven minutes in all, with the checks' own time: a pause cancels the running
+ * chunks and waits for the owner, while a wait sends no new paid work, and Runpod keeps a finished
+ * chunk's result for 30 minutes.
+ */
+export const CHAIN_WAITS_SECONDS = [15, 30, 60, 60, 60, 60] as const;
+
+/**
  * Retry only this read-only checkpoint, never a coordinator tick or a paid POST. `signal` can end
  * the check sooner than the chain read's own timeout; a check it ends counts as a failed read.
  */
@@ -45,13 +53,14 @@ export async function checkSearchNetwork(
     const code = error instanceof ChainError ? error.code : attachedApiErrorCode(error);
     if (code !== "chain_unavailable") throw error;
     const failures = (event.chainReadFailures ?? 0) + 1;
-    if (failures < 3)
+    const waitSeconds = CHAIN_WAITS_SECONDS[failures - 1];
+    if (waitSeconds !== undefined)
       return {
         ...event,
         chainReadFailures: failures,
         polls: (event.polls ?? 0) + 1,
         done: false,
-        waitSeconds: 15,
+        waitSeconds,
       };
 
     // Keep the unknown-outcome fence even when the outage precedes reconciliation.

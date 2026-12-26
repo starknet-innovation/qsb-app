@@ -12,7 +12,7 @@ import {
 } from "../src/lib/model";
 
 import { NETWORK_ID, NETWORK_CONFIG } from "../src/lib/network";
-import { chainBase } from "./network";
+import { chainBases } from "./network";
 import { withApiErrorCode, type ApiErrorCode } from "./api-errors";
 
 const statusSchema = z.object({
@@ -20,9 +20,12 @@ const statusSchema = z.object({
   block_height: z.number().int().nonnegative().optional(),
   block_hash: txid.optional(),
 });
-/** `code` is the API error code app.onError returns with the message. */
+/**
+ * `code` is the API error code app.onError returns with the message. `refusal` is a provider's
+ * error response, other than a 404 for a transaction it doesn't know.
+ */
 export class ChainError extends Error {
-  constructor(message?: string, readonly code: ApiErrorCode = "chain_error") {
+  constructor(message?: string, readonly code: ApiErrorCode = "chain_error", readonly refusal?: Response) {
     super(message);
   }
 }
@@ -32,45 +35,193 @@ export class ChainNotFound extends ChainError {
     super(message, "chain_transaction_not_found");
   }
 }
+/** The lookup that identifies the network. */
+const GENESIS_PATH = "/block-height/0";
 // Only these lookups can mean "unknown transaction". A 404 from the network check, a block
 // height or anything else is a provider failure, not evidence about the transaction.
 const transactionLookup = /^\/tx\/[0-9a-f]{64}\/(?:hex|status)$/i;
 /** Parse a provider's answer. A malformed one keeps its error and reports chain_error. */
 const answer = <T>(parse: () => T): T => withApiErrorCode("chain_error", parse);
+/** How long a provider's passed network check is reused. Its address never changes in a process. */
+const NETWORK_CHECK_REUSE_MS = 10 * 60_000;
+/** How long one provider can take before the next is asked too. */
+const FAILOVER_AFTER_MS = 3000;
+/** The waits before asking a rate-limited (429) provider again, when it names none. */
+const RATE_LIMIT_WAITS_MS = [500, 1500];
+/** The longest wait a provider can ask for (`Retry-After`) and still be asked again. */
+const RATE_LIMIT_MAX_WAIT_MS = 5000;
+/** Milliseconds to wait before asking again after `retry` earlier retries, or undefined to give up. */
+function rateLimitWait(response: Response, retry: number): number | undefined {
+  const wait = RATE_LIMIT_WAITS_MS[retry];
+  if (wait === undefined) return undefined;
+  const asked = response.headers.get("retry-after");
+  if (asked === null) return wait;
+  const ms = /^\d+$/.test(asked.trim()) ? Number(asked) * 1000 : Date.parse(asked) - Date.now();
+  if (Number.isNaN(ms)) return wait;
+  return ms > RATE_LIMIT_MAX_WAIT_MS ? undefined : Math.max(ms, wait);
+}
+/** Resolves after `ms`, or as soon as `signal` aborts. */
+const pause = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener("abort", done);
+    if (signal.aborted) done();
+  });
+/**
+ * A signal that aborts after `ms` or with `outer`. Its own timer and listener hold it: a signal
+ * from AbortSignal.any or AbortSignal.timeout can be garbage-collected while a body is being read,
+ * and then never aborts it.
+ */
+function deadline(ms: number, outer?: AbortSignal) {
+  const controller = new AbortController();
+  const end = () => controller.abort(outer?.reason);
+  const timer = setTimeout(() => controller.abort(new DOMException("Chain lookup timed out.", "TimeoutError")), ms);
+  outer?.addEventListener("abort", end);
+  if (outer?.aborted) end();
+  return {
+    signal: controller.signal,
+    /** Ends whatever still runs with it. */
+    finish: () => {
+      clearTimeout(timer);
+      outer?.removeEventListener("abort", end);
+      controller.abort();
+    },
+  };
+}
+/** `work`, or `signal`'s reason as soon as it aborts, even if the work doesn't notice. */
+function unlessAborted<T>(signal: AbortSignal, work: Promise<T>): Promise<T> {
+  return withApiErrorCode("chain_unavailable", () => new Promise<T>((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort);
+    if (signal.aborted) abort();
+    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  }));
+}
+type Provider = { base: string; networkCheckedAt?: number };
+/** Whether the provider passed a network check that can still be reused. */
+function networkChecked({ networkCheckedAt }: Provider) {
+  const age = networkCheckedAt === undefined ? Infinity : Date.now() - networkCheckedAt;
+  return age >= 0 && age < NETWORK_CHECK_REUSE_MS;
+}
 export class Esplora {
+  private providers: Provider[];
+  /** The provider to ask first: the one that answered last, or the next one after a failed lookup. */
+  private current = 0;
   constructor(
-    private base = chainBase,
+    bases: string | readonly string[] = chainBases,
     private request: typeof fetch = fetch,
-  ) {}
-  /** `signal` can end the request sooner than its own 15 seconds. */
+  ) {
+    this.providers = [bases].flat().map((base) => ({ base }));
+  }
+  /**
+   * One lookup. The next provider is asked too once one fails, refuses, serves another network or
+   * takes three seconds, and the first answer wins; the slower one can still give it. An unknown
+   * transaction is an answer. Lookups that belong together can get different providers' views, like
+   * one provider's view changing between them. `signal` can end the lookup sooner than its own 15
+   * seconds, which cover every request and wait.
+   */
   private async read(path: string, signal?: AbortSignal) {
+    const time = deadline(15000, signal);
+    const first = this.current;
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    try {
+      return await new Promise<string>((resolve, reject) => {
+        let started = 0, failed = 0;
+        let failure: unknown;
+        const startNext = () => {
+          // The first is started even when the time is already up: its rejection ends the lookup.
+          if (started === this.providers.length || (started > 0 && time.signal.aborted)) return;
+          const index = (first + started++) % this.providers.length;
+          let followed = false;
+          const follow = () => {
+            if (!followed) startNext();
+            followed = true;
+          };
+          timers.push(setTimeout(follow, FAILOVER_AFTER_MS));
+          this.persist(this.providers[index]!, path, time.signal, follow).then(
+            (text) => {
+              this.current = index;
+              resolve(text);
+            },
+            (error: unknown) => {
+              if (error instanceof ChainNotFound) {
+                this.current = index;
+                return reject(error);
+              }
+              // A failure that can pass is the one to report: callers retry it.
+              if (failure === undefined || (failure instanceof ChainError && failure.code !== "chain_unavailable")) failure = error;
+              if (++failed < started) return;
+              this.current = (first + 1) % this.providers.length;
+              reject(failure);
+            },
+          );
+        };
+        startNext();
+      });
+    } finally {
+      timers.forEach(clearTimeout);
+      time.finish();
+    }
+  }
+  /** One provider's answer, asked again up to twice if it answers 429. `failing` is called at each failure. */
+  private async persist(provider: Provider, path: string, signal: AbortSignal, failing: () => void) {
+    for (let retry = 0; ; retry++) {
+      try {
+        return await unlessAborted(signal, this.ask(provider, path, signal));
+      } catch (error) {
+        // Another provider answered, or the caller gave up: not this provider's failure.
+        if (error instanceof ChainNotFound || (signal.aborted && signal.reason?.name === "AbortError")) throw error;
+        const { code, refusal } = error instanceof ChainError ? error : { code: "chain_unavailable", refusal: undefined };
+        // No path: it names a transaction or an address.
+        console.warn(JSON.stringify({ chainProvider: code, host: new URL(provider.base).host, httpStatus: refusal?.status ?? null }));
+        failing();
+        const wait = refusal?.status === 429 ? rateLimitWait(refusal, retry) : undefined;
+        if (wait === undefined) throw error;
+        await pause(wait, signal);
+        if (signal.aborted) throw error;
+      }
+    }
+  }
+  /** One provider's answer to `path`, once it is known to serve this network. */
+  private async ask(provider: Provider, path: string, signal: AbortSignal) {
+    if (!networkChecked(provider)) {
+      provider.networkCheckedAt = undefined;
+      const genesis = await this.fetchText(provider, GENESIS_PATH, signal);
+      if (genesis.trim() !== NETWORK_CONFIG.genesisHash)
+        throw new ChainError(
+          `Chain provider is not Bitcoin ${NETWORK_ID}. Signing and submission are blocked.`,
+        );
+      provider.networkCheckedAt = Date.now();
+      if (path === GENESIS_PATH) return genesis;
+    }
+    return this.fetchText(provider, path, signal);
+  }
+  private async fetchText(provider: Provider, path: string, signal: AbortSignal) {
     // A request that fails before a response (DNS, refused, timeout) keeps its error and
     // reports chain_unavailable, like an error status.
-    const timeout = AbortSignal.timeout(15000);
     const r = await withApiErrorCode("chain_unavailable", () =>
-      this.request(`${this.base}${path}`, {
-        redirect: "error",
-        signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
-      }),
+      this.request(`${provider.base}${path}`, { redirect: "error", signal }),
     );
     if (!r.ok) {
+      await r.body?.cancel().catch(() => {});
       const message = `Chain lookup failed (${r.status}). Retry before signing.`;
       throw r.status === 404 && transactionLookup.test(path)
         ? new ChainNotFound(message)
-        : new ChainError(message, "chain_unavailable");
+        : new ChainError(message, "chain_unavailable", r);
     }
     const text = await withApiErrorCode("chain_unavailable", () => r.text());
     if (text.length > 8000000)
       throw new ChainError("Chain response exceeds limit.");
     return text;
   }
+  /** Checks that a provider answers and serves this network. Only a passed check is reused. */
   async assertNetwork(signal?: AbortSignal) {
-    const expected = NETWORK_CONFIG.genesisHash;
-    // Check each operation; do not cache a provider's identity across requests.
-    if ((await this.read("/block-height/0", signal)).trim() !== expected)
-      throw new ChainError(
-        `Chain provider is not Bitcoin ${NETWORK_ID}. Signing and submission are blocked.`,
-      );
+    if (!networkChecked(this.providers[this.current]!)) await this.read(GENESIS_PATH, signal);
   }
   async raw(id: string) {
     await this.assertNetwork();

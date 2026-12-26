@@ -51,7 +51,7 @@ Every error the API returns has a JSON body with a message and a code:
 
 When a provider behind the API fails:
 
-- `chain_unavailable` (503): the chain provider gave no answer or an error. Retry later.
+- `chain_unavailable` (503): no chain provider answered: each gave no answer or an error, such as too many requests (429). Retry later, and poll no faster than once a minute.
 - `chain_error`: its answer didn't parse (502), or was too large or failed a check (409).
 - `miner_unavailable` (503): the service's miner credential can't be read or was refused. Contact the service operator.
 - `miner_request_failed` (502): the miner gave no usable answer.
