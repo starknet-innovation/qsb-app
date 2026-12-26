@@ -15,10 +15,13 @@ import { workRange } from "./pqb-search";
 import { assertGpuPrice, frozenGpuSecondsCap, gpuSpendLimits, jobGpuSecondsCap, nextGpuReservation } from "./gpu-spend";
 import {
   EndpointAdmissionChanged,
+  GpuAccountingInvalid,
+  OwnerLimitsInvalid,
   OWNER_GPU_BUDGET_REACHED,
   OwnerGpuBudget,
   ownerAllowed,
   saveGpuReservation,
+  deploymentGpuCharge,
 } from "./owner-limits";
 import { endpointClaim, releaseEndpointClaim } from "./endpoint-admission";
 import { applyVerifiedHit } from "./candidate-output";
@@ -923,6 +926,22 @@ export async function parallelTick(
         endpointFull = true;
         break;
       }
+      // The deployment's daily GPU cap, when set, is charged in the same transaction. A full day
+      // waits like a full endpoint; a bad setting or record pauses, like the per-job cap. A store
+      // failure is left to the workflow's retries.
+      let dayCharge: Awaited<ReturnType<typeof deploymentGpuCharge>>;
+      try {
+        dayCharge = await deploymentGpuCharge(store);
+      } catch (error) {
+        if (!(error instanceof OwnerLimitsInvalid || error instanceof GpuAccountingInvalid)) throw error;
+        if (slots.length === 0) applyWithdrawal(job, { type: "gpu_limit", message: error.message });
+        break;
+      }
+      if (dayCharge === undefined) {
+        console.warn(JSON.stringify({ deploymentGpuBudget: "day_full" }));
+        endpointFull = true;
+        break;
+      }
       if (clock.remainingMs() < POST_NEEDS_MS) break;
       const image = confirmation.image;
       const reserved = await saveGpuReservation(
@@ -946,7 +965,7 @@ export async function parallelTick(
             next.pqbNextPinAttempt = Math.max(next.pqbNextPinAttempt ?? 0, slot.attempt + 1);
           delete next.oneSubmissionAllowed;
         },
-        claim,
+        dayCharge ? [claim, dayCharge] : [claim],
       ).catch((error: unknown) => {
         if (error instanceof EndpointAdmissionChanged) return undefined;
         throw error;

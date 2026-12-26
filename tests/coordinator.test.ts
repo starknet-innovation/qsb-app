@@ -74,6 +74,7 @@ import { registerWebhook } from "../server/webhooks";
 import {
   ACTIVE_JOBS_SK,
   GPU_SECONDS_SK,
+  DEPLOYMENT_GPU_PK,
   MIN_OWNER_GPU_SECONDS,
   OWNER_GPU_BUDGET_REACHED,
   claimWithdrawalSlot,
@@ -1031,6 +1032,45 @@ describe("owner limits", () => {
     expect(mocks.run).not.toHaveBeenCalled();
     expect(await saved()).toMatchObject({ status: "paused", error: OWNER_GPU_BUDGET_REACHED, gpuBudgetReservedSeconds: 0 });
     expect(await budgetRow()).toMatchObject({ version: 0, reservedSeconds: 36000 - UNIT + 1 });
+  });
+
+  it("charges the deployment's day in the same write, and waits without pausing once the day is full", async () => {
+    vi.stubEnv("QSB_DEPLOYMENT_MAX_GPU_SECONDS_PER_DAY", String(2 * UNIT));
+    await seed();
+    const day = `DAY#${new Date().toISOString().slice(0, 10)}`;
+    const atomicPut = vi.spyOn(store, "atomicPut");
+    await handler(event);
+    expect(mocks.run).toHaveBeenCalledOnce();
+    expect(atomicPut.mock.calls[0][0].map((w) => w.row.sk)).toContain(day);
+    expect(await store.get(DEPLOYMENT_GPU_PK, day)).toMatchObject({ version: 0, reservedSeconds: UNIT });
+    await store.put({ ...(await store.get(DEPLOYMENT_GPU_PK, day))!, version: 1, reservedSeconds: 2 * UNIT }, 0);
+    mocks.run.mockClear();
+    const before = (await saved()).gpuBudgetReservedSeconds;
+    const next = await handler({ ...event, polls: 1 });
+    expect(next).not.toMatchObject({ done: true });
+    expect(mocks.run).not.toHaveBeenCalled();
+    expect(await saved()).toMatchObject({ status: "searching", gpuBudgetReservedSeconds: before });
+  });
+
+  it("pauses on a malformed daily cap instead of lifting it", async () => {
+    vi.stubEnv("QSB_DEPLOYMENT_MAX_GPU_SECONDS_PER_DAY", "lots");
+    await seed();
+    expect(await handler(event)).toMatchObject({ done: true });
+    expect(mocks.run).not.toHaveBeenCalled();
+    expect(await saved()).toMatchObject({ status: "paused", error: expect.stringContaining("QSB_DEPLOYMENT_MAX_GPU_SECONDS_PER_DAY") });
+  });
+
+  it("leaves a store failure reading the day's row to the workflow's retries, without pausing", async () => {
+    vi.stubEnv("QSB_DEPLOYMENT_MAX_GPU_SECONDS_PER_DAY", String(2 * UNIT));
+    await seed();
+    const get = store.get.bind(store);
+    vi.spyOn(store, "get").mockImplementation(async (rowPk, rowSk) => {
+      if (rowPk === DEPLOYMENT_GPU_PK) throw new Error("Unavailable");
+      return get(rowPk, rowSk);
+    });
+    await expect(handler(event)).rejects.toThrow("Unavailable");
+    expect(mocks.run).not.toHaveBeenCalled();
+    expect(await saved()).toMatchObject({ status: "queued" });
   });
 
   it("never loosens the per-job cap", async () => {

@@ -639,6 +639,26 @@ run "owner_limits_api_and_coordinator_only" {
     error_message = "Owner limits need no new coordinator grant: its budget row is a records write."
   }
 }
+run "deployment_gpu_cap_coordinator_only" {
+  command = plan
+  assert {
+    condition     = { for e in google_cloud_run_v2_service.app["coordinator"].template[0].containers[0].env : e.name => e.value }.QSB_DEPLOYMENT_MAX_GPU_SECONDS_PER_DAY == "1000000" && !anytrue([for e in google_cloud_run_v2_service.app["api"].template[0].containers[0].env : e.name == "QSB_DEPLOYMENT_MAX_GPU_SECONDS_PER_DAY"])
+    error_message = "The daily GPU cap is on by default and reaches the coordinator only."
+  }
+}
+run "deployment_gpu_cap_off" {
+  command = plan
+  variables { deployment_max_gpu_seconds_per_day = null }
+  assert {
+    condition     = !anytrue([for e in google_cloud_run_v2_service.app["coordinator"].template[0].containers[0].env : e.name == "QSB_DEPLOYMENT_MAX_GPU_SECONDS_PER_DAY"])
+    error_message = "A null daily cap sets nothing."
+  }
+}
+run "reject_deployment_gpu_cap_below_one_submission" {
+  command = plan
+  variables { deployment_max_gpu_seconds_per_day = 544 }
+  expect_failures = [var.deployment_max_gpu_seconds_per_day]
+}
 run "reject_owner_allowlist_separator" {
   command = plan
   variables { owner_allowlist = ["bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4,bc1qexamplepartner0000000000"] }

@@ -43,6 +43,8 @@ Three deployment switches limit one owner. Each is off when unset or empty. [`se
 
 A malformed value, including a GPU budget smaller than one submission's reservation, refuses these routes with 503 `owner_limits_invalid`, and `GET /api/config` then reports `ownerLimits: null`. The configuration route never returns the allowlist itself.
 
+**`QSB_DEPLOYMENT_MAX_GPU_SECONDS_PER_DAY`** (Terraform `deployment_max_gpu_seconds_per_day`, coordinator only) is not an owner limit: it caps the GPU seconds all withdrawals together may reserve in one UTC day, one submission's reservation at a time. Once a day is full, new paid submissions wait for the next day and no route refuses anything. A malformed value pauses withdrawals at their next paid submission, like the per-job cap, instead of lifting the cap.
+
 ## Script reservations
 
 Each registration writes a reservation row, `SCRIPT#<scriptHash>` / `RESERVATION` (the owner and the vault id), in the same transaction as the vault row, create-only. Of two registrations of one script, at once or not, at most one succeeds. The one that loses a race gets `vault_script_registered`, or `state_conflict` while the winner's transaction is still in flight; a retry is answered by what has committed by then. As for `OUTPOINT#` rows, the code only ever creates them: every store refuses an update or delete of a reservation (`ReservationImmutable` in `server/store.ts`). Firestore IAM can't limit that by row, so this is a property of the code, not of the API service account's permissions.
