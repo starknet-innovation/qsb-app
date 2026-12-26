@@ -73,7 +73,7 @@ import { EVENT_SETTLE_MS, listOwnerEvents } from "../server/owner-events";
 import { registerWebhook } from "../server/webhooks";
 import {
   ACTIVE_JOBS_SK,
-  GPU_SECONDS_SK,
+  ownerGpuDaySk,
   DEPLOYMENT_GPU_PK,
   MIN_OWNER_GPU_SECONDS,
   OWNER_GPU_BUDGET_REACHED,
@@ -969,9 +969,9 @@ function shortAfterPost() {
 }
 
 describe("owner limits", () => {
-  const budgetRow = () => store.get(pk, GPU_SECONDS_SK);
+  const budgetRow = () => store.get(pk, ownerGpuDaySk(new Date()));
   const withBudget = async (reservedSeconds: number) =>
-    store.put({ pk, sk: GPU_SECONDS_SK, version: 0, reservedSeconds });
+    store.put({ pk, sk: ownerGpuDaySk(new Date()), version: 0, reservedSeconds });
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
@@ -982,15 +982,14 @@ describe("owner limits", () => {
     await handler(event);
     expect(mocks.run).toHaveBeenCalledOnce();
     expect([...(store as MemoryStore).rows.keys()].filter((k) => k.includes("LIMIT#"))).toEqual([]);
-    expect(await saved()).not.toHaveProperty("ownerGpuChargedSeconds");
   });
 
   it("charges the owner in the same conditional write as the per-job reservation, before the POST", async () => {
-    vi.stubEnv("QSB_OWNER_MAX_GPU_SECONDS", "36000");
+    vi.stubEnv("QSB_OWNER_MAX_GPU_SECONDS_PER_DAY", "36000");
     await seed();
     const atomicPut = vi.spyOn(store, "atomicPut");
     mocks.run.mockImplementationOnce(async () => {
-      expect(await saved()).toMatchObject({ status: "searching", gpuBudgetReservedSeconds: UNIT, ownerGpuChargedSeconds: UNIT });
+      expect(await saved()).toMatchObject({ status: "searching", gpuBudgetReservedSeconds: UNIT });
       expect(await budgetRow()).toMatchObject({ version: 0, reservedSeconds: UNIT });
       return { id: "compute-1" };
     });
@@ -1000,17 +999,17 @@ describe("owner limits", () => {
     const [writes] = atomicPut.mock.calls[0];
     expect(writes.map((w) => [w.row.sk, w.expected])).toEqual([
       [sk, 0],
-      [GPU_SECONDS_SK, undefined],
       ["ADMISSION", undefined],
+      [ownerGpuDaySk(new Date()), undefined],
       [expect.stringMatching(/^EVENT#/), undefined],
     ]);
     expect(atomicPut.mock.invocationCallOrder[0]).toBeLessThan(mocks.run.mock.invocationCallOrder[0]);
-    expect(await saved()).toMatchObject({ parallelSlots: [{ runpodId: "compute-1" }], gpuSubmissions: 1, ownerGpuChargedSeconds: UNIT });
+    expect(await saved()).toMatchObject({ parallelSlots: [{ runpodId: "compute-1" }], gpuSubmissions: 1 });
   });
 
   it.each(["allowlist", "budget"])("records the pause when the owner %s stops a withdrawal", async (limit) => {
     if (limit === "allowlist") vi.stubEnv("QSB_OWNER_ALLOWLIST", "someone-else");
-    else vi.stubEnv("QSB_OWNER_MAX_GPU_SECONDS", "36000");
+    else vi.stubEnv("QSB_OWNER_MAX_GPU_SECONDS_PER_DAY", "36000");
     await seed();
     if (limit === "budget") await withBudget(36000 - UNIT + 1);
     expect(await handler(event)).toMatchObject({ done: true });
@@ -1021,7 +1020,7 @@ describe("owner limits", () => {
   });
 
   it("pauses before preparing when the owner budget is used, like the per-job cap", async () => {
-    vi.stubEnv("QSB_OWNER_MAX_GPU_SECONDS", "36000");
+    vi.stubEnv("QSB_OWNER_MAX_GPU_SECONDS_PER_DAY", "36000");
     await seed();
     await withBudget(36000 - UNIT + 1);
     const paused = await handler(event);
@@ -1073,8 +1072,21 @@ describe("owner limits", () => {
     expect(await saved()).toMatchObject({ status: "queued" });
   });
 
+  it("leaves a store failure reading the owner's day row to the workflow's retries, without pausing", async () => {
+    vi.stubEnv("QSB_OWNER_MAX_GPU_SECONDS_PER_DAY", "36000");
+    await seed();
+    const get = store.get.bind(store);
+    vi.spyOn(store, "get").mockImplementation(async (rowPk, rowSk) => {
+      if (rowSk.startsWith("LIMIT#GPU_SECONDS#DAY#")) throw new Error("Unavailable");
+      return get(rowPk, rowSk);
+    });
+    await expect(handler(event)).rejects.toThrow("Unavailable");
+    expect(mocks.run).not.toHaveBeenCalled();
+    expect(await saved()).toMatchObject({ status: "queued" });
+  });
+
   it("never loosens the per-job cap", async () => {
-    vi.stubEnv("QSB_OWNER_MAX_GPU_SECONDS", "1000000000");
+    vi.stubEnv("QSB_OWNER_MAX_GPU_SECONDS_PER_DAY", "1000000000");
     await seed({ gpuBudgetReservedSeconds: CAP - UNIT + 1 });
     await handler(event);
     expect(mocks.run).not.toHaveBeenCalled();
@@ -1082,37 +1094,50 @@ describe("owner limits", () => {
     expect(await budgetRow()).toBeUndefined();
   });
 
-  it("charges a job started before the limit its earlier reservations", async () => {
-    vi.stubEnv("QSB_OWNER_MAX_GPU_SECONDS", "36000");
+  it("charges today's budget one submission for a job started before the limit", async () => {
+    vi.stubEnv("QSB_OWNER_MAX_GPU_SECONDS_PER_DAY", "36000");
     await seed({ gpuSubmissions: 7, gpuBudgetReservedSeconds: 7 * UNIT });
     await handler(event);
-    expect(await saved()).toMatchObject({ gpuBudgetReservedSeconds: 8 * UNIT, ownerGpuChargedSeconds: 8 * UNIT });
-    expect(await budgetRow()).toMatchObject({ reservedSeconds: 8 * UNIT });
+    expect(await saved()).toMatchObject({ gpuBudgetReservedSeconds: 8 * UNIT });
+    expect(await budgetRow()).toMatchObject({ reservedSeconds: UNIT });
+  });
+
+  it("starts each UTC day with a fresh owner budget", async () => {
+    vi.stubEnv("QSB_OWNER_MAX_GPU_SECONDS_PER_DAY", "36000");
+    await seed();
+    await store.put({ pk, sk: ownerGpuDaySk(new Date(Date.now() - 86_400_000)), version: 0, reservedSeconds: 36000 });
+    await handler(event);
+    expect(mocks.run).toHaveBeenCalledOnce();
+    expect(await budgetRow()).toMatchObject({ version: 0, reservedSeconds: UNIT });
   });
 
   it.each([
     [1000, 1000 + UNIT, true],
     [35700, 35700, false],
-  ])("re-reads the budget when another withdrawal of the owner reserves first (%s)", async (other, total, submits) => {
-    vi.stubEnv("QSB_OWNER_MAX_GPU_SECONDS", "36000");
+  ])("waits a tick when another withdrawal of the owner reserves first (%s)", async (other, total, submits) => {
+    vi.stubEnv("QSB_OWNER_MAX_GPU_SECONDS_PER_DAY", "36000");
     await seed();
     const real = store.atomicPut.bind(store);
     vi.spyOn(store, "atomicPut").mockImplementationOnce(async (writes) => {
       await withBudget(other);
       return real(writes);
     });
-    await handler(event);
+    // The owner's row changed under the reservation: nothing is sent, and the next tick checks again.
+    expect(await handler(event)).toMatchObject({ done: false });
+    expect(mocks.run).not.toHaveBeenCalled();
+    expect(await saved()).toMatchObject({ status: "queued", gpuBudgetReservedSeconds: 0 });
+    await handler({ ...event, polls: 1 });
     expect(mocks.run).toHaveBeenCalledTimes(submits ? 1 : 0);
     expect(await budgetRow()).toMatchObject({ reservedSeconds: total });
     expect(await saved()).toMatchObject(
       submits
-        ? { status: "searching", parallelSlots: [{ runpodId: "compute-1" }], ownerGpuChargedSeconds: UNIT }
+        ? { status: "searching", parallelSlots: [{ runpodId: "compute-1" }] }
         : { status: "paused", error: OWNER_GPU_BUDGET_REACHED, gpuBudgetReservedSeconds: 0 },
     );
   });
 
   it("writes neither row when the transaction fails, and sends nothing", async () => {
-    vi.stubEnv("QSB_OWNER_MAX_GPU_SECONDS", "36000");
+    vi.stubEnv("QSB_OWNER_MAX_GPU_SECONDS_PER_DAY", "36000");
     await seed();
     vi.spyOn(store, "atomicPut").mockRejectedValueOnce(new Error("AccessDenied"));
     await expect(handler(event)).rejects.toThrow("AccessDenied");
@@ -1124,8 +1149,8 @@ describe("owner limits", () => {
   });
 
   it("still polls and credits in-flight work with the budget used, and never resubmits it", async () => {
-    vi.stubEnv("QSB_OWNER_MAX_GPU_SECONDS", String(MIN_OWNER_GPU_SECONDS));
-    await seed({ status: "searching", parallelSlots: [slot()], gpuBudgetReservedSeconds: UNIT, ownerGpuChargedSeconds: UNIT });
+    vi.stubEnv("QSB_OWNER_MAX_GPU_SECONDS_PER_DAY", String(MIN_OWNER_GPU_SECONDS));
+    await seed({ status: "searching", parallelSlots: [slot()], gpuBudgetReservedSeconds: UNIT });
     await withBudget(MIN_OWNER_GPU_SECONDS);
     expect(await handler(event)).toMatchObject({ done: false });
     mocks.status.mockImplementation(completed(0));
@@ -1138,13 +1163,13 @@ describe("owner limits", () => {
   });
 
   it("keeps the owner's charge for a POST whose outcome is unknown, and never replays it", async () => {
-    vi.stubEnv("QSB_OWNER_MAX_GPU_SECONDS", "36000");
+    vi.stubEnv("QSB_OWNER_MAX_GPU_SECONDS_PER_DAY", "36000");
     await seed();
     mocks.run.mockRejectedValueOnce(Error("timeout"));
     await handler(event);
     await handler(event);
     expect(mocks.run).toHaveBeenCalledOnce();
-    expect(await saved()).toMatchObject({ status: "paused", error: expect.stringContaining("outcome unknown"), ownerGpuChargedSeconds: UNIT });
+    expect(await saved()).toMatchObject({ status: "paused", error: expect.stringContaining("outcome unknown") });
     expect(await budgetRow()).toMatchObject({ version: 0, reservedSeconds: UNIT });
   });
 
@@ -1152,14 +1177,14 @@ describe("owner limits", () => {
     ["36000s", "positive integer"],
     [String(MIN_OWNER_GPU_SECONDS - 1), `at least ${MIN_OWNER_GPU_SECONDS}`],
   ])("pauses before any paid request when the owner budget setting is %s", async (value, reason) => {
-    vi.stubEnv("QSB_OWNER_MAX_GPU_SECONDS", value);
+    vi.stubEnv("QSB_OWNER_MAX_GPU_SECONDS_PER_DAY", value);
     await seed();
     await handler(event);
     expect(mocks.prepareRun).not.toHaveBeenCalled();
     expect(mocks.run).not.toHaveBeenCalled();
     expect(await saved()).toMatchObject({
       status: "paused",
-      error: expect.stringMatching(new RegExp(`QSB_OWNER_MAX_GPU_SECONDS must be .*${reason}.* Nothing was submitted\\.`)),
+      error: expect.stringMatching(new RegExp(`QSB_OWNER_MAX_GPU_SECONDS_PER_DAY must be .*${reason}.* Nothing was submitted\\.`)),
     });
   });
 

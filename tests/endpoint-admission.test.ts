@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Job, ProviderSubmissionIdentity } from "../src/lib/model";
 import { endpointClaim, releaseEndpointClaim } from "../server/endpoint-admission";
-import { EndpointAdmissionChanged, OwnerGpuBudget, saveGpuReservation } from "../server/owner-limits";
+import { EndpointAdmissionChanged, ownerGpuCharge, saveGpuReservation } from "../server/owner-limits";
 import { RUNPOD_JOB_TTL_MS, runpodSettledAfterMs } from "../server/runpod";
 import { MemoryStore } from "../server/store";
 
@@ -29,13 +29,13 @@ describe("shared Runpod admission", () => {
       const job = { gpuBudgetReservedSeconds: 0 } as Job;
       const row = { pk: `OWNER#${owner}`, sk: "JOB#request", version: 0, job };
       await store.put(row);
-      const budget = await OwnerGpuBudget.open(store, owner, withOwnerBudget ? 1000 : null);
+      const budget = await ownerGpuCharge(store, owner, new Date(), withOwnerBudget ? 1000 : null);
       return { job, row, budget };
     }));
     const outcomes = await Promise.allSettled(jobs.map(({ job, row, budget }, index) =>
-      saveGpuReservation(store, row, 0, job, 545, budget, (next) => {
+      saveGpuReservation(store, row, 0, job, (next) => {
         next.gpuBudgetReservedSeconds = 545;
-      }, [[firstClaim!], [secondClaim!]][index])));
+      }, [[firstClaim!], [secondClaim!]][index].concat(budget ? [budget] : []))));
     expect(outcomes.filter(({ status }) => status === "fulfilled")).toHaveLength(1);
     const lost = outcomes.findIndex(({ status }) => status === "rejected");
     expect(outcomes[lost]).toMatchObject({ reason: expect.any(EndpointAdmissionChanged) });

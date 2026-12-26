@@ -45,7 +45,7 @@ export const apiErrorCodes = {
   owner_active_withdrawal_limit:
     "The owner already has the most queued or searching withdrawals this deployment allows.",
   owner_gpu_budget_reached:
-    "The owner's GPU-time budget can't cover another submission. Nothing was reserved.",
+    "The owner's GPU-time budget for today (UTC) can't cover another submission. Nothing was reserved.",
   owner_limits_invalid:
     "The deployment's owner-limit settings are malformed, so this action is refused.",
   vault_invalid:

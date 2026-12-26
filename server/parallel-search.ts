@@ -18,7 +18,7 @@ import {
   GpuAccountingInvalid,
   OwnerLimitsInvalid,
   OWNER_GPU_BUDGET_REACHED,
-  OwnerGpuBudget,
+  ownerGpuCharge,
   ownerAllowed,
   saveGpuReservation,
   deploymentGpuCharge,
@@ -771,7 +771,6 @@ export async function parallelTick(
     );
     let attempt = job.attempt;
     let parameters: ReturnType<typeof parseParameters> | undefined;
-    const ownerBudget = await OwnerGpuBudget.open(store, event.owner);
     // Nothing is sent unless the provider's configuration, this withdrawal's price and cap, and its
     // grinder image are confirmed. The configuration is read once, when the tick first has a chunk
     // to send, and serves the price check and every submission of the tick.
@@ -879,8 +878,6 @@ export async function parallelTick(
           throw new Error(
             "GPU-time budget reached. Further GPU work needs a reviewed budget change.",
           );
-        // An owner budget only adds a refusal; the per-job cap above still applies.
-        ownerBudget?.check(job, reservation);
       } catch (error) {
         // Let running chunks finish; pause once nothing else is in flight.
         if (slots.length === 0) {
@@ -889,6 +886,23 @@ export async function parallelTick(
             message: error instanceof Error ? error.message : "GPU-time accounting invalid.",
           });
         }
+        break;
+      }
+      // The owner's daily budget, when set, only adds a refusal; the per-job cap above still applies.
+      // A bad setting or record pauses; a store failure is left to the workflow's retries. One date
+      // serves both daily charges of this submission.
+      const chargeDay = new Date();
+      let ownerCharge: Awaited<ReturnType<typeof ownerGpuCharge>>;
+      try {
+        ownerCharge = await ownerGpuCharge(store, event.owner, chargeDay);
+      } catch (error) {
+        if (!(error instanceof OwnerLimitsInvalid || error instanceof GpuAccountingInvalid)) throw error;
+        if (slots.length === 0) applyWithdrawal(job, { type: "gpu_limit", message: error.message });
+        break;
+      }
+      if (ownerCharge === undefined) {
+        // Today's owner budget is used up: let running chunks finish, then pause until the owner resumes.
+        if (slots.length === 0) applyWithdrawal(job, { type: "owner_gpu_budget", message: OWNER_GPU_BUDGET_REACHED });
         break;
       }
       if (!parameters) {
@@ -931,7 +945,7 @@ export async function parallelTick(
       // failure is left to the workflow's retries.
       let dayCharge: Awaited<ReturnType<typeof deploymentGpuCharge>>;
       try {
-        dayCharge = await deploymentGpuCharge(store);
+        dayCharge = await deploymentGpuCharge(store, chargeDay);
       } catch (error) {
         if (!(error instanceof OwnerLimitsInvalid || error instanceof GpuAccountingInvalid)) throw error;
         if (slots.length === 0) applyWithdrawal(job, { type: "gpu_limit", message: error.message });
@@ -949,8 +963,6 @@ export async function parallelTick(
         row,
         version,
         job,
-        reservation,
-        ownerBudget,
         (next) => {
           next.gpuBudgetReservedSeconds = reservation;
           next.gpuSubmissions = (next.gpuSubmissions ?? 0) + 1;
@@ -965,18 +977,14 @@ export async function parallelTick(
             next.pqbNextPinAttempt = Math.max(next.pqbNextPinAttempt ?? 0, slot.attempt + 1);
           delete next.oneSubmissionAllowed;
         },
-        dayCharge ? [claim, dayCharge] : [claim],
-      ).catch((error: unknown) => {
-        if (error instanceof EndpointAdmissionChanged) return undefined;
+        [claim, ...(dayCharge ? [dayCharge] : []), ...(ownerCharge ? [ownerCharge] : [])],
+      ).then(() => true, (error: unknown) => {
+        // Another withdrawal wrote a shared row first: wait, and check again on the next tick.
+        if (error instanceof EndpointAdmissionChanged) return false;
         throw error;
       });
-      if (reserved === undefined) {
-        endpointFull = true;
-        break;
-      }
       if (!reserved) {
-        // Another withdrawal of this owner used the budget after the check: as above.
-        if (slots.length === 0) applyWithdrawal(job, { type: "owner_gpu_budget", message: OWNER_GPU_BUDGET_REACHED });
+        endpointFull = true;
         break;
       }
       version += 1;

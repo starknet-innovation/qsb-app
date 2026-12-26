@@ -5,7 +5,6 @@ import { recordOwnerEvents } from "./owner-events";
 import { httpsTransport, systemResolver } from "./webhook-transport";
 import type { Job } from "../src/lib/model";
 import { resumeRefusal, withdrawalPhase } from "../src/lib/withdrawal-machine";
-import { OWNER_GPU_BUDGET_REACHED } from "./owner-limits";
 import { parallelTick, retiredProviderWork, type TickClock, type TickProgress } from "./parallel-search";
 import handlerBudgets from "./handler-budgets.json";
 type Event = SearchEvent;
@@ -126,7 +125,7 @@ export async function handler(event: Event, request?: TickClock) {
  */
 function pausedAtGpuCap(job: Job) {
   const phase = withdrawalPhase(job);
-  return phase.status === "paused" && phase.cause.kind === "gpu_limit" && !job.error?.includes(OWNER_GPU_BUDGET_REACHED);
+  return phase.status === "paused" && phase.cause.kind === "gpu_limit";
 }
 async function coordinate(event: Event, store: Store, clock: TickClock, progress: TickProgress) {
   const pk = `OWNER#${event.owner}`,

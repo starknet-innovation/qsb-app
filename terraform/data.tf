@@ -37,7 +37,7 @@ locals {
   owner_limit_env = merge(
     length(var.owner_allowlist) > 0 ? { QSB_OWNER_ALLOWLIST = join(",", sort(var.owner_allowlist)) } : {},
     var.owner_max_active_jobs == null ? {} : { QSB_OWNER_MAX_ACTIVE_JOBS = tostring(var.owner_max_active_jobs) },
-    var.owner_max_gpu_seconds == null ? {} : { QSB_OWNER_MAX_GPU_SECONDS = tostring(var.owner_max_gpu_seconds) },
+    var.owner_max_gpu_seconds_per_day == null ? {} : { QSB_OWNER_MAX_GPU_SECONDS_PER_DAY = tostring(var.owner_max_gpu_seconds_per_day) },
   )
   # The Firestore custom roles and the predefined project roles a deploy may grant (policies/roles.json):
   # ops/github-gcp creates the custom roles from the same file and limits the deploy's project IAM grants to them.
@@ -247,7 +247,7 @@ resource "terraform_data" "deploy_settings" {
       service_fee_enabled                = var.service_fee_enabled
       max_instances                      = var.max_instances
       owner_max_active_jobs              = var.owner_max_active_jobs
-      owner_max_gpu_seconds              = var.owner_max_gpu_seconds
+      owner_max_gpu_seconds_per_day      = var.owner_max_gpu_seconds_per_day
       deployment_max_gpu_seconds_per_day = var.deployment_max_gpu_seconds_per_day
       grinder_commit                     = var.grinder_commit
       runpod_api_key_secret              = var.runpod_api_key_secret

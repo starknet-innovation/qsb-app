@@ -29,6 +29,7 @@ import {
 } from "../server/repin-grinder-image";
 import { runRepinCli } from "../scripts/repin-grinder-image";
 import { fixtureVault, otherFixture, retiredFixture, servedFixture } from "./solver-fixture";
+import { ownerGpuDaySk } from "../server/owner-limits";
 
 // Synthetic identifiers and images only: no provider, database or workflow is reached.
 const store = globalStore as MemoryStore;
@@ -73,7 +74,6 @@ const heldJob = (): Job => ({
   completedAttempts: [],
   gpuSubmissions: 4,
   gpuBudgetReservedSeconds: 4 * 545,
-  ownerGpuChargedSeconds: 4 * 545,
   computeProvider: "runpod-serverless",
   gpuUsdPerHour: 0.69,
   gpuPriceReadAt: "2026-12-03T09:00:00.000Z",
@@ -89,7 +89,7 @@ async function seed(extra: Partial<Job> = {}) {
   await store.put({ pk, sk: "VAULT#v", version: 0, vault: fixtureVault });
   // Rows a re-pin must never touch: an outpoint reservation and the owner's GPU budget.
   await store.put({ pk: `OUTPOINT#${"c".repeat(64)}:0`, sk: "RESERVATION", version: 0, jobId, owner });
-  await store.put({ pk, sk: "LIMIT#GPU_SECONDS", version: 2, chargedSeconds: 4 * 545 });
+  await store.put({ pk, sk: ownerGpuDaySk(new Date(0)), version: 2, reservedSeconds: 4 * 545 });
 }
 const job = async () => (await store.get(pk, sk))!.job as Job;
 const rows = () => structuredClone([...store.rows]);
@@ -131,7 +131,7 @@ describe("re-pinning a withdrawal whose old image produced nothing", () => {
     });
     expect((await store.get(pk, sk))!.version).toBe(1);
     expect(await store.get(`OUTPOINT#${"c".repeat(64)}:0`, "RESERVATION")).toMatchObject({ version: 0, jobId });
-    expect(await store.get(pk, "LIMIT#GPU_SECONDS")).toEqual({ pk, sk: "LIMIT#GPU_SECONDS", version: 2, chargedSeconds: 4 * 545 });
+    expect(await store.get(pk, ownerGpuDaySk(new Date(0)))).toEqual({ pk, sk: ownerGpuDaySk(new Date(0)), version: 2, reservedSeconds: 4 * 545 });
     expect(store.rows.size).toBe(5);
   });
 

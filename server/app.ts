@@ -82,14 +82,13 @@ import { hex } from "@scure/base";
 import { NETWORK_ID } from "../src/lib/network";
 import { transactionsEnabled } from "./network";
 import {
-  OwnerGpuBudget,
+  ownerGpuCreationFence,
   OwnerLimitsInvalid,
   activeWithdrawalLimitMessage,
   claimWithdrawalSlot,
   ownerLimits,
   type OwnerLimits,
 } from "./owner-limits";
-import { nextGpuReservation } from "./gpu-spend";
 import { retiredProviderWork } from "./parallel-search";
 import { applyWithdrawal, canPause, resumeRefusal } from "../src/lib/withdrawal-machine";
 import {
@@ -1283,13 +1282,13 @@ export function createApp(
         : await claimWithdrawalSlot(store, owner, id, maxActiveJobs, 0);
     if (maxActiveJobs !== null && !slot) return apiError(c, 429, "owner_active_withdrawal_limit", activeWithdrawalLimitMessage(maxActiveJobs));
     // Its first paid submission would pause at once, with its inputs already reserved to it.
-    const budget = await OwnerGpuBudget.open(store, owner, maxGpuSeconds);
-    if (budget?.exceeds(job, nextGpuReservation(job)))
+    const budget = maxGpuSeconds === null ? null : await ownerGpuCreationFence(store, owner, maxGpuSeconds);
+    if (budget === undefined)
       return apiError(
         c,
         429,
         "owner_gpu_budget_reached",
-        "This wallet has used its GPU-time budget on this deployment. No withdrawal was reserved.",
+        "This wallet has used today's GPU-time budget on this deployment; it renews at midnight UTC. No withdrawal was reserved.",
       );
     await store.atomicPut([
       { row: { pk, sk, version: 0, job } },
@@ -1297,7 +1296,7 @@ export function createApp(
       { row: { pk, sk: `JOBID#${id}`, version: 0 } },
       ...(slot ? [slot] : []),
       // A charge by another withdrawal after the check above fails this creation instead.
-      ...(budget ? [budget.creationFence()] : []),
+      ...(budget ? [budget] : []),
       // Turning on signed withdrawals after the check above fails this creation instead.
       signed.fence,
       ...(await canonicalReservationWrites(

@@ -622,15 +622,15 @@ run "owner_limits_default_off" {
 run "owner_limits_api_and_coordinator_only" {
   command = plan
   variables {
-    owner_allowlist            = ["bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", "bc1qexamplepartner0000000000"]
-    owner_max_active_jobs      = 2
-    owner_max_gpu_seconds      = 26880
-    webhook_dispatcher_enabled = true
+    owner_allowlist               = ["bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", "bc1qexamplepartner0000000000"]
+    owner_max_active_jobs         = 2
+    owner_max_gpu_seconds_per_day = 26880
+    webhook_dispatcher_enabled    = true
   }
   assert {
     condition = alltrue([
       for name in ["api", "coordinator"] :
-      { for e in google_cloud_run_v2_service.app[name].template[0].containers[0].env : e.name => e.value }.QSB_OWNER_ALLOWLIST == "bc1qexamplepartner0000000000,bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4" && { for e in google_cloud_run_v2_service.app[name].template[0].containers[0].env : e.name => e.value }.QSB_OWNER_MAX_ACTIVE_JOBS == "2" && { for e in google_cloud_run_v2_service.app[name].template[0].containers[0].env : e.name => e.value }.QSB_OWNER_MAX_GPU_SECONDS == "26880"
+      { for e in google_cloud_run_v2_service.app[name].template[0].containers[0].env : e.name => e.value }.QSB_OWNER_ALLOWLIST == "bc1qexamplepartner0000000000,bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4" && { for e in google_cloud_run_v2_service.app[name].template[0].containers[0].env : e.name => e.value }.QSB_OWNER_MAX_ACTIVE_JOBS == "2" && { for e in google_cloud_run_v2_service.app[name].template[0].containers[0].env : e.name => e.value }.QSB_OWNER_MAX_GPU_SECONDS_PER_DAY == "26880"
     ]) && !anytrue([for e in google_cloud_run_v2_service.app["webhooks"].template[0].containers[0].env : startswith(e.name, "QSB_OWNER_")]) && !output.transactions_enabled && !output.exact_submit_enabled
     error_message = "Owner limits reach the API and coordinator only, and setting them activates nothing."
   }
@@ -677,17 +677,17 @@ run "reject_owner_active_jobs_unsafe_integer" {
 run "reject_owner_gpu_seconds_below_one_submission" {
   command = plan
   variables {
-    owner_max_gpu_seconds = jsondecode(file("../server/gpu-spend.json")).maxInitSeconds + ceil(jsondecode(file("../server/gpu-spend.json")).executionTimeoutMs / 1000) + jsondecode(file("../server/gpu-spend.json")).maxIdleSeconds - 1
+    owner_max_gpu_seconds_per_day = jsondecode(file("../server/gpu-spend.json")).maxInitSeconds + ceil(jsondecode(file("../server/gpu-spend.json")).executionTimeoutMs / 1000) + jsondecode(file("../server/gpu-spend.json")).maxIdleSeconds - 1
   }
-  expect_failures = [var.owner_max_gpu_seconds]
+  expect_failures = [var.owner_max_gpu_seconds_per_day]
 }
 run "owner_gpu_seconds_one_submission" {
   command = plan
   variables {
-    owner_max_gpu_seconds = jsondecode(file("../server/gpu-spend.json")).maxInitSeconds + ceil(jsondecode(file("../server/gpu-spend.json")).executionTimeoutMs / 1000) + jsondecode(file("../server/gpu-spend.json")).maxIdleSeconds
+    owner_max_gpu_seconds_per_day = jsondecode(file("../server/gpu-spend.json")).maxInitSeconds + ceil(jsondecode(file("../server/gpu-spend.json")).executionTimeoutMs / 1000) + jsondecode(file("../server/gpu-spend.json")).maxIdleSeconds
   }
   assert {
-    condition     = { for e in google_cloud_run_v2_service.app["coordinator"].template[0].containers[0].env : e.name => e.value }.QSB_OWNER_MAX_GPU_SECONDS == tostring(local.submission_reservation_seconds)
+    condition     = { for e in google_cloud_run_v2_service.app["coordinator"].template[0].containers[0].env : e.name => e.value }.QSB_OWNER_MAX_GPU_SECONDS_PER_DAY == tostring(local.submission_reservation_seconds)
     error_message = "One submission's reservation is the smallest owner budget."
   }
 }

@@ -6,7 +6,6 @@ import {
   withdrawalPhase,
 } from "../src/lib/withdrawal-machine";
 import { frozenGpuSecondsCap, gpuSpendLimits, jobGpuSecondsCap, nextGpuReservation } from "./gpu-spend";
-import { OWNER_GPU_BUDGET_REACHED } from "./owner-limits";
 import { retiredProviderWork, searchSlots } from "./parallel-search";
 import { auditText } from "./reconcile-submission";
 import { raiseCapEnvironmentError } from "./reconciliation-environment";
@@ -35,7 +34,7 @@ export type RaiseCapResult = {
  * Operator-only: raises one paused withdrawal's frozen GPU cap to what `maxUsd` buys at its frozen
  * price, when the withdrawal paused at that cap and no paid work of it can still return. `maxUsd`
  * is at most the bundled `maxRaisedJobUsd`. The withdrawal stays paused, so its owner's resume
- * continues the search. Reservations, `computeSeconds`, the owner's GPU budget charges, the frozen
+ * continues the search. Reservations, `computeSeconds`, the owner's GPU budget rows, the frozen
  * price and outpoint reservations are left exactly as they are, and nothing is refunded. Never
  * submits, polls or cancels provider work and never starts a workflow.
  */
@@ -68,10 +67,9 @@ export async function raiseGpuCap(input: {
   // No paid work can still return: no chunk in flight, with or without a provider ID.
   if (searchSlots(job).length > 0 || job.runpodId !== undefined || job.batchSubmission !== undefined)
     throw new RaiseCapError("SubmissionsInFlight");
-  // Only the per-withdrawal cap: an owner's GPU budget is the deployment's setting, not this job's.
-  // The coordinator records an owner budget refusal before a submission as a gpu_limit pause too.
+  // Only the per-withdrawal cap: an owner's daily GPU budget pauses with its own cause.
   const phase = withdrawalPhase(job);
-  if (phase.status !== "paused" || phase.cause.kind !== "gpu_limit" || job.error?.includes(OWNER_GPU_BUDGET_REACHED))
+  if (phase.status !== "paused" || phase.cause.kind !== "gpu_limit")
     throw new RaiseCapError("NotGpuCapPause");
   if (job.gpuUsdPerHour === undefined) throw new RaiseCapError("GpuPriceNotFrozen");
   let fromCapSeconds: number, reservation: number, toCapSeconds: number;

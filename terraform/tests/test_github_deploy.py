@@ -31,7 +31,7 @@ DIGEST_BEFORE, DIGEST_AFTER = 'a' * 64, 'b' * 64
 def settings(mainnet, operators, digest):
     """terraform_data.deploy_settings (terraform/data.tf) on one side of a plan."""
     return {'input': {'shown': {'network': 'mainnet', 'mainnet_enabled': mainnet, 'exact_submit_enabled': False,
-                                'owner_max_gpu_seconds': 12345678901, 'runpod_api_key_secret': 'qsb-runpod'},
+                                'owner_max_gpu_seconds_per_day': 12345678901, 'runpod_api_key_secret': 'qsb-runpod'},
                       'identifying': {'operator_members': {'count': operators, 'sha256': digest},
                                       'runpod_endpoint_id': {'count': 1, 'sha256': 'c' * 64},
                                       'grinder_image': {'count': 1, 'sha256': digest}}}}
@@ -153,7 +153,7 @@ class Summary(unittest.TestCase):
         self.assertIn('| `mainnet_enabled` | `false` | `true` | **changed** |', self.out)
         self.assertIn('| `exact_submit_enabled` | `false` | `false` |  |', self.out)
         # A limit of ten digits or more isn't taken for a project number.
-        self.assertIn('| `owner_max_gpu_seconds` | `12345678901` | `12345678901` |  |', self.out)
+        self.assertIn('| `owner_max_gpu_seconds_per_day` | `12345678901` | `12345678901` |  |', self.out)
         # The record itself isn't listed among the resources: the table above is its content.
         self.assertNotIn('`terraform_data.deploy_settings`', self.out)
         self.assertIn('| `runpod_api_key_secret` | `"qsb-runpod"` | `"qsb-runpod"` |  |', self.out)
@@ -197,7 +197,7 @@ class Summary(unittest.TestCase):
         shown = record.split('shown = {')[1].split('}')[0]
         self.assertEqual(set(re.findall(r'^\s+([a-z_]+) += ', shown, re.M)), {
             'network', 'mainnet_enabled', 'exact_submit_enabled', 'api_keys_enabled', 'webhook_dispatcher_enabled',
-            'service_fee_enabled', 'max_instances', 'owner_max_active_jobs', 'owner_max_gpu_seconds', 'deployment_max_gpu_seconds_per_day', 'grinder_commit',
+            'service_fee_enabled', 'max_instances', 'owner_max_active_jobs', 'owner_max_gpu_seconds_per_day', 'deployment_max_gpu_seconds_per_day', 'grinder_commit',
             'runpod_api_key_secret', 'slipstream_secret'})
         # Set by the deploy itself (shown as the commit and the pushed image), only by tests, or pinned by
         # terraform_data.region_pin.
