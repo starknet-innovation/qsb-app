@@ -1025,5 +1025,13 @@
     "params": {
       "id": "wh_0123456789abcdef01234567"
     }
+  },
+  "signOut": {
+    "responses": {
+      "200": {
+        "signedOut": true
+      }
+    },
+    "request": {}
   }
 }

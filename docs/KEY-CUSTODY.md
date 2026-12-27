@@ -80,6 +80,8 @@ Every signature covers the whole transaction (SIGHASH_ALL), so the destination, 
 
 If the outcome is unknown, the service never sends the withdrawal again; an operator reconciles it. Don't sign a replacement. The withdrawal is complete once it is confirmed on chain.
 
+**Treat the signed transaction as sensitive until it confirms.** It reveals one-time material for the vault's only spend. Before it is revealed, the hash-based layer gives the vault its full post-quantum margin. Once revealed and while unconfirmed, an attacker with a large quantum computer who holds the signed bytes would have much less work to forge a different spend of the same vault. The withdrawal cannot be repriced or resent, so a rejected or underpaid one can stay in that state indefinitely. Keep the signed transaction, and any journal entry or file that contains it, under the same access control as the vault seed until the withdrawal is confirmed. Don't share it beyond the service, which sends it only to its miner. Watch for confirmation, and contact the operator if it is not mined within a day. This is no risk against today's attackers. It narrows the post-quantum margin exactly in the case the [one-withdrawal limit](CUSTODIANS.md#current-limits) describes.
+
 After signing, the web app drops its references to the decrypted material. JavaScript can't guarantee that the memory is wiped.
 
 ## What your custody manager must guarantee
@@ -104,7 +106,7 @@ The [SDK contract](../sdk/README.md) gives the interfaces. With external signing
 | Material a withdrawal reveals | Derived from the seed, plus any external signers | You, until you sign | The public vault record, then the signed transaction with the revealed material |
 | Recovery passphrase | You | You | Nothing |
 | Backup files: vault, `-withdrawal`, `-signing` | Browser, or the manager in its own format | Your own storage | Nothing |
-| Session token (one hour) or API key (scoped, up to 90 days) | The API, after sign-in | Browser or your credential provider | Its SHA-256 hash. The token or key itself arrives with each request |
+| Session token (one hour, or until sign-out) or API key (scoped, up to 90 days) | The API, after sign-in | Browser or your credential provider | Its SHA-256 hash. The token or key itself arrives with each request |
 | Webhook signing secret | The API, shown once | Your webhook receiver | The secret, to sign deliveries |
 
 ## Who you trust

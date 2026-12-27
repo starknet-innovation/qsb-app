@@ -2,6 +2,10 @@
 
 Changes to `@starknet-innovation/qsb-sdk` and the `qsb` CLI. Releases are GitHub prereleases tagged `sdk-v<version>`. While the version is `0.x`, any release may change the API; breaking changes are marked.
 
+## Unreleased
+
+- The client checks the shape of each service answer it reads (configuration, rates, payment outputs, vaults, deposit status, withdrawals, the signed-withdrawal setting and submission) before using it, and throws an error naming the route when one isn't recognized. Fields it doesn't read still pass through.
+
 ## 0.1.0-rc.4
 
 ### Upgrading from 0.1.0-rc.3

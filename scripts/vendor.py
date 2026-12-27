@@ -10,7 +10,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 SOURCES = {
     'qsb': ('avihu28/Quantum-Safe-Bitcoin-Transactions', '2c9172051d5c150ef0a994ca6b988a08a3ef9e85'),
 }
-# Fetch only the generator Python and its license: never download CUDA archives.
+# Vendor only the generator Python and its license (the PQB files are fetched to a temporary
+# directory for comparison only): never download CUDA archives.
 FILES = (
     'LICENSE',
     'config_a/pipeline/bitcoin_tx.py',
@@ -52,6 +53,22 @@ pyodide = ROOT / 'node_modules/pyodide'
 if pyodide.exists():
     shutil.copytree(pyodide, ROOT / 'public/pyodide', dirs_exist_ok=True, ignore=shutil.ignore_patterns('node_modules', '*.d.ts', '*.map'))
 print('Pinned QSB generator and local Python runtime prepared.')
+
+# The vendored PQB generator against upstream at its pinned commit: every listed file not named under
+# adaptations must be byte-identical, and an adapted one must differ. Fetched for the comparison only.
+pqb = json.loads((ROOT / 'src/pqb-core/provenance.json').read_text())
+repository = pqb['repository'].removeprefix('https://github.com/')
+with tempfile.TemporaryDirectory() as temporary:
+    for upstream_path in pqb['files']:
+        name = upstream_path.rsplit('/', 1)[-1]
+        fetched = pathlib.Path(temporary) / name
+        subprocess.run(['curl', '--fail', '--silent', '--show-error', '--location', '--retry', '4', '--max-time', '60',
+            f'https://raw.githubusercontent.com/{repository}/{pqb["commit"]}/{upstream_path}', '--output', str(fetched)], check=True)
+        same = fetched.read_bytes() == (ROOT / 'src/pqb-core' / name).read_bytes()
+        if same == (name in pqb['adaptations']):
+            raise SystemExit(f'src/pqb-core/{name} ' + ('is listed under adaptations but matches upstream'
+                if same else f'differs from upstream {upstream_path} at {pqb["commit"]} and is not listed under adaptations'))
+print('Vendored PQB generator matches upstream, apart from its listed adaptations.')
 
 # The bundled PQB generator/reference is MIT; its notices travel with web distributions.
 pqb_notices = ROOT / 'public/pqb'

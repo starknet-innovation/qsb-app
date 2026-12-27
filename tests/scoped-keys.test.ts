@@ -371,6 +371,8 @@ describe("API key authorization", () => {
       "POST /api/vaults/:id/fund",
       "POST /api/vaults/:id/fund/submit",
       "POST /api/vaults/:id/fund/resubmit",
+      // Hands out the signed deposit and records the export: not for a read-only key.
+      "GET /api/vaults/:id/fund/signed",
     ])
       expect(routeScopes[route], route).toBe("vaults");
     const mapped = (
@@ -390,6 +392,7 @@ describe("API key authorization", () => {
       "GET /api/api-keys",
       "POST /api/api-keys",
       "POST /api/api-keys/:id/revoke",
+      "POST /api/auth/sign-out",
       "POST /api/webhooks",
       "POST /api/webhooks/:id/delete",
     ]);

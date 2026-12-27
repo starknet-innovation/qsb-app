@@ -24,6 +24,22 @@ function clearSession() {
   epoch++;
   token = undefined;
 }
+/**
+ * End the session on the service as well, so its token stops working before its hour is up. The local
+ * token is dropped first, whatever the service answers; a failed request leaves the session to expire.
+ */
+async function signOut() {
+  const ended = token;
+  clearSession();
+  if (!ended) return;
+  const r = await fetcher(`${basePath}/auth/sign-out`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", [CREDENTIAL_HEADER]: `Bearer ${ended}` },
+    body: "{}",
+  });
+  // 401: the session had already ended or expired.
+  if (!r.ok && r.status !== 401) throw new ApiRequestError("The service could not end the session; it expires within the hour.", r.status);
+}
 /** Reuse a token from an earlier sign-in by the same owner, e.g. a CLI's session cache. */
 function restoreSession(value: string) {
   if (!sessionToken.test(value)) throw new Error("Invalid session token.");
@@ -86,5 +102,5 @@ async function authenticate(
   token = result.token;
 }
 
-return { api, authenticate, clearSession, restoreSession, currentToken: () => token, currentEpoch: () => epoch };
+return { api, authenticate, clearSession, signOut, restoreSession, currentToken: () => token, currentEpoch: () => epoch };
 }
