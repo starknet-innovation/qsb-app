@@ -240,9 +240,11 @@ describe("assembling, with a planner double and no real solution", () => {
     await expect(m.exit.problem(started)).rejects.toMatchObject({ code: "exit_assembly_bound" });
     await expect(m.exit.restart(file)).rejects.toMatchObject({ code: "exit_assembly_bound" });
     const calls = m.custody.authorizeWithdrawal.mock.calls.length;
-    // Another solution of the same intent, whichever route found it, would reveal a second set of secrets.
-    await expect(m.exit.assemble({ ...started, hits: lines("0,1,2,3,4,5,6,8 0 0 0 1") })).rejects.toThrow("Conflicting one-time authorization");
-    expect(m.custody.authorizeWithdrawal).toHaveBeenCalledTimes(calls);
+    // Another solution of the same intent, whichever route found it, would reveal a second set of secrets:
+    // the journal's kept solution is assembled instead.
+    expect(await m.exit.assemble({ ...started, hits: lines("0,1,2,3,4,5,6,8 0 0 0 1") })).toEqual(signed);
+    for (const [request] of m.custody.authorizeWithdrawal.mock.calls.slice(calls))
+      expect(request.solved).toEqual(m.custody.authorizeWithdrawal.mock.calls[0][0].solved);
   });
 
   it("finishes a saved two-input intent, with the helper signed by the wallet", async () => {

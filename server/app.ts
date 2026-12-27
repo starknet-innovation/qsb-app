@@ -77,7 +77,7 @@ import { startWithdrawalWorkflow } from "./workflow-start";
 import { chain, ChainError, ChainNotFound, type Esplora } from "./chain";
 import { matchVaultFunding } from "./transaction-checks";
 import { coordinatorPublicSolvedResult } from "../src/mainnet/coordinatorResult";
-import { outputScript } from "../src/lib/transactions";
+import { belowMinerFloor, minerMinimumRate, nestedPaymentAddress, outputScript, vaultScriptSigBound, withdrawalVsize } from "../src/lib/transactions";
 import { hex } from "@scure/base";
 import { NETWORK_ID } from "../src/lib/network";
 import { transactionsEnabled } from "./network";
@@ -172,6 +172,8 @@ const CORS_EXTRA_ORIGINS = ["https://starknet-innovation.github.io"];
 export function deployedApiApp(records: Store = defaultStore) {
   return createApp(records, { versionedAlias: true });
 }
+/** The highest withdrawal fee rate accepted, in millisatoshis per vB, as the clients cap it. */
+const MAX_FEE_RATE = 1_000_000n;
 export function createApp(
   records: Store = defaultStore,
   dependencies: {
@@ -1255,6 +1257,29 @@ export function createApp(
         "The requested solver is not served by this deployment. No withdrawal was reserved.",
       );
     }
+    // The fee is fixed for good once the deposit is reserved, so refuse one no miner would take, or one
+    // above the clients' 1,000 sat/vB ceiling, before anything is written. The rate is the fee over the
+    // largest size the transaction can have, as the SDK computes it.
+    let nested: boolean | null = null;
+    try {
+      if (manifest.helper) nested = nestedPaymentAddress(owner);
+    } catch {
+      return apiError(c, 400, "withdrawal_invalid", "A helper input must come from a P2WPKH or nested SegWit address. No withdrawal was reserved.");
+    }
+    const vsize = withdrawalVsize(nested, manifest.outputScript.length / 2, vaultScriptSigBound(v.config, v.publicStateJson));
+    const milliSatPerVb = (BigInt(manifest.fee) * 1000n) / BigInt(vsize);
+    if (milliSatPerVb > MAX_FEE_RATE)
+      return apiError(c, 400, "withdrawal_invalid", "The fee rate is above 1,000 sat/vB. No withdrawal was reserved.");
+    let floor: number;
+    try {
+      floor = minerMinimumRate(await miner.rates());
+    } catch {
+      return apiError(c, 503, "miner_rate_unavailable",
+        "Live miner fee quote is temporarily unavailable, so the fee can't be checked. No withdrawal was reserved.");
+    }
+    if (belowMinerFloor(milliSatPerVb, floor))
+      return apiError(c, 400, "withdrawal_invalid",
+        `The fee rate is below the miner's current minimum of ${floor} sat/vB. No withdrawal was reserved.`);
     await ledger.unspent(manifest.funding, v.scriptHex);
     if (manifest.helper)
       await ledger.unspent(manifest.helper, hex.encode(outputScript(owner)));

@@ -2,6 +2,16 @@
 
 Changes to `@starknet-innovation/qsb-sdk` and the `qsb` CLI. Releases are GitHub prereleases tagged `sdk-v<version>`. While the version is `0.x`, any release may change the API; breaking changes are marked.
 
+## Unreleased
+
+### Added
+
+- `QsbExit.release` and `qsb exit release --state <exit file>` release a saved intent without the hosted service, after the caller approves it by its payout, so `exit start` can claim new terms. It is refused once the vault's one assembly has started. A hosted withdrawal for the released intent keeps the deposit reserved at the service.
+
+### Changed
+
+- The journal keeps the public solved result a vault's one assembly is made from, under the current intent's key plus `:solved` (for example `qsb-intent:mainnet:<scriptHash>:solved`), just before binding the assembly. `withdrawals.assemble` and `exit assemble` then use that result whatever solution the service or an exit file offers, so a custody call that failed (an unplugged device, a rejection, a crash) can be retried with the same solution, through the exit route if the service is gone. Cancelling is refused once a result is kept. An assembly an earlier release bound keeps its own solution. Your authorization store must accept the new keys, as it must any key.
+
 ## 0.1.0-rc.3
 
 ### Upgrading from 0.1.0-rc.2

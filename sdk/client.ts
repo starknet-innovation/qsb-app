@@ -45,6 +45,7 @@ import {
 import {
   coordinatorPublicSolvedResult,
   coordinatorSolvedResultSchema,
+  type CoordinatorSolvedResult,
   coordinatorSignedResultSchema,
   type CoordinatorSignedResult,
 } from "../src/mainnet/coordinatorResult";
@@ -979,9 +980,9 @@ export class QsbClient {
     if (text === undefined)
       throw new QsbError("withdrawal_intent_missing", "This vault has no saved withdrawal intent to cancel. Nothing was changed.");
     const saved = this.savedIntent(text, vault);
-    if (await this.authorizations.get(assemblyKey(vault)) !== undefined)
+    if (await this.signing.assemblyStarted(vault))
       throw new QsbError("withdrawal_authorized",
-        "This vault's one-time authorization is already bound to a transaction, so its withdrawal can't be cancelled. Nothing was changed.");
+        "This vault's one-time authorization is already being assembled for a transaction, so its withdrawal can't be cancelled. Nothing was changed.");
     // The service decides, in one atomic write, between this cancellation and the intent's creation.
     // The journal releases the intent only after it: an unanswered cancellation releases nothing.
     let answer: unknown;
@@ -999,7 +1000,7 @@ export class QsbClient {
       throw new QsbError("withdrawal_cancel_unconfirmed",
         "The service's answer to the cancellation was not recognized, so the saved intent stays in force. Try withdrawals.cancel again.");
     // The exit route (exit.ts) assembles without the service, so it may have done so meanwhile.
-    if (await this.authorizations.get(assemblyKey(vault)) !== undefined)
+    if (await this.signing.assemblyStarted(vault))
       throw new QsbError("withdrawal_authorized",
         "This vault's one-time authorization was bound to a transaction meanwhile. The journal keeps its intent: finish that transaction.");
     await this.authorizations.claim(`${key}:cancelled`, digest(text));
@@ -1015,11 +1016,18 @@ export class QsbClient {
 
   private async prepareWithdrawal(jobId: string): Promise<WithdrawalSigningRequest> {
     const { job } = await this.withdrawals.status(jobId);
-    const expected = coordinatorPublicSolvedResult(job);
-    const solved = coordinatorSolvedResultSchema.parse(await this.session.api<unknown>(`/jobs/${job.id}/solved-result`));
-    if (canonical(expected) !== canonical(solved)) throw new Error("Solved result does not match this withdrawal.");
     const funding = await this.depositStatus(job.vaultId);
-    return this.signing.request(funding.vault, solved, funding.previousTxHex, (helper) => this.fundingInput(helper));
+    // The solved result the journal keeps for this intent wins over what the service serves now.
+    return this.signing.assemblyRequest(funding.vault, async () => {
+      const expected = coordinatorPublicSolvedResult(job);
+      const solved = coordinatorSolvedResultSchema.parse(await this.session.api<unknown>(`/jobs/${job.id}/solved-result`));
+      if (canonical(expected) !== canonical(solved)) throw new Error("Solved result does not match this withdrawal.");
+      return solved;
+    }, (solved) => {
+      if (solved.jobId !== job.id || solved.manifestHash !== job.manifestHash)
+        throw new Error("The journal keeps this vault's one assembly for another withdrawal.");
+      return this.signing.request(funding.vault, solved, funding.previousTxHex, (helper) => this.fundingInput(helper));
+    });
   }
 
   private async submitWithdrawal(
