@@ -89,7 +89,7 @@ async function created(fixture: typeof v0, version?: "v1") {
     scriptHash: generated.scriptHash, publicStateJson: generated.publicStateJson, status: "confirmed", funding }) as PublicVault;
   await store.put({ pk: `OWNER#${owner}`, sk: `VAULT#${vault.id}`, version: 0, vault });
   await store.put({ pk: `SESSION#${sha256Hex(token)}`, sk: "AUTH", version: 0, owner, network: "mainnet" });
-  const app = createApp(store, { enabled: true, chain: { unspent: vi.fn().mockResolvedValue({}) } as never });
+  const app = createApp(store, { enabled: true, miner: { rates: async () => ({ submit_fee_rate: 0, slipstream_rate: 0.001 }) } as never, chain: { unspent: vi.fn().mockResolvedValue({}) } as never });
   const response = await app.request("/api/jobs", { method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: JSON.stringify({ vaultId: vault.id, funding, helper: { txid: "22".repeat(32), vout: 1, value: "10000" },

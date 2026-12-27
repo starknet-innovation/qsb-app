@@ -2128,7 +2128,7 @@
             }
           },
           "503": {
-            "description": "Unavailable: `app_origin_unavailable`, `api_keys_disabled`, `operations_disabled`, `owner_limits_invalid`, `solver_not_served`, `chain_unavailable`.",
+            "description": "Unavailable: `app_origin_unavailable`, `api_keys_disabled`, `operations_disabled`, `owner_limits_invalid`, `solver_not_served`, `chain_unavailable`, `miner_rate_unavailable`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2145,7 +2145,8 @@
                             "operations_disabled",
                             "owner_limits_invalid",
                             "solver_not_served",
-                            "chain_unavailable"
+                            "chain_unavailable",
+                            "miner_rate_unavailable"
                           ]
                         }
                       }

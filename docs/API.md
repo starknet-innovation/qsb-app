@@ -21,7 +21,7 @@ curl https://qsbvault.app/v1/config
 1. **Sign in.** `POST /auth/challenge` with your address, sign the returned `message` with BIP-322, and exchange the signature at `POST /auth/verify` for a session token that lasts one hour.
 2. **Register the vault.** Generate it on your side, back it up, then send its public record to `POST /vaults`.
 3. **Deposit.** Pick a confirmed output from `GET /payment-utxos`, build and sign a transaction whose output 0 pays the vault script, and send it to `POST /vaults/{id}/fund/submit`. A 201 is not acceptance: read `submission`. On `uncertain`, resend the same bytes; on `rejected`, the vault is unfunded again. Otherwise poll `GET /vaults/{id}/funding` until `status.confirmed` is true.
-4. **Request the withdrawal.** `POST /jobs` with the destination, the output value and the fee. This starts the GPU search.
+4. **Request the withdrawal.** `POST /jobs` with the destination, the output value and the fee. This starts the GPU search. The fee is fixed for good once the job exists, so the service refuses one below the miner's current minimum, or above 1,000 sat/vB, with 400 `withdrawal_invalid`, and 503 `miner_rate_unavailable` when it can't read the minimum. The rate is the fee over the largest size the transaction can have, as the SDK computes it. A retry of an existing job isn't checked again.
 5. **Wait.** Follow [events](#events-and-webhooks) or poll `GET /jobs/{id}/status` until the job is `awaiting_authorization`.
 6. **Authorize and submit.** Read `GET /jobs/{id}/solved-result`, assemble and sign locally, and send the transaction to `POST /jobs/{id}/submit`. Then poll `GET /jobs/{id}/status` until it is `confirmed`. If the submission fails or its outcome is `uncertain`, follow [the retry rule](#errors).
 

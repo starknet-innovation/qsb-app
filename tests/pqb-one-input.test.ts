@@ -264,7 +264,7 @@ describe("POST /api/jobs without a helper", () => {
     await store.put({ pk: `SESSION#${createHash("sha256").update(token).digest("hex")}`, sk: "AUTH", version: 0,
       owner, network: "mainnet" });
     const unspent = vi.fn().mockResolvedValue({});
-    const app = createApp(store, { enabled: true, chain: { unspent } as never });
+    const app = createApp(store, { enabled: true, miner: { rates: async () => ({ submit_fee_rate: 0, slipstream_rate: 0.001 }) } as never, chain: { unspent } as never });
     const workflow = vi.spyOn(ExecutionsClient.prototype, "createExecution").mockResolvedValue([{ name: "execution" }] as never);
     const manifest = { vaultId: vault.id, funding, destination: owner, outputScript: hex.encode(payment.script),
       outputValue: "99000", fee: "1000", idempotencyKey: crypto.randomUUID(), costAccepted: true };

@@ -27,7 +27,7 @@ async function fixture(vaultFields: Record<string, unknown> = fixtureVault) {
   await store.put({pk:`OWNER#${owner}`,sk:`VAULT#${vault.id}`,version:0,vault});
   await store.put({pk:`SESSION#${createHash("sha256").update(token).digest("hex")}`,sk:"AUTH",version:0,owner,network:"mainnet"});
   const unspent = vi.fn().mockResolvedValue({});
-  const app = createApp(store,{enabled:true,chain:{unspent} as any});
+  const app = createApp(store,{enabled:true,miner: { rates: async () => ({ submit_fee_rate: 0, slipstream_rate: 0.001 }) } as never,chain:{unspent} as any});
   vi.stubEnv("WORKFLOW_NAME", "projects/qsb-test/locations/europe-west2/workflows/qsb-withdrawal");
   const workflow = vi.spyOn(ExecutionsClient.prototype, "createExecution").mockResolvedValue([{ name: "execution" }] as never);
   const manifest = {vaultId:vault.id,funding,helper:{txid:"22".repeat(32),vout:0,value:"500"},destination:owner,outputScript:hex.encode(payment.script),outputValue:"1200",fee:"300",idempotencyKey:crypto.randomUUID(),costAccepted:true};
