@@ -541,14 +541,15 @@ export function createApp(
   app.post("/api/auth/sign-out", async (c) => {
     signOutRequest.parse(await c.req.json().catch(() => ({})));
     const pk = `SESSION#${hash(credential(c).slice(7))}`;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; ; attempt++) {
       const session = await store.get(pk, "AUTH");
       if (!session) break;
       try {
         await store.delete(pk, "AUTH", session.version);
         break;
       } catch (error) {
-        if (!(error instanceof Conflict)) throw error;
+        // Session rows aren't updated, so a conflict means another request deleted it; read it again.
+        if (!(error instanceof Conflict) || attempt === 2) throw error;
       }
     }
     c.header("Cache-Control", "no-store");

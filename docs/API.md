@@ -290,7 +290,7 @@ An API key lets a backend act for a wallet address without signing in every hour
 - `GET /api-keys` lists each key's name, scopes, expiry and status (`active`, `expired` or `revoked`), never the key.
 - `POST /api-keys/{id}/revoke` revokes a key at once. Listing and revoking work even while keys are off.
 
-These three routes take a wallet session only: a key can't create, list or revoke keys. A key acts for its owner, so the [per-owner limits](#per-owner-limits) apply to it. It looks like `qsb_mainnet_<43 base64url characters>`, and you send it like a session token ([request headers](#request-headers)).
+These three routes, like `POST /auth/sign-out`, take a wallet session only: a key can't create, list or revoke keys. A key acts for its owner, so the [per-owner limits](#per-owner-limits) apply to it. It looks like `qsb_mainnet_<43 base64url characters>`, and you send it like a session token ([request headers](#request-headers)).
 
 ### Scopes
 
