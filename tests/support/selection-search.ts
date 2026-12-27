@@ -19,19 +19,20 @@
 // D_j sits directly under it, and its OP_ROLL then takes that D_j. The search fails if any
 // accepted path holds a selection that is not genuine.
 //
-// Table entries that are alike are explored once: an intact pair (C_0's apart, since only under C_0
-// does the sentinel lie once its D is gone), a lone commitment over another commitment, the lone
-// C_0 over the sentinel, a dummy signature, the sentinel. Every D_j has
-// the same properties here (9-byte strict DER, not a key, not a number) and so does every C_j
-// (20 bytes, not strict DER: the generator's der_screen), so the choice inside a class changes no
-// outcome. The search refuses ('unsupported') any path on which an operation other than a
+// At each selection, table entries that are alike are explored once, by the item under them: an
+// intact pair (C_0's apart, since only under C_0 does the sentinel lie once its D is gone), a lone
+// commitment over a commitment, over an unpaired dummy signature, over the sentinel or over the
+// items below the table, a dummy signature, the sentinel. Every D_j has the same properties here
+// (9-byte strict DER, not a key, not a number) and so does every C_j (20 bytes, not strict DER:
+// the generator's der_screen), so the choice inside a class changes no outcome. States are merged
+// only when the table's exact shape matches. The search refuses ('unsupported') any path on which an operation other than a
 // selection reaches into the table, because the class argument would not cover it.
 //
 // Two rules end a branch before the script does, each argued where it is defined and each
 // failing only when every continuation fails: zoneCheck (an item above the table that must end
 // as a signature at the round's multisig and cannot be one) and fetchCheck (a fixed-depth fetch
 // of a key, signature or selection index that must read a script constant). opts.probe samples
-// states they end and explores them again without them.
+// states they end and explores them again without them; the test runs it.
 import { isStrictDer } from '../../src/pqb-core/l1gen';
 import { Bytes, equal, hash160, hash256, hex, liftX, P, ripemd160, sha1, sha256 } from '../../src/pqb-core/primitives';
 import { parseScript, Token } from '../../src/pqb-core/tx';
@@ -46,7 +47,7 @@ const OPS = {
 const HASH_LEN: Record<number, number> = { 0xa6: 20, 0xa7: 20, 0xa8: 32, 0xa9: 20, 0xaa: 32 };
 
 /** What a known constant is, for the class argument and for the preimage rule. */
-export type Tag =
+type Tag =
   | { t: 'TS'; detached?: boolean }
   | { t: 'C'; j: number; detached: boolean }
   | { t: 'D'; j: number; detached: boolean }
@@ -74,7 +75,7 @@ export interface Fetch {
   above: number;
 }
 
-export interface Selection { a: number; pickPc: number; rollPc: number }
+interface Selection { a: number; pickPc: number; rollPc: number }
 
 export interface SearchInput {
   script: Bytes;
@@ -121,12 +122,11 @@ interface State {
   k: number;
   /** fixed-depth fetches that read a script constant from below the table */
   c: number;
-  falseGone: boolean;
 }
 
 const clone = (s: State): State => ({
   i: s.i, st: [...s.st], roles: new Map([...s.roles].map(([k, v]) => [k, [...v]])), grinds: s.grinds,
-  violated: s.violated, trace: [...s.trace], pick: s.pick, k: s.k, c: s.c, falseGone: s.falseGone,
+  violated: s.violated, trace: [...s.trace], pick: s.pick, k: s.k, c: s.c,
 });
 
 function scriptNum(b: Bytes): number {
@@ -155,7 +155,7 @@ const castToBool = (b: Bytes) => {
 };
 
 /** CPubKey::IsFullyValid, as far as it matters here: a point on the curve, in any encoding. */
-export function validPubkey(b: Bytes): boolean {
+function validPubkey(b: Bytes): boolean {
   const x = (o: number) => BigInt('0x' + hex(b.slice(o, o + 32)));
   if (b.length === 33 && (b[0] === 2 || b[0] === 3)) return liftX(x(1)) !== null && x(1) < P;
   if (b.length === 65 && (b[0] === 4 || b[0] === 6 || b[0] === 7)) {
@@ -225,7 +225,7 @@ const describe = (x: Item): string => {
   }
 };
 
-export function findSelections(tok: Token[]): Selection[] {
+function findSelections(tok: Token[]): Selection[] {
   const out: Selection[] = [];
   for (let i = 0; i < tok.length; i++) {
     if (tok[i][1] !== OPS.PICK) continue;
@@ -238,7 +238,6 @@ export function findSelections(tok: Token[]): Selection[] {
 }
 
 export function search(inp: SearchInput, opts: {
-    maxStates?: number; progress?: (o: Outcome, trace: string[]) => void;
     /** Concrete replay: start from these exact items, without the pruning rules. */
     initial?: Bytes[];
     /** Stop at the first accepted path with a selection that is not genuine. */
@@ -268,7 +267,8 @@ export function search(inp: SearchInput, opts: {
   let pruneOn = !opts.initial;
   const probes: State[] = [];
   let pruneHits = 0;
-  const maxStates = opts.maxStates ?? 5_000_000;
+  // A safety stop; the v1 searches end far below it.
+  const maxStates = 5_000_000;
 
   const tagOf = (b: Bytes): Tag => {
     const h = hex(b);
@@ -310,20 +310,22 @@ export function search(inp: SearchInput, opts: {
     const parts: string[] = [];
     for (let p = 0; p < s.st.length; p++) {
       if (reg && p === reg[0]) {
-        // collapse the region to its class counts
-        let intact = 0, lone = 0;
-        for (let q = reg[0] + 1; q < reg[1]; q++) {
-          const x = s.st[q] as { tag: Tag };
-          if (x.tag.t === 'C') {
-            const b = s.st[q - 1] as { tag: Tag };
-            if (b.tag.t === 'D' && (b.tag as { j: number }).j === (x.tag as { j: number }).j) intact++; else lone++;
+        // the region's exact shape: which entries are intact pairs, lone commitments, lone
+        // dummy signatures, and where TSENT and C_0 are (entries of one shape are alike)
+        let shape = '';
+        for (let q = reg[0]; q < reg[1]; q++) {
+          const x = (s.st[q] as { tag: Tag }).tag;
+          if (x.t === 'TS') shape += 'T';
+          else if (x.t === 'C') {
+            const b = q > reg[0] ? (s.st[q - 1] as { tag: Tag }).tag : null;
+            const pair = b !== null && b.t === 'D' && (b as { j: number }).j === x.j;
+            shape += (pair ? 'P' : 'c') + (x.j === 0 ? '0' : '');
+          } else {
+            const a = q + 1 < reg[1] ? (s.st[q + 1] as { tag: Tag }).tag : null;
+            if (!(a !== null && a.t === 'C' && (a as { j: number }).j === (x as { j: number }).j)) shape += 'd';
           }
         }
-        const region = s.st.slice(reg[0], reg[1]) as { tag: Tag }[];
-        const ts = region.some((x) => x.tag.t === 'TS') ? 1 : 0;
-        const d0 = region.some((x) => x.tag.t === 'D' && (x.tag as { j: number }).j === 0) ? 1 : 0;
-        const c0 = region.some((x) => x.tag.t === 'C' && (x.tag as { j: number }).j === 0) ? 1 : 0;
-        parts.push(`T${intact}/${lone}/${reg[1] - reg[0]}/${ts}${d0}${c0}`);
+        parts.push(`T[${shape}]`);
         p = reg[1] - 1;
         continue;
       }
@@ -335,7 +337,7 @@ export function search(inp: SearchInput, opts: {
       } else if (x.k === 'h') parts.push(`h${x.ops.join('.')}:${cid(x.base)}[${roleKey(x.base)}]`);
       else parts.push(`z${cid(x.id)}[${roleKey(x.id)}]`);
     }
-    return `${s.i}|${s.violated ? 1 : 0}|${s.k - s.c}/${s.falseGone ? 1 : 0}|${s.pick ? s.pick.pos + ':' + describe(s.pick.item) : ''}|${parts.join(' ')}`;
+    return `${s.i}|${s.violated ? 1 : 0}|${s.k - s.c}|${s.pick ? s.pick.pos + ':' + describe(s.pick.item) : ''}|${parts.join(' ')}`;
   };
 
   const pop = (s: State): Item => {
@@ -455,12 +457,16 @@ export function search(inp: SearchInput, opts: {
     let delta = t.k - t.c;
     const ts = tableRegion(t.st)?.[0];
     if (ts === undefined) return;
-    let consts = t.st.slice(0, ts).filter((x) => x.k === 'c').length;
+    const below = t.st.slice(0, ts).filter((x) => x.k === 'c') as (Item & { k: 'c' })[];
+    // v1 (no_msent): the pinning stage leaves only its false and SHA-1 menu commitments here
+    if (!below.every((x) => x.b.length === 0 || x.tag.t === 'MC'))
+      throw new Error('unsupported: a constant below the table other than the false or a menu commitment');
+    let consts = below.length;
     for (const f of fetchOrder) {
       if (f.i < t.i || delta <= f.above) continue;
-      // past the constants lies the table, whose dummy signatures are DER: no claim there (a
-      // path that gets so far is reported as unsupported by the main search)
-      if (delta - f.above - 1 >= consts) return;
+      // past the constants lies the table (TSENT is a valid index 1, the dummies valid
+      // signatures): this argument stops there, and so does the search
+      if (delta - f.above - 1 >= consts) throw new Error(`unsupported: a fetch at token ${f.i} may reach the table`);
       if (f.role === 'pre' || (f.menu && delta === f.above + 1)) { delta--; consts--; continue; }
       throw new Fail(`fetch: a ${f.menu ? 'menu index' : f.role} at token ${f.i} reads a constant (k=${t.k}, c=${t.c})`);
     }
@@ -471,7 +477,7 @@ export function search(inp: SearchInput, opts: {
     st: opts.initial ? opts.initial.map((b) => ({ k: 'c', b, tag: { t: 'other' } }) as Item)
       : Array.from({ length: inp.W }, (_, id) => ({ k: 'w', id }) as Item),
     roles: new Map(),
-    grinds: 0, violated: false, trace: [], pick: null, k: 0, c: 0, falseGone: false,
+    grinds: 0, violated: false, trace: [], pick: null, k: 0, c: 0,
   }];
 
   const branchIndex = (s: State, idxItem: Item, lo: number, hi: number, label: string,
@@ -492,7 +498,6 @@ export function search(inp: SearchInput, opts: {
   while (work.length) {
     const s = work.pop()!;
     if (++out.states > cap) { out.unsupported.push('state limit reached'); break; }
-    if (opts.progress && out.states % 20000 === 0) opts.progress(out, s.trace);
     try {
       let forked = false;
       while (s.i < tok.length && !forked) {
@@ -530,7 +535,7 @@ export function search(inp: SearchInput, opts: {
             if (a.k === 'c') s.st.push({ k: 'c', b: numBytes(a.b.length), tag: { t: 'other' } });
             else if (a.k === 'h') s.st.push({ k: 'c', b: numBytes(HASH_LEN[a.ops[a.ops.length - 1]]), tag: { t: 'other' } });
             else if (a.k === 'w') s.st.push({ k: 'z', id: a.id });
-            else throw new Fail('size of a size');
+            else throw new Error('unsupported: size of a size');
             break;
           }
           case OPS.EQUALVERIFY: case OPS.EQUAL: {
@@ -554,14 +559,14 @@ export function search(inp: SearchInput, opts: {
             if (a.k === 'c') s.st.push({ k: 'c', b: applyHash(op, a.b), tag: { t: 'other' } });
             else if (a.k === 'w') s.st.push({ k: 'h', ops: [op], base: a.id });
             else if (a.k === 'h') s.st.push({ k: 'h', ops: [...a.ops, op], base: a.base });
-            else throw new Fail('hash of a size');
+            else throw new Error('unsupported: hash of a size');
             break;
           }
           case OPS.MIN: {
             const b = pop(s), a = pop(s);
             const va = asNumber(s, a), vb = asNumber(s, b);
             if (va !== 'free' && vb !== 'free') { s.st.push({ k: 'c', b: numBytes(Math.min(va, vb)), tag: { t: 'other' } }); break; }
-            if (vb === 'free') throw new Fail('unsupported: free MIN cap');
+            if (vb === 'free') throw new Error('unsupported: free MIN cap');
             // the spender's index, clamped: every value up to the cap (negatives fail at OP_ROLL)
             const label = `min@${pc}`;
             branchIndex(s, a, 0, vb, label, (t) => {
@@ -584,8 +589,11 @@ export function search(inp: SearchInput, opts: {
                 throw new Error(`unsupported: non-selection access into the table at ${pc}`);
               const tsPos = tableRegion(t.st)?.[0] ?? -1;
               if (op === OPS.ROLL && pos < tsPos) {
-                if (isSelRoll) t.k++;
-                else if (x.k === 'c') { t.c++; if (x.b.length === 0) t.falseGone = true; }
+                // a selection that takes a spender's item from below the table raises k; a fetch
+                // that reads a constant there raises c (a constant a selection takes leaves the
+                // spender's items as they were, and is counted where the constants are counted)
+                if (isSelRoll) { if (x.k === 'w') t.k++; }
+                else if (x.k === 'c') t.c++;
               }
               if (op === OPS.PICK) {
                 t.st.push(x);
@@ -611,7 +619,7 @@ export function search(inp: SearchInput, opts: {
               }
             };
             if (n !== 'free') { doIt(s, n); break; }
-            if (op === OPS.ROLL) throw new Fail('unsupported: free roll index');
+            if (op === OPS.ROLL) throw new Error('unsupported: free roll index');
             // a selection index chosen by the spender: every depth, table classes once each
             const hi = s.st.length - 1;
             const reg = tableRegion(s.st);
@@ -629,7 +637,7 @@ export function search(inp: SearchInput, opts: {
                   cls = below === null ? 'C-over-below-table'
                     : below.t === 'D' && (below as { j: number }).j === (x.tag as { j: number }).j
                       ? ((x.tag as { j: number }).j === 0 ? 'C-intact-0' : 'C-intact')
-                      : below.t === 'TS' ? 'C-over-TS' : 'C-over-C';
+                      : below.t === 'TS' ? 'C-over-TS' : below.t === 'D' ? 'C-over-D' : 'C-over-C';
                 }
                 out.indexValues.set(`sel${sel?.a ?? '?'}@${pc}`, (out.indexValues.get(`sel${sel?.a ?? '?'}@${pc}`) ?? 0) + 1);
                 if (seenClass.has(cls)) continue;

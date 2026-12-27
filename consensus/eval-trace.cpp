@@ -58,8 +58,9 @@ int main() {
       st = init;
       return EvalScript(st, pre, FLAGS, checker, SigVersion::BASE, &err);
     };
-    ScriptError err; std::vector<std::vector<unsigned char>> st;
-    if (run(ends.size(), err, st)) {
+    ScriptError err; std::vector<std::vector<unsigned char>> st = init;
+    // the verdict runs the whole script; prefixes only locate a failure
+    if (EvalScript(st, script, FLAGS, checker, SigVersion::BASE, &err)) {
       bool truthy = !st.empty() && Truthy(st.back());
       std::cout << "OK " << (truthy ? 1 : 0) << "\n";
       continue;

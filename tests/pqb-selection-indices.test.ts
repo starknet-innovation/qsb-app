@@ -34,7 +34,7 @@ const keys = [...secrets.keys()].sort();
 function generated(policy?: "native" | "mpc", fill = 3) {
   const p = policy === "native" ? pqbPolicySchema.parse({ kind: "native", keys })
     : policy === "mpc" ? pqbPolicySchema.parse({ kind: "mpc", groupKey: keys[0] }) : undefined;
-  const lock = buildLock("PQB", new Uint8Array(32).fill(fill), { policy: p });
+  const lock = buildLock("PQB", new Uint8Array(32).fill(fill), { policy: p, version: "v1" });
   const funding = { txid: "11".repeat(32), vout: 1, amount: 20000 };
   const transaction = { version: 2, locktime: 0,
     vin: [{ ...funding, scriptSig: new Uint8Array(), sequence: 0xffffffff }],
@@ -69,7 +69,7 @@ function mainnetInput(): SearchInput {
   const gate = tok.findIndex((t) => t[1] === 0xa9) + 1;
   const table = new Set(Array.from({ length: 2 * dsig.length }, (_, k) => ts + 1 + k));
   const menuComm = tok.filter((t, k) => t[2]?.length === 20 && !table.has(k) && k !== gate).map((t) => t[2]!);
-  const layout = buildLock("PQB", new Uint8Array(32).fill(3)).detail;   // the same v1 single-signer layout
+  const layout = buildLock("PQB", new Uint8Array(32).fill(3), { version: "v1" }).detail;   // the same v1 single-signer layout
   expect([dsig.length, menuComm.length]).toEqual([109, 44]);
   return {
     script, W: layout.W, comm, dsig, tl: layout.tl, menuComm, cosigH160: tok[gate][2]!,
@@ -77,8 +77,13 @@ function mainnetInput(): SearchInput {
   };
 }
 
-function expectSound(input: SearchInput) {
-  const out = search(input);
+function expectSound(input: SearchInput, probe = false) {
+  // probe: also explore a sample of the states the two early-ending rules cut, without them
+  const out = search(input, probe ? { probe: { every: 2000, cap: 5000 } } : {});
+  if (probe) {
+    expect(out.probes!.sampled).toBeGreaterThan(0);
+    expect(out.probes!.accepted).toBe(0);
+  }
   expect(out.unsupported).toEqual([]);
   expect(out.violations).toEqual([]);
   // the honest spend (in its classes) is accepted, so the model is not just refusing everything
@@ -91,7 +96,7 @@ function expectSound(input: SearchInput) {
 
 describe("PQB v1 selection indices", () => {
   it("no index passes a round without opening distinct table entries (single signer)", () => {
-    expectSound(generated().input);
+    expectSound(generated().input, true);
   }, 120_000);
 
   it("no index passes a round without opening distinct table entries (native 2-of-3)", () => {
@@ -117,8 +122,9 @@ describe("PQB v1 selection indices", () => {
       [expect.stringMatching(/C_0\/D_0$/), expect.stringMatching(/C_0\/TSENT$/)]);
   }, 120_000);
 
-  // Bitcoin Core's own interpreter on crafted witnesses: the honest spend, then every value of
-  // each selection and menu index in turn. Build the runner with consensus/build-eval-trace.mjs.
+  // Bitcoin Core's own interpreter on crafted witnesses: the honest spend, then each selection
+  // and menu index in turn at every value from -2 to 320 (past the deepest stack, about 305) and
+  // four other encodings. Build the runner with consensus/build-eval-trace.mjs.
   const runner = process.env.QSB_TEST_EVAL_TRACE;
   it.skipIf(!runner)("Core's interpreter agrees with the search on every single index change", () => {
     const { lock, scriptSig, input } = generated();
@@ -150,8 +156,10 @@ describe("PQB v1 selection indices", () => {
     cases.forEach((c, n) => {
       const mine = search(input, { initial: c.stack });
       const verdict = mine.genuineAccepts + mine.violations.length > 0 ? "OK"
-        : `ERR ${Math.max(...[...mine.failures.keys()].map((f) => Number(f.split(":")[0])))}`;
-      const theirs = core[n].startsWith("OK") ? "OK" : core[n].split(" ").slice(0, 2).join(" ");
+        : [...mine.failures.keys()].some((f) => f.startsWith("end:")) ? "ERR end"
+          : `ERR ${Math.max(...[...mine.failures.keys()].map((f) => Number(f.split(":")[0])))}`;
+      // "OK 0": the script ran to its end with a false top, a rejection at the end
+      const theirs = core[n] === "OK 1" ? "OK" : core[n] === "OK 0" ? "ERR end" : core[n].split(" ").slice(0, 2).join(" ");
       expect(`${c.name}=${c.value}: ${verdict}`).toBe(`${c.name}=${c.value}: ${theirs}`);
       if (theirs === "OK" && c.name) accepted.set(c.name, [...(accepted.get(c.name) ?? []), c.value]);
     });

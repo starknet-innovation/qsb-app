@@ -110,7 +110,8 @@ commit is checked). It runs `EvalScript` under the mainnet consensus script
 flags, with a signature oracle that accepts any non-empty signature for a valid
 key, and reports the opcode where the script fails. With
 `QSB_TEST_EVAL_TRACE=/absolute/path/eval-trace npm test -- tests/pqb-selection-indices.test.ts`
-the test also replays the honest spend and every value of each selection and
-menu index through it, and requires Core's verdict and failing opcode to match
+the test also replays the honest spend and each selection and menu index at
+every value from -2 to 320 (past the deepest stack) and four other encodings,
+and requires Core's verdict and failing opcode to match
 the search's. The build needs git, a C++ compiler, autotools, libtool and
 pkg-config. CI does not run this replay.
