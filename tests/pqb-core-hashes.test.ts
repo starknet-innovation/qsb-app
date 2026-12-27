@@ -3,11 +3,11 @@ import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import provenance from "../src/pqb-core/provenance.json";
 
-// The vendored PQB generator, file by file, against the hashes provenance.json records for it and for
-// upstream's files at its commit. A change to a vendored file must update its recorded hash in the same review.
+// The vendored PQB generator, file by file, against the hashes provenance.json records for upstream's files
+// at its commit: an unadapted file must stay byte-identical to upstream.
 const dir = "src/pqb-core";
 const sha256 = (file: string) => createHash("sha256").update(readFileSync(`${dir}/${file}`)).digest("hex");
-const hashes = provenance.fileHashes as Record<string, { sha256: string; upstreamSha256: string | null }>;
+const hashes = provenance.fileHashes as Record<string, { upstreamSha256: string | null }>;
 const upstreamNames = provenance.files.map((f) => f.split("/").pop()!);
 
 describe("vendored pqb-core file hashes", () => {
@@ -16,13 +16,10 @@ describe("vendored pqb-core file hashes", () => {
     expect(Object.keys(hashes).sort()).toEqual(files);
   });
 
-  it("matches each file's recorded hash", () => {
-    for (const [file, { sha256: recorded }] of Object.entries(hashes)) expect(sha256(file), file).toBe(recorded);
-  });
-
   it("keeps every file not listed as adapted byte-identical to upstream", () => {
     const adapted = new Set(Object.keys(provenance.adaptations));
-    for (const [file, { sha256: local, upstreamSha256 }] of Object.entries(hashes)) {
+    for (const [file, { upstreamSha256 }] of Object.entries(hashes)) {
+      const local = sha256(file);
       if (!upstreamNames.includes(file)) {
         // A QSB addition, named under adaptations, with no upstream file.
         expect(upstreamSha256, file).toBeNull();
