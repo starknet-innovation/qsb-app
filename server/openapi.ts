@@ -17,6 +17,7 @@ import {
   fundRequest,
   fundResubmitRequest,
   fundSubmitRequest,
+  signOutRequest,
   submitRequest,
   transactionIdParam,
   verifyRequest,
@@ -886,6 +887,23 @@ export const apiRoutes: readonly ApiRoute[] = [
       },
     },
     errors: merge(writes, { 401: ["challenge_expired", "signature_invalid"] }),
+  },
+  {
+    method: "post",
+    path: "/api/auth/sign-out",
+    operationId: "signOut",
+    summary: "End a session before it expires",
+    description:
+      `Send the session token in \`${CREDENTIAL_HEADER}\`. Its record is deleted, so the token stops working at once. An API key is revoked with \`POST /api-keys/{id}/revoke\` instead.`,
+    auth: true,
+    body: signOutRequest,
+    responses: {
+      200: {
+        description: "The session has ended.",
+        schema: z.object({ signedOut: z.literal(true) }),
+      },
+    },
+    errors: merge(writes, { 401: ["auth_required"] }),
   },
   {
     method: "get",

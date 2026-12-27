@@ -12,6 +12,8 @@ export const challengeRequest = z
 export const verifyRequest = z
   .object({ id: z.string().uuid(), signature: z.string().max(4096) })
   .strict();
+/** The body is optional; a missing or unparsable body counts as `{}`. */
+export const signOutRequest = z.object({}).strict();
 export const fundRequest = z
   .object({
     txid,

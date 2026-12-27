@@ -104,7 +104,7 @@ The [SDK contract](../sdk/README.md) gives the interfaces. With external signing
 | Material a withdrawal reveals | Derived from the seed, plus any external signers | You, until you sign | The public vault record, then the signed transaction with the revealed material |
 | Recovery passphrase | You | You | Nothing |
 | Backup files: vault, `-withdrawal`, `-signing` | Browser, or the manager in its own format | Your own storage | Nothing |
-| Session token (one hour) or API key (scoped, up to 90 days) | The API, after sign-in | Browser or your credential provider | Its SHA-256 hash. The token or key itself arrives with each request |
+| Session token (one hour, or until you sign out) or API key (scoped, up to 90 days) | The API, after sign-in | Browser or your credential provider | Its SHA-256 hash. The token or key itself arrives with each request |
 | Webhook signing secret | The API, shown once | Your webhook receiver | The secret, to sign deliveries |
 
 ## Who you trust

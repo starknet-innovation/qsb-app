@@ -18,7 +18,7 @@ curl https://qsbvault.app/v1/config
 
 ## A deposit and a withdrawal, call by call
 
-1. **Sign in.** `POST /auth/challenge` with your address, sign the returned `message` with BIP-322, and exchange the signature at `POST /auth/verify` for a session token that lasts one hour.
+1. **Sign in.** `POST /auth/challenge` with your address, sign the returned `message` with BIP-322, and exchange the signature at `POST /auth/verify` for a session token that lasts one hour. `POST /auth/sign-out` with that token ends it sooner.
 2. **Register the vault.** Generate it on your side, back it up, then send its public record to `POST /vaults`.
 3. **Deposit.** Pick a confirmed output from `GET /payment-utxos`, build and sign a transaction whose output 0 pays the vault script, and send it to `POST /vaults/{id}/fund/submit`. It must spend 1 to 8 signed segwit inputs and have at most three outputs (the vault, the optional service fee and change), or it is refused with 409 `funding_transaction_invalid` before anything is sent. A resend of a recorded deposit is not checked again. A 201 is not acceptance: read `submission`. On `uncertain`, resend the same bytes; on `rejected`, the vault is unfunded again. Otherwise poll `GET /vaults/{id}/funding` until `status.confirmed` is true.
 4. **Request the withdrawal.** `POST /jobs` with the destination, the output value and the fee. This starts the GPU search. The fee is fixed for good once the job exists, so the service refuses one below the miner's current minimum, or above 1,000 sat/vB, with 400 `withdrawal_invalid`, and 503 `miner_rate_unavailable` when it can't read the minimum. The rate is the fee over the largest size the transaction can have, as the SDK computes it. A retry of an existing job isn't checked again.
@@ -294,8 +294,8 @@ These three routes take a wallet session only: a key can't create, list or revok
 
 ### Scopes
 
-- `read`: every signed-in `GET` except `/api-keys`, plus `POST /payment-input`, a lookup that writes nothing.
-- `vaults`: register a vault and deposit into it.
+- `read`: every signed-in `GET` except `/api-keys` and `/vaults/{id}/fund/signed`, plus `POST /payment-input`, a lookup that writes nothing.
+- `vaults`: register a vault, deposit into it, and export its signed deposit (`GET /vaults/{id}/fund/signed`).
 - `withdrawals`: create, cancel, pause and resume a withdrawal, and change the [signed-withdrawal setting](#signed-withdrawals) with a wallet signature.
 - `submit`: submit a signed withdrawal.
 

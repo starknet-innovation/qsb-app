@@ -23,6 +23,7 @@ import {
   fundRequest,
   fundResubmitRequest,
   fundSubmitRequest,
+  signOutRequest,
   submitRequest,
   transactionIdParam,
   vaultsQuery,
@@ -509,6 +510,7 @@ export function createApp(
   app.use("/api/api-keys/*", auth);
   app.use("/api/api-keys", auth);
   app.use("/api/account/*", auth);
+  app.use("/api/auth/sign-out", auth);
   for (const route of idempotentPosts)
     app.post(`/api${route}`, idempotency(store, route));
   async function auth(c: any, next: () => Promise<void>) {
@@ -534,6 +536,24 @@ export function createApp(
     c.set("owner", session.owner);
     await next();
   }
+  // Ends the wallet session that sends it before its hour is up: its record is deleted, so the token
+  // stops working at once. Session only (routeScopes): an API key is revoked instead.
+  app.post("/api/auth/sign-out", async (c) => {
+    signOutRequest.parse(await c.req.json().catch(() => ({})));
+    const pk = `SESSION#${hash(credential(c).slice(7))}`;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const session = await store.get(pk, "AUTH");
+      if (!session) break;
+      try {
+        await store.delete(pk, "AUTH", session.version);
+        break;
+      } catch (error) {
+        if (!(error instanceof Conflict)) throw error;
+      }
+    }
+    c.header("Cache-Control", "no-store");
+    return c.json({ signedOut: true });
+  });
   // The owner's event log, oldest first. It is the record; webhooks only notify.
   app.get("/api/events", async (c) => {
     c.header("Cache-Control", "no-store");
