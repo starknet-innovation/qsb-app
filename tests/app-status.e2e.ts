@@ -29,7 +29,7 @@ async function mount(page: Page, switches: { operationsEnabled: boolean; exactSu
       body: `
 import { release } from "/src/lib/model.ts";
 export function readSessionEpoch(){return 0;} export function readSessionToken(){return '';}
-export function clearSession(){} export async function authenticate(){}
+export function clearSession(){} export async function signOut(){ window.signedOut = true } export async function authenticate(){}
 export async function api(path){
   const f = window.appFixture; window.apiCalls.push(path);
   if (path==='/config') return {...release, network:'mainnet', ...f.switches};
@@ -118,6 +118,8 @@ test("status follows the server switches and vault rows only offer what can happ
   await page.getByRole("button", { name: /bc1qw50/ }).click();
   await page.getByRole("menuitem", { name: "Disconnect" }).click();
   await expect(page.getByRole("status")).toContainText("Wallet disconnected");
+  // Disconnecting also ends the session on the service.
+  expect(await page.evaluate(() => (window as any).signedOut)).toBe(true);
 });
 
 for (const [switches, label] of [
