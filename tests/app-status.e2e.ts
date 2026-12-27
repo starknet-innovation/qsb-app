@@ -116,6 +116,8 @@ test("status follows the server switches and vault rows only offer what can happ
   await expect(page.getByRole("menu")).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Savings" })).toBeVisible();
   await page.getByRole("button", { name: /bc1qw50/ }).click();
+  // Connecting signed out any earlier session; only Disconnect may set this now.
+  await page.evaluate(() => ((window as any).signedOut = false));
   await page.getByRole("menuitem", { name: "Disconnect" }).click();
   await expect(page.getByRole("status")).toContainText("Wallet disconnected");
   // Disconnecting also ends the session on the service.
