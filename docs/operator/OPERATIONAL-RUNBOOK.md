@@ -384,10 +384,27 @@ The API service has a 120-second request timeout, the budget for a submit's chai
 
 A submitted withdrawal has revealed its one-time material. Until it is mined, its post-quantum margin is lower than before submission ([key custody](../KEY-CUSTODY.md#4-withdraw-sign-and-submit)), and the service never resends it. No alert watches this, so check daily for withdrawals in `submitted` for more than 24 hours:
 
-1. For each one, read `GET /api/transactions/:originalTxid/status` and follow the steps above to record an observation. Don't resend or accept replacement bytes.
-2. If MARA rejected it or does not show it, raise it with MARA with the txid only. Never forward the signed bytes to anyone else.
-3. Tell the owner the withdrawal is stuck, that its signed transaction must stay private, and what MARA said.
-4. Keep the signed bytes in the records only. Don't paste them into incident notes, tickets or chat.
+1. **List them.** In an [operator session](#operator-session), from the repository root, under your Application Default Credentials:
+
+   ```sh
+   node --input-type=module -e '
+     import { Firestore } from "@google-cloud/firestore";
+     const before = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+     const rows = await new Firestore({ projectId: "qsb-app" }).collection("records")
+       .where("sk", ">=", "JOB#").where("sk", "<", "JOB$").get();
+     for (const doc of rows.docs) {
+       const { job } = JSON.parse(doc.get("body"));
+       if (job?.status === "submitted" && job.updatedAt < before)
+         console.log(job.owner, job.id, job.txid ?? "no txid", job.updatedAt);
+     }
+   '
+   ```
+
+   It reads job rows only and prints public identifiers.
+2. For each one, record an observation with `scripts/reconcile-withdrawal.ts OWNER JOB`, as in [the steps above](#reconcile-an-uncertain-withdrawal-tx). Don't resend or accept replacement bytes.
+3. If MARA rejected it or does not show it, raise it with MARA with the txid only. Never forward the signed bytes to anyone else.
+4. Tell the owner the withdrawal is stuck, that its signed transaction must stay private, and what MARA said.
+5. Keep the signed bytes in the records only. Don't paste them into incident notes, tickets or chat.
 
 ## Reconcile a workflow start
 
