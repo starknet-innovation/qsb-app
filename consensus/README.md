@@ -98,11 +98,15 @@ where every witness item is the spender's free choice, and tries every value of
 every selection and menu index. The spender it models is stronger than a real
 one: any well-formed signature verifies for any valid key, the puzzles count as
 solved and every table preimage is known. A path counts as passing only if the
-script accepts it. The test covers generated single-signer and native 2-of-3
-vaults and the mainnet `v1` vault in `tests/fixtures/pqb-mainnet-v1.json`, and
-shows that the search finds a double opening in a script whose sentinel under
-the table is planted as a DER signature. `tests/support/selection-search.ts`
-gives the argument for each of the search's shortcuts.
+script accepts it. The test covers generated single-signer, MPC and native
+2-of-3 vaults and the mainnet `v1` vault in `tests/fixtures/pqb-mainnet-v1.json`,
+and shows that the search finds a double opening in a script whose sentinel
+under the table is planted as a DER signature. `tests/support/selection-search.ts`
+gives the argument for each of the two rules that end a branch early. For the
+single-signer vault the test also explores a sample of the branches those rules
+end without them, with a state cap: none may accept and some must finish. The
+rest stop at the cap or at a table access the search does not model, so the
+sample supports the rules' arguments without replacing them.
 
 `node consensus/build-eval-trace.mjs OUTPUT_FILE` builds `consensus/eval-trace.cpp`
 against Bitcoin Core 27.2's interpreter, compiled from the `v27.2` tag (the

@@ -31,7 +31,7 @@
 // Two rules end a branch before the script does, each argued where it is defined and each
 // failing only when every continuation fails: zoneCheck (an item above the table that must end
 // as a signature at the round's multisig and cannot be one) and fetchCheck (a fixed-depth fetch
-// of a key, signature or selection index that must read a script constant). opts.probe samples
+// of a key, signature or index that must read a script constant on every continuation). opts.probe samples
 // states they end and explores them again without them; the test runs it.
 import { isStrictDer } from '../../src/pqb-core/l1gen';
 import { Bytes, equal, hash160, hash256, hex, liftX, P, ripemd160, sha1, sha256 } from '../../src/pqb-core/primitives';
@@ -105,7 +105,7 @@ export interface Outcome {
   /** Index values tried, per selection label. */
   indexValues: Map<string, number>;
   /** Pruned states re-explored without the pruning rules (opts.probe). */
-  probes?: { sampled: number; exhausted: number; accepted: number };
+  probes?: { sampled: number; exhausted: number; accepted: number; unsupported: string[] };
 }
 
 class Fail extends Error {}
@@ -443,33 +443,69 @@ export function search(inp: SearchInput, opts: {
 
   /** Below the table sit the spender's items, then the script constants the pinning stage leaves
    *  (its false and the unused menu commitments). Heights do not depend on the path, so a
-   *  fixed-depth fetch that takes the honest item with `above` spender's items over it takes a
-   *  constant exactly when delta = k - c exceeds `above`. Only a preimage fetch can use a constant
-   *  (and a menu index the pinning stage's false, as 0); each such read lowers delta by one, and
-   *  only a selection that takes its item from below the table raises it. With no further such
-   *  selection delta is lowest at every later fetch, and every failure condition here grows with
-   *  delta, so if that path fails at a key, signature or selection index, every path does. The
-   *  false is assumed always available, which can only let more paths through. The constants
-   *  here are the false (empty) and SHA-1 menu commitments (20 bytes, screened as not DER): no
-   *  valid key, signature or index past 0. */
-  const fetchOrder = [...inp.fetches].sort((x, y) => x.i - y.i);
+   *  fixed-depth fetch reads a fixed position. Items leave the region under the table only by
+   *  OP_ROLL (fetches, and selections that take an item from below the table), never enter it, and
+   *  the constants stay on top of the spender's items. So what a fetch reads depends only on how
+   *  many items left the region before it, not which: with delta = k - c (k: spender's items
+   *  selections took from below, c: constants fetches read), the fetch whose honest item has
+   *  `above` spender's items over it reads a spender's item while delta <= above, the constant
+   *  q = delta - above - 1 places down from the top of the constants while q < consts, and the
+   *  table past that.
+   *
+   *  The check plays every continuation by these counts and the false's place fq among the
+   *  constants (counted up from the lowest, -1 once gone): at each selection still to run the
+   *  forger may take nothing, a spender's item (delta + 1) or a menu commitment under or over the
+   *  false (consts - 1). What a selection takes ends in its round's signature range (see
+   *  zoneCheck), where only the one item the menu takes may be other than a signature, and only a
+   *  menu commitment: so never the false, and at most one constant a round. A fetch that reads a spender's item passes. One that reads a constant uses it up
+   *  (delta - 1, consts - 1) and passes if it is a preimage (whatever its hash) or an index
+   *  reading the false as 0. Any other constant read fails: the others are SHA-1 menu commitments
+   *  (20 bytes, screened as not DER), so no valid key, signature or index. A continuation that
+   *  reaches the table or runs past the last fetch is undecided. The branch ends only if every
+   *  continuation fails. */
+  type Ev = { pc: number; f?: Fetch; r?: number };
+  const events: Ev[] = [...inp.fetches.map((f) => ({ pc: f.i, f })), ...sels.map((q, a) => ({ pc: q.rollPc, r: roundOf[a] }))]
+    .sort((x, y) => x.pc - y.pc);
   const fetchCheck = (t: State) => {
-    let delta = t.k - t.c;
     const ts = tableRegion(t.st)?.[0];
     if (ts === undefined) return;
     const below = t.st.slice(0, ts).filter((x) => x.k === 'c') as (Item & { k: 'c' })[];
     // v1 (no_msent): the pinning stage leaves only its false and SHA-1 menu commitments here
     if (!below.every((x) => x.b.length === 0 || x.tag.t === 'MC'))
       throw new Error('unsupported: a constant below the table other than the false or a menu commitment');
-    let consts = below.length;
-    for (const f of fetchOrder) {
-      if (f.i < t.i || delta <= f.above) continue;
-      // past the constants lies the table (TSENT is a valid index 1, the dummies valid
-      // signatures): this argument stops there, and so does the search
-      if (delta - f.above - 1 >= consts) throw new Error(`unsupported: a fetch at token ${f.i} may reach the table`);
-      if (f.role === 'pre' || (f.menu && delta === f.above + 1)) { delta--; consts--; continue; }
-      throw new Fail(`fetch: a ${f.menu ? 'menu index' : f.role} at token ${f.i} reads a constant (k=${t.k}, c=${t.c})`);
-    }
+    const memo = new Map<string, Fetch | null>();
+    // the fetch at which every continuation from event e fails, or null if one may not
+    // mr: the round whose selections took a menu commitment (the round under way assumed none)
+    const allFail = (e: number, delta: number, consts: number, fq: number, mr: number): Fetch | null => {
+      for (; e < events.length; e++) {
+        const ev = events[e];
+        if (ev.pc < t.i) continue;
+        const f = ev.f;
+        if (!f) {
+          const key = `${e},${delta},${consts},${fq},${mr}`;
+          if (memo.has(key)) return memo.get(key)!;
+          // nothing, a spender's item, a menu commitment under the false, one over it
+          const r = allFail(e + 1, delta, consts, fq, mr);
+          const v = r && allFail(e + 1, delta + 1, consts, fq, mr)
+            && (mr === ev.r || fq < 1 || allFail(e + 1, delta, consts - 1, fq - 1, ev.r!))
+            && (mr === ev.r || consts - 1 <= fq || allFail(e + 1, delta, consts - 1, fq, ev.r!)) ? r : null;
+          memo.set(key, v);
+          return v;
+        }
+        const q = delta - f.above - 1;
+        if (q < 0) continue;
+        if (q >= consts) return null;
+        const pass = f.role === 'pre' || (f.role === 'index' && q === fq);
+        if (!pass) return f;
+        delta--; consts--;
+        fq = q === fq ? -1 : q < fq ? fq - 1 : fq;
+      }
+      return null;
+    };
+    const fq = below.findIndex((x) => x.b.length === 0);
+    if (fq >= 0 && below.slice(fq + 1).some((x) => x.b.length === 0)) throw new Error('unsupported: two empty constants below the table');
+    const f = allFail(0, t.k - t.c, below.length, fq, -1);
+    if (f) throw new Fail(`fetch: a ${f.menu ? 'menu index' : f.role} at token ${f.i} reads a constant (k=${t.k}, c=${t.c})`);
   };
 
   let work: State[] = [{
@@ -743,12 +779,13 @@ export function search(inp: SearchInput, opts: {
   };
   explore(maxStates);
   // Each sampled pruned state, explored again with the pruning rules off: none may accept.
-  result.probes = { sampled: probes.length, exhausted: 0, accepted: 0 };
+  result.probes = { sampled: probes.length, exhausted: 0, accepted: 0, unsupported: [] };
   for (const p of probes) {
     out = newOutcome(); seen = new Set(); pruneOn = false; work = [p];
     explore(opts.probe!.cap);
     if (out.genuineAccepts + out.violations.length) result.probes.accepted++;
-    else if (!out.unsupported.includes('state limit reached')) result.probes.exhausted++;
+    else if (!out.unsupported.length) result.probes.exhausted++;
+    result.probes.unsupported.push(...out.unsupported.filter((u) => u !== 'state limit reached'));
   }
   return result;
 }

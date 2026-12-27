@@ -81,7 +81,9 @@ function expectSound(input: SearchInput, probe = false) {
   // probe: also explore a sample of the states the two early-ending rules cut, without them
   const out = search(input, probe ? { probe: { every: 2000, cap: 5000 } } : {});
   if (probe) {
+    // a probe that hits its cap or an access the search refuses decides nothing; the rest finish
     expect(out.probes!.sampled).toBeGreaterThan(0);
+    expect(out.probes!.exhausted).toBeGreaterThan(0);
     expect(out.probes!.accepted).toBe(0);
   }
   expect(out.unsupported).toEqual([]);
@@ -101,6 +103,10 @@ describe("PQB v1 selection indices", () => {
 
   it("no index passes a round without opening distinct table entries (native 2-of-3)", () => {
     expectSound(generated("native", 5).input);
+  }, 120_000);
+
+  it("no index passes a round without opening distinct table entries (MPC group key)", () => {
+    expectSound(generated("mpc", 7).input);
   }, 120_000);
 
   it("no index passes a round without opening distinct table entries (the mainnet v1 vault)", () => {
@@ -155,6 +161,7 @@ describe("PQB v1 selection indices", () => {
     const accepted = new Map<string, string[]>();
     cases.forEach((c, n) => {
       const mine = search(input, { initial: c.stack });
+      expect(mine.unsupported).toEqual([]);
       const verdict = mine.genuineAccepts + mine.violations.length > 0 ? "OK"
         : [...mine.failures.keys()].some((f) => f.startsWith("end:")) ? "ERR end"
           : `ERR ${Math.max(...[...mine.failures.keys()].map((f) => Number(f.split(":")[0])))}`;
