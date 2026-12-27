@@ -6,19 +6,19 @@ Changes to `@starknet-innovation/qsb-sdk` and the `qsb` CLI. Releases are GitHub
 
 ### Upgrading from 0.1.0-rc.3
 
-Journals, pending and prepared deposits, saved withdrawal intents and exit files written by 0.1.0-rc.3 keep working, also with a withdrawal under way. Coming from 0.1.0-rc.2, follow [its steps](#upgrading-from-010-rc2) too.
+Journals, pending and prepared deposits, saved withdrawal intents and exit files written by 0.1.0-rc.3 keep working, also with a withdrawal under way, except for a vault refused in step 3. If 0.1.0-rc.3 already started an assembly, the journal doesn't hold its solution: keep the last exit file, or finish the hosted withdrawal. Coming from 0.1.0-rc.2, follow [its steps](#upgrading-from-010-rc2) too.
 
 1. **Check that your authorization store accepts the new key.** It is the current intent's key plus `:solved`, with a public value of about 1 KB. `get` must return nothing while the key isn't held. A store that refuses the key or the size stops `withdrawals.assemble` and `exit assemble` before your custody is called, and one that refuses to read it stops cancelling too.
 2. **Upgrade every process that shares the store together.** 0.1.0-rc.3 ignores the kept result, so it could still cancel an intent whose assembly this release has started.
-3. **Check your vaults' descriptors.** This release refuses one whose public state doesn't use its construction's constants (`PQB menu does not use its construction's constant.`). Descriptors from this repository's generator pass. If one of yours is refused, don't deposit into that vault. Compare its descriptor with one rebuilt from your recovery material.
+3. **Check your vaults' descriptors.** This release refuses one whose public state doesn't use its construction's constants (`PQB menu does not use its construction's constant.`). Descriptors from this repository's generator pass. If one of yours is refused, don't deposit into that vault or authorize anything for it until you have compared its descriptor with one rebuilt from your recovery material.
 
 ### Added
 
-- `QsbExit.release` and `qsb exit release --state <exit file>` release a saved intent without the hosted service, after the caller approves it by its payout, so `exit start` can claim new terms. It is refused once the vault's one assembly has started. A hosted withdrawal for the released intent keeps the deposit reserved at the service.
+- `QsbExit.release` and `qsb exit release --state <exit file>` release a saved intent without the hosted service, after the caller approves it by its payout, so `exit start` can claim new terms. It is refused once the vault's one assembly has started. A hosted withdrawal for the released intent keeps the deposit reserved at the service. Never release while an assembly may be running anywhere.
 
 ### Changed
 
-- The journal keeps the public solved result a vault's one assembly is made from, under the current intent's key plus `:solved` (for example `qsb-intent:mainnet:<scriptHash>:solved`), just before binding the assembly. `withdrawals.assemble` and `exit assemble` then use that result whatever solution the service or an exit file offers, so a custody call that failed (an unplugged device, a rejection, a crash) can be retried with the same solution, through the exit route if the service is gone. Cancelling is refused once a result is kept. An assembly an earlier release bound keeps its own solution. Your authorization store must accept the new keys, as it must any key.
+- The journal keeps the public solved result a vault's one assembly is made from, under the current intent's key plus `:solved` (for example `qsb-intent:mainnet:<scriptHash>:solved`), just before binding the assembly. `withdrawals.assemble` and `exit assemble` then use that result whatever solution the service or an exit file offers, so a custody call that failed (an unplugged device, a rejection, a crash) can be retried with the same solution, through the exit route if the service is gone. `withdrawals.prepare` returns it too. Once a result is kept, cancelling, `exit problem` and `exit restart` are refused. An assembly an earlier release bound keeps its own solution.
 - The SDK checks each stage's menu constant in a PQB vault's public state, wherever the construction fixes it, and refuses a vault whose constant differs.
 
 ## 0.1.0-rc.3
