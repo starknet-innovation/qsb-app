@@ -255,6 +255,8 @@ export function search(inp: SearchInput, opts: {
   // The class argument rests on these: every D_j is a 9-byte strict DER signature, no C_j is.
   for (const d of inp.dsig) if (d.length !== 9 || !isStrictDer(d)) throw new Error('dummy signature class');
   for (const c of inp.comm) if (c.length !== 20 || isStrictDer(c)) throw new Error('commitment class');
+  // and fetchCheck on this: no menu commitment is a strict DER signature
+  for (const m of inp.menuComm) if (m.length !== 20 || isStrictDer(m)) throw new Error('menu commitment class');
 
   const newOutcome = (): Outcome => ({
     failures: new Map(), genuineAccepts: 0, violations: [], unsupported: [], states: 0,
@@ -449,18 +451,19 @@ export function search(inp: SearchInput, opts: {
    *  many items left the region before it, not which: with delta = k - c (k: spender's items
    *  selections took from below, c: constants fetches read), the fetch whose honest item has
    *  `above` spender's items over it reads a spender's item while delta <= above, the constant
-   *  q = delta - above - 1 places down from the top of the constants while q < consts, and the
+   *  q = delta - above - 1 places up from the lowest constant while q < consts, and the
    *  table past that.
    *
-   *  The check plays every continuation by these counts and the false's place fq among the
-   *  constants (counted up from the lowest, -1 once gone): at each selection still to run the
-   *  forger may take nothing, a spender's item (delta + 1) or a menu commitment under or over the
-   *  false (consts - 1). What a selection takes ends in its round's signature range (see
+   *  The false is pushed before the menu commitments and nothing enters under it, so it is the
+   *  lowest constant until it is used up. The check plays every continuation by these counts and
+   *  whether the false is still there (fq 0, else -1): at each selection still to run the forger
+   *  may take nothing, a spender's item (delta + 1) or a menu commitment (consts - 1). What a selection takes ends in its round's signature range (see
    *  zoneCheck), where only the one item the menu takes may be other than a signature, and only a
    *  menu commitment: so never the false, and at most one constant a round. A fetch that reads a spender's item passes. One that reads a constant uses it up
    *  (delta - 1, consts - 1) and passes if it is a preimage (whatever its hash) or an index
-   *  reading the false as 0. Any other constant read fails: the others are SHA-1 menu commitments
-   *  (20 bytes, screened as not DER), so no valid key, signature or index. A continuation that
+   *  reading the false as 0. Any other constant read fails: the false is empty, so no valid key,
+   *  and an empty signature fails the round's M-of-M multisig; the others are SHA-1 menu
+   *  commitments (20 bytes, not DER, checked above), so no valid key, signature or index. A continuation that
    *  reaches the table or runs past the last fetch is undecided. The branch ends only if every
    *  continuation fails. */
   type Ev = { pc: number; f?: Fetch; r?: number };
@@ -484,10 +487,9 @@ export function search(inp: SearchInput, opts: {
         if (!f) {
           const key = `${e},${delta},${consts},${fq},${mr}`;
           if (memo.has(key)) return memo.get(key)!;
-          // nothing, a spender's item, a menu commitment under the false, one over it
+          // nothing, a spender's item, a menu commitment (one over the false)
           const r = allFail(e + 1, delta, consts, fq, mr);
           const v = r && allFail(e + 1, delta + 1, consts, fq, mr)
-            && (mr === ev.r || fq < 1 || allFail(e + 1, delta, consts - 1, fq - 1, ev.r!))
             && (mr === ev.r || consts - 1 <= fq || allFail(e + 1, delta, consts - 1, fq, ev.r!)) ? r : null;
           memo.set(key, v);
           return v;
@@ -498,12 +500,13 @@ export function search(inp: SearchInput, opts: {
         const pass = f.role === 'pre' || (f.role === 'index' && q === fq);
         if (!pass) return f;
         delta--; consts--;
-        fq = q === fq ? -1 : q < fq ? fq - 1 : fq;
+        if (q === fq) fq = -1;
       }
       return null;
     };
     const fq = below.findIndex((x) => x.b.length === 0);
-    if (fq >= 0 && below.slice(fq + 1).some((x) => x.b.length === 0)) throw new Error('unsupported: two empty constants below the table');
+    if (fq > 0 || below.slice(fq + 1).some((x) => x.b.length === 0))
+      throw new Error('unsupported: the false is not the one lowest empty constant below the table');
     const f = allFail(0, t.k - t.c, below.length, fq, -1);
     if (f) throw new Fail(`fetch: a ${f.menu ? 'menu index' : f.role} at token ${f.i} reads a constant (k=${t.k}, c=${t.c})`);
   };

@@ -129,7 +129,7 @@ describe("PQB v1 selection indices", () => {
   }, 120_000);
 
   // Bitcoin Core's own interpreter on crafted witnesses: the honest spend, then each selection
-  // and menu index in turn at every value from -2 to 320 (past the deepest stack, about 305) and
+  // and menu index in turn at every value from -2 to 320 (past the deepest stack, 307) and
   // four other encodings. Build the runner with consensus/build-eval-trace.mjs.
   const runner = process.env.QSB_TEST_EVAL_TRACE;
   it.skipIf(!runner)("Core's interpreter agrees with the search on every single index change", () => {
