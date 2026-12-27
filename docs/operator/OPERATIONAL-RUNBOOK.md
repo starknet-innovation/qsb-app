@@ -380,6 +380,15 @@ This is separate from GPU submission reconciliation. Never use the compute `--no
 
 The API service has a 120-second request timeout, the budget for a submit's chain reads, native check and miner POST ([EXACT-SUBMIT.md](EXACT-SUBMIT.md)). A caller that stops waiting doesn't stop a request already running or prove the miner never received the POST: treat it as uncertain and follow the steps above. Never retry the POST or reset its intent.
 
+### Signed withdrawals that stay unconfirmed
+
+A submitted withdrawal has revealed its one-time material. Until it is mined, its post-quantum margin is lower than before submission ([key custody](../KEY-CUSTODY.md#4-withdraw-sign-and-submit)), and the service never resends it. No alert watches this yet, so check daily for withdrawals in `submitted` for more than 24 hours:
+
+1. For each one, read `GET /api/transactions/:originalTxid/status` and follow the steps above to record an observation. Don't resend or accept replacement bytes.
+2. If MARA rejected it or does not show it, raise it with MARA with the txid only. Never forward the signed bytes to anyone else.
+3. Tell the owner the withdrawal is stuck, that its signed transaction must stay private, and what MARA said.
+4. Keep the signed bytes in the records only. Don't paste them into incident notes, tickets or chat.
+
 ## Reconcile a workflow start
 
 The API (withdrawal creation and resume) and the reconcile CLI start a withdrawal's execution through `startWithdrawalWorkflow` (`server/workflow-start.ts`), at most once per job and revision. Workflows names its own executions, so the guard is a record: before it calls `createExecution`, the caller writes the claim `OWNER#<owner>` / `WORKFLOW#<jobId>#r<revision>`, create-only, with `jobId`, `revision`, `workflow` and `requestedAt`. A start that finds another request's claim starts nothing. If that claim records its execution, the start reports it as already started and logs `{"workflowStart": "already_started", "jobId": ..., "revision": ...}`. If it records none yet, the other request may still be starting it or about to release a refused start, so this one fails as a conflict the caller may retry (the API answers 409 `state_conflict`) and logs `{"workflowStart": "start_in_progress", ...}`; it never reports a start it can't see. The execution's argument carries the owner, job ID and revision only.
