@@ -34,7 +34,7 @@ export const ratesResponse = z.looseObject({
   effective_rate: rate.optional(),
 });
 export const utxosResponse = z.looseObject({
-  utxos: z.array(z.looseObject({ txid, vout: z.number().int().nonnegative(), value: sats })).max(10000),
+  utxos: z.array(z.looseObject({ txid, vout: z.number().int().nonnegative(), value: sats })),
 });
 // A transaction is at most 4 MB of weight.
 export const paymentInputResponse = z.looseObject({ previousTxHex: hexBytes(8000000) });
@@ -85,9 +85,14 @@ export const signedWithdrawalsResponse = z.looseObject({
   nextChange: z.number().int().nonnegative(),
 });
 
-/** The answer, checked; otherwise an error naming the route. */
+/**
+ * The answer, checked; otherwise an error naming the route. For a POST the service may already have acted,
+ * so the error says to check its state.
+ */
 export function checked<S extends z.ZodType>(schema: S, value: unknown, route: string): z.infer<S> {
   const parsed = schema.safeParse(value);
-  if (!parsed.success) throw new Error(`The service's answer to ${route} was not recognized. Nothing that depends on it was done.`);
+  if (!parsed.success)
+    throw new Error(`The service's answer to ${route} was not recognized, so the SDK didn't use it.` +
+      (route.startsWith("POST ") ? " The request may have taken effect: check its state before repeating it." : ""));
   return parsed.data;
 }

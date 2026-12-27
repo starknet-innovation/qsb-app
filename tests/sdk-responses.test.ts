@@ -21,5 +21,8 @@ describe("SDK response checks", () => {
     expect(() => checked(signedWithdrawalsResponse, { required: "yes", nextChange: 0 }, "GET /account/signed-withdrawals")).toThrow();
     expect(submitResponse.safeParse({ txid: "ab".repeat(32) }).success).toBe(false);
     expect(() => checked(configResponse, { solverProtocol: "other" }, "GET /config")).toThrow();
+    // A POST the service may have acted on says so.
+    expect(() => checked(jobResponse, {}, "POST /jobs/{id}/pause")).toThrow("may have taken effect");
+    expect(() => checked(ratesResponse, {}, "GET /rates")).not.toThrow("may have taken effect");
   });
 });
