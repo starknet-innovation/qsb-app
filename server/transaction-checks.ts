@@ -49,6 +49,18 @@ function assertOutput(
     );
 }
 /**
+ * The shape of a deposit the service relays to the miner under its own credential: the wallet's
+ * inputs, all segwit so the txid is fixed once signed, and at most three outputs (the vault,
+ * the optional service fee and change). No chain read is needed.
+ */
+export function assertRelayableFunding(tx: btc.Transaction) {
+  const invalid = (message: string) => new ChainError(message, "funding_transaction_invalid");
+  if (tx.inputsLength < 1 || tx.inputsLength > 8) throw invalid("A deposit spends 1 to 8 wallet inputs.");
+  if (tx.outputsLength > 3) throw invalid("A deposit has at most three outputs: the vault, the service fee and change.");
+  for (let i = 0; i < tx.inputsLength; i++)
+    if (!tx.getInput(i).finalScriptWitness?.length) throw invalid("Every deposit input must be a signed segwit input.");
+}
+/**
  * A deposit pays the vault script at output 0. Optional change follows.
  * The helper is a separate UTXO chosen at withdrawal, not an output here.
  */
@@ -183,44 +195,6 @@ export function assertWithdrawalSpendAgainstJob(job: Job, raw: string, registere
   }
 }
 
-export async function checkFunding(
-  raw: string,
-  vault: PublicVault,
-  amount: bigint,
-  fee: bigint,
-  chain: Esplora,
-) {
-  const tx = parse(raw);
-  if (tx.inputsLength > 8 || tx.outputsLength > 2 || amount <= 0n || fee <= 0n)
-    throw new ChainError("Invalid funding transaction.");
-  assertOutput(tx, 0, amount, vault.scriptHex);
-  const paymentScript = hex.encode(outputScript(vault.paymentAddress));
-  let total = 0n;
-  for (let i = 0; i < tx.inputsLength; i++) {
-    const input = tx.getInput(i);
-    if (!input.finalScriptWitness?.length)
-      throw new ChainError("Wallet signature missing.");
-    const id = hex.encode(input.txid!),
-      index = input.index!;
-    const previous = await chain.raw(id),
-      out = previous.tx.getOutput(index);
-    if (out.amount === undefined)
-      throw new ChainError("Previous output value missing.");
-    await chain.unspent(
-      { txid: id, vout: index, value: out.amount.toString() },
-      paymentScript,
-    );
-    total += out.amount;
-  }
-  const change = total - amount - fee;
-  if (
-    change < 0n ||
-    (change === 0n ? tx.outputsLength !== 1 : tx.outputsLength !== 2)
-  )
-    throw new ChainError("Funding fee or change mismatch.");
-  if (change > 0n) assertOutput(tx, 1, change, paymentScript);
-  return { txid: tx.id, vout: 0, value: amount.toString() };
-}
 export async function checkWithdrawal(
   raw: string,
   vault: PublicVault,

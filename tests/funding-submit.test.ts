@@ -30,7 +30,8 @@ function deposit(value = 50_000n, script = scriptHex, seed = 1) {
   tx.addInput({ txid: new Uint8Array(32).fill(seed), index: 0, sequence: 0xfffffffe });
   tx.addOutput({ amount: value, script: hex.decode(script) });
   tx.addOutputAddress(address, 40_000n, BITCOIN_NETWORK);
-  return hex.encode(tx.toBytes(true, false));
+  tx.updateInput(0, { finalScriptWitness: [new Uint8Array(72).fill(1), new Uint8Array(33).fill(2)] }, true);
+  return hex.encode(tx.toBytes(true, true));
 }
 
 async function setup() {
@@ -78,6 +79,22 @@ describe("submitFunding", () => {
     await expect(submitFunding(owner, f.vault.id, "zz", 50_000n, f.deps)).rejects.toThrow("Invalid funding transaction");
     expect(f.miner.submitFunding).not.toHaveBeenCalled();
     expect(((await f.row())!.vault as PublicVault).funding).toBeUndefined();
+  });
+
+  it("resends a deposit recorded before the shape check, whatever its shape", async () => {
+    const f = await setup();
+    const unsigned = new btc.Transaction({ ...opts, version: 2 });
+    unsigned.addInput({ txid: new Uint8Array(32).fill(7), index: 0 });
+    unsigned.addOutput({ amount: 50_000n, script: hex.decode(scriptHex) });
+    for (let i = 0; i < 3; i++) unsigned.addOutputAddress(address, 10_000n, BITCOIN_NETWORK);
+    const raw = hex.encode(unsigned.toBytes(true, false));
+    await expect(submitFunding(owner, f.vault.id, raw, 50_000n, f.deps)).rejects.toThrow("at most three outputs");
+    const row = (await f.row())!;
+    await f.store.put({ ...row, version: row.version + 1, fundingRawTxHex: raw, fundingSubmission: "uncertain",
+      vault: { ...f.vault, status: "submitted", funding: { txid: transactionId(raw), vout: 0, value: "50000" } } }, row.version);
+    const result = await submitFunding(owner, f.vault.id, raw, 50_000n, f.deps);
+    expect(result.submission).toBe("submitted");
+    expect(f.miner.submitFunding).toHaveBeenCalledWith(raw, expect.anything(), expect.anything());
   });
 
   it("is refused while miner submission is disabled", async () => {

@@ -127,12 +127,14 @@ function signedWithdrawal(record: StoredSpendRecord): string {
   return hex.encode(tx.toBytes(true, true));
 }
 const tx = (raw: string) => btc.Transaction.fromRaw(hex.decode(raw), opts);
-/** An unsigned deposit paying `value` to the vault script at output 0. */
-function deposit(value = 50_000n) {
+/** A deposit paying `value` to the vault script at output 0, with a placeholder witness; `extra` outputs follow. */
+function deposit(value = 50_000n, extra: Uint8Array[] = []) {
   const tx = new btc.Transaction({ ...opts, version: 2 });
   tx.addInput({ txid: new Uint8Array(32).fill(9), index: 0 });
   tx.addOutput({ amount: value, script: hex.decode(scriptHex) });
-  return hex.encode(tx.toBytes(true, false));
+  for (const script of extra) tx.addOutput({ amount: 1n, script });
+  tx.updateInput(0, { finalScriptWitness: [new Uint8Array(72).fill(1), new Uint8Array(33).fill(2)] }, true);
+  return hex.encode(tx.toBytes(true, true));
 }
 
 async function setup() {
@@ -836,14 +838,26 @@ describe("client refusals before any side effect", () => {
     untouched();
     expect(await f.store.list(pk, "JOB#")).toEqual([]);
   });
+  it("refuses a deposit with more than three outputs, or an input without a witness, before any read, write or POST", async () => {
+    const f = await setup();
+    await f.putVault();
+    const untouched = watch(f);
+    const script = hex.decode(scriptHex);
+    const four = await f.call("POST", `/vaults/${vaultId}/fund/submit`, { rawTxHex: deposit(50_000n, [script, script, script]), amount: "50000", costAccepted: true });
+    await expectRefusal(four, 409, "funding_transaction_invalid", "A deposit has at most three outputs: the vault, the service fee and change.");
+    const unsigned = new btc.Transaction({ ...opts, version: 2 });
+    unsigned.addInput({ txid: new Uint8Array(32).fill(9), index: 0 });
+    unsigned.addOutput({ amount: 50_000n, script });
+    const bare = await f.call("POST", `/vaults/${vaultId}/fund/submit`, { rawTxHex: hex.encode(unsigned.toBytes(true, false)), amount: "50000", costAccepted: true });
+    await expectRefusal(bare, 409, "funding_transaction_invalid", "Every deposit input must be a signed segwit input.");
+    untouched();
+  });
   it("codes an oversized deposit as funding_transaction_invalid, before any read, write or POST", async () => {
     const f = await setup();
     await f.putVault();
     const untouched = watch(f);
-    const large = btc.Transaction.fromRaw(hex.decode(deposit()), opts);
     // Padded past the transaction limit, and still under the request body's.
-    large.addOutput({ amount: 1n, script: new Uint8Array(76_000 - deposit().length / 2) });
-    const rawTxHex = hex.encode(large.toBytes(true, false));
+    const rawTxHex = deposit(50_000n, [new Uint8Array(76_000 - deposit().length / 2)]);
     expect(rawTxHex.length).toBeGreaterThan(150_000);
     expect(rawTxHex.length).toBeLessThan(155_000);
     const response = await f.call("POST", `/vaults/${vaultId}/fund/submit`, { rawTxHex, amount: "50000", costAccepted: true });
@@ -901,7 +915,8 @@ describe("a deployment that serves PQB vaults only", () => {
     const paying = new btc.Transaction({ ...opts, version: 2 });
     paying.addInput({ txid: new Uint8Array(32).fill(9), index: 0 });
     paying.addOutput({ amount: 50_000n, script: hex.decode(existing.scriptHex) });
-    const rawTxHex = hex.encode(paying.toBytes(true, false));
+    paying.updateInput(0, { finalScriptWitness: [new Uint8Array(72).fill(1), new Uint8Array(33).fill(2)] }, true);
+    const rawTxHex = hex.encode(paying.toBytes(true, true));
     const before = rows(f);
     const untouched = watch(f);
     for (const [path, body] of [
@@ -920,7 +935,8 @@ describe("a deployment that serves PQB vaults only", () => {
     const paying = new btc.Transaction({ ...opts, version: 2 });
     paying.addInput({ txid: new Uint8Array(32).fill(9), index: 0 });
     paying.addOutput({ amount: 50_000n, script: hex.decode(existing.scriptHex) });
-    const raw = hex.encode(paying.toBytes(true, false));
+    paying.updateInput(0, { finalScriptWitness: [new Uint8Array(72).fill(1), new Uint8Array(33).fill(2)] }, true);
+    const raw = hex.encode(paying.toBytes(true, true));
     // A deposit recorded and sent before this deployment, not yet mined.
     await f.putVault(configAVault({ status: "submitted", funding: { txid: paying.id, vout: 0, value: "50000" } }), { fundingRawTxHex: raw });
     const before = rows(f);
