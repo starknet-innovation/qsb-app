@@ -27,5 +27,56 @@
   "constructions": {
     "v0": "eccdd09772edf14ab37fc63992b0626ad7ff2221",
     "v1": "82c7cba684899e5a069f5f1baf4931c59111d345"
+  },
+  "fileHashesNote": "SHA-256 of each file here and of its upstream file at commit; upstreamSha256 is null for a QSB addition. tests/pqb-core-hashes.test.ts requires them to match the files, and every file not under adaptations to equal upstream.",
+  "fileHashes": {
+    "LICENSE": {
+      "sha256": "d13e6ac8092492ce31a7a79fb9e461ab1fd1ce667405c4c94a7d12f2d7bc9ecc",
+      "upstreamSha256": "d13e6ac8092492ce31a7a79fb9e461ab1fd1ce667405c4c94a7d12f2d7bc9ecc"
+    },
+    "THIRD_PARTY_NOTICES.md": {
+      "sha256": "25d722bd58a720b3d6bf5594a7d534d04625cecf95c59630246f5540fc281b5c",
+      "upstreamSha256": "25d722bd58a720b3d6bf5594a7d534d04625cecf95c59630246f5540fc281b5c"
+    },
+    "address.ts": {
+      "sha256": "4f559411dd9f4d5e36ba2ca317ee1cb8d2860f35314c7ff42f84e12f593e19d9",
+      "upstreamSha256": "4f559411dd9f4d5e36ba2ca317ee1cb8d2860f35314c7ff42f84e12f593e19d9"
+    },
+    "configs.json": {
+      "sha256": "7e9334d22de3e410a8197fa7659d5b5f542df1a30ba76717d745c7e22c45b934",
+      "upstreamSha256": "799babf3e3c5c45fd3367806f9f3cf395ef7936cffcf205b011f5277f53b78b5"
+    },
+    "grind.ts": {
+      "sha256": "86ff5e6289d4ddbec58d927b7ffb54be91230f533b6e24aa2641b7a6792cb59d",
+      "upstreamSha256": "86ff5e6289d4ddbec58d927b7ffb54be91230f533b6e24aa2641b7a6792cb59d"
+    },
+    "l1gen.ts": {
+      "sha256": "43708ea229264a974802e7793a10519661fb363ea8470c3ba4ed9b1efcc5fbb3",
+      "upstreamSha256": "6120550e766b2e00d3d30c73a9df01c4b6d1a0d8ed19c790c1ec2678cdd42d5e"
+    },
+    "lock.ts": {
+      "sha256": "f067d790200158580ce0611dd890de95adc4f00e257bd700c965e0d3a2463370",
+      "upstreamSha256": "b53734b128bf05ff4f7bfb502f7550969547a4bb827af1d6fdeb15cfe3259ab9"
+    },
+    "policy.ts": {
+      "sha256": "13f5057735c6a39b323e3a598ac8634f2e8bba88498f5431c35020dbd02f890a",
+      "upstreamSha256": null
+    },
+    "primitives.ts": {
+      "sha256": "f2c3c14d7ebd6f6f7f4bc2717927c202582205f8070f32c3ce2437933914c791",
+      "upstreamSha256": "f2c3c14d7ebd6f6f7f4bc2717927c202582205f8070f32c3ce2437933914c791"
+    },
+    "sim.ts": {
+      "sha256": "1ee24fed4826bf4e8a2d9d3df0816bafe6cc429adaec000f93c94b22bea0eb2e",
+      "upstreamSha256": "1ee24fed4826bf4e8a2d9d3df0816bafe6cc429adaec000f93c94b22bea0eb2e"
+    },
+    "spend.ts": {
+      "sha256": "c9adb099465f801a25c2fa3e7fc7d02b951c498aa54caf38f9854ba5009d95af",
+      "upstreamSha256": "ec5bba56aa03f59e631ce8cf56be6f88c0d1ed050ba7189e03648f34d147ea1c"
+    },
+    "tx.ts": {
+      "sha256": "f63aba646054b17666a9ceb00c25887ac97b3ce645204a3694119265989b649f",
+      "upstreamSha256": "f63aba646054b17666a9ceb00c25887ac97b3ce645204a3694119265989b649f"
+    }
   }
 }
