@@ -15,7 +15,7 @@ ARG PQB_COMMIT
 ARG RUNTIME_IMAGE
 # python-build-standalone, install_only_stripped. Ubuntu 22.04's python3 is 3.10; the patched
 # dependency set needs 3.12. PYTHON_SHA256 is pinned here, not read from the release that serves the
-# archive: it is that release's SHA256SUMS line for this archive, checked against the archive itself.
+# archive: it is that release's SHA256SUMS line for this archive.
 ARG PYTHON_RELEASE=20261201
 ARG PYTHON_TARBALL=cpython-3.12.16+20261201-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz
 ARG PYTHON_SHA256=9c494efad4224aa6f6ed2e0083ff26abd2a743c6698451fd99758974b453a617

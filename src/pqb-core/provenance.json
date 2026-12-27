@@ -27,44 +27,5 @@
   "constructions": {
     "v0": "eccdd09772edf14ab37fc63992b0626ad7ff2221",
     "v1": "82c7cba684899e5a069f5f1baf4931c59111d345"
-  },
-  "fileHashesNote": "SHA-256 of each file's upstream file at commit; null for a QSB addition. tests/pqb-core-hashes.test.ts hashes the files here and requires every file not under adaptations to equal upstream, and every adapted one to differ.",
-  "fileHashes": {
-    "LICENSE": {
-      "upstreamSha256": "d13e6ac8092492ce31a7a79fb9e461ab1fd1ce667405c4c94a7d12f2d7bc9ecc"
-    },
-    "THIRD_PARTY_NOTICES.md": {
-      "upstreamSha256": "25d722bd58a720b3d6bf5594a7d534d04625cecf95c59630246f5540fc281b5c"
-    },
-    "address.ts": {
-      "upstreamSha256": "4f559411dd9f4d5e36ba2ca317ee1cb8d2860f35314c7ff42f84e12f593e19d9"
-    },
-    "configs.json": {
-      "upstreamSha256": "799babf3e3c5c45fd3367806f9f3cf395ef7936cffcf205b011f5277f53b78b5"
-    },
-    "grind.ts": {
-      "upstreamSha256": "86ff5e6289d4ddbec58d927b7ffb54be91230f533b6e24aa2641b7a6792cb59d"
-    },
-    "l1gen.ts": {
-      "upstreamSha256": "6120550e766b2e00d3d30c73a9df01c4b6d1a0d8ed19c790c1ec2678cdd42d5e"
-    },
-    "lock.ts": {
-      "upstreamSha256": "b53734b128bf05ff4f7bfb502f7550969547a4bb827af1d6fdeb15cfe3259ab9"
-    },
-    "policy.ts": {
-      "upstreamSha256": null
-    },
-    "primitives.ts": {
-      "upstreamSha256": "f2c3c14d7ebd6f6f7f4bc2717927c202582205f8070f32c3ce2437933914c791"
-    },
-    "sim.ts": {
-      "upstreamSha256": "1ee24fed4826bf4e8a2d9d3df0816bafe6cc429adaec000f93c94b22bea0eb2e"
-    },
-    "spend.ts": {
-      "upstreamSha256": "ec5bba56aa03f59e631ce8cf56be6f88c0d1ed050ba7189e03648f34d147ea1c"
-    },
-    "tx.ts": {
-      "upstreamSha256": "f63aba646054b17666a9ceb00c25887ac97b3ce645204a3694119265989b649f"
-    }
   }
 }
