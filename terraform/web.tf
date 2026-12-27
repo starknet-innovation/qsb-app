@@ -90,6 +90,60 @@ resource "google_compute_region_network_endpoint_group" "api" {
   network_endpoint_type = "SERVERLESS"
   cloud_run { service = google_cloud_run_v2_service.app["api"].name }
 }
+# Per-address request limits in front of the API (rate_limit_enabled). Sign-in is limited more
+# tightly: each challenge writes a record; the path is matched decoded, as the API routes it. Over a
+# limit within a rolling minute, the load balancer answers 429 and the request never reaches the API.
+resource "google_compute_security_policy" "api" {
+  count       = var.rate_limit_enabled ? 1 : 0
+  name        = "qsb-api"
+  description = "Per-IP request limits for the QSB API."
+  type        = "CLOUD_ARMOR"
+  rule {
+    action      = "throttle"
+    priority    = 1000
+    description = "Sign-in: 20 requests a minute per address."
+    match {
+      expr { expression = "request.path.lower().urlDecode().startsWith('/api/auth/') || request.path.lower().urlDecode().startsWith('/v1/auth/')" }
+    }
+    rate_limit_options {
+      conform_action = "allow"
+      exceed_action  = "deny(429)"
+      enforce_on_key = "IP"
+      rate_limit_threshold {
+        count        = 20
+        interval_sec = 60
+      }
+    }
+  }
+  rule {
+    action      = "throttle"
+    priority    = 2000
+    description = "Everything else: 300 requests a minute per address."
+    match {
+      versioned_expr = "SRC_IPS_V1"
+      config { src_ip_ranges = ["*"] }
+    }
+    rate_limit_options {
+      conform_action = "allow"
+      exceed_action  = "deny(429)"
+      enforce_on_key = "IP"
+      rate_limit_threshold {
+        count        = 300
+        interval_sec = 60
+      }
+    }
+  }
+  rule {
+    action      = "allow"
+    priority    = 2147483647
+    description = "Default."
+    match {
+      versioned_expr = "SRC_IPS_V1"
+      config { src_ip_ranges = ["*"] }
+    }
+  }
+  depends_on = [google_project_service.required]
+}
 # Uncached: requests reach the API with every header, cookies and query as the client sent them.
 resource "google_compute_backend_service" "api" {
   name                    = "qsb-api"
@@ -97,6 +151,7 @@ resource "google_compute_backend_service" "api" {
   protocol                = "HTTPS"
   enable_cdn              = false
   custom_response_headers = local.security_headers
+  security_policy         = var.rate_limit_enabled ? google_compute_security_policy.api[0].id : null
   backend { group = google_compute_region_network_endpoint_group.api.id }
 }
 resource "google_compute_url_map" "web" {

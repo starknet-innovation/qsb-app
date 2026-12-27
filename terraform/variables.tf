@@ -196,6 +196,11 @@ variable "owner_max_gpu_seconds" {
     error_message = "Use an integer number of seconds of at least one submission's reservation (maxInitSeconds + executionTimeoutMs / 1000 + maxIdleSeconds in server/gpu-spend.json), or null for no owner budget."
   }
 }
+variable "rate_limit_enabled" {
+  description = "Put a Cloud Armor policy in front of the API: 20 sign-in requests and 300 other requests a minute per client address, then 429 (terraform/web.tf). Off by default: the deploy identity needs Cloud Armor permissions first (ops/github-gcp/bootstrap.py), and the policy adds Cloud Armor charges."
+  type        = bool
+  default     = false
+}
 variable "build_manifest_path" {
   type        = string
   default     = null

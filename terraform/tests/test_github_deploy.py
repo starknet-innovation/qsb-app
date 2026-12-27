@@ -197,7 +197,7 @@ class Summary(unittest.TestCase):
         shown = record.split('shown = {')[1].split('}')[0]
         self.assertEqual(set(re.findall(r'^\s+([a-z_]+) += ', shown, re.M)), {
             'network', 'mainnet_enabled', 'exact_submit_enabled', 'api_keys_enabled', 'webhook_dispatcher_enabled',
-            'service_fee_enabled', 'max_instances', 'owner_max_active_jobs', 'owner_max_gpu_seconds', 'grinder_commit',
+            'service_fee_enabled', 'max_instances', 'rate_limit_enabled', 'owner_max_active_jobs', 'owner_max_gpu_seconds', 'grinder_commit',
             'runpod_api_key_secret', 'slipstream_secret'})
         # Set by the deploy itself (shown as the commit and the pushed image), only by tests, or pinned by
         # terraform_data.region_pin.

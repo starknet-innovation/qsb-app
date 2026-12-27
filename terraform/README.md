@@ -44,6 +44,7 @@ The deploy reads them from `gs://qsb-app-tfstate/qsb/main/app.tfvars.json` and p
 | `slipstream_secret` | empty, or `qsb-slipstream` | the API's optional MARA Slipstream credential; see [MARA Slipstream credential](#mara-slipstream-credential) |
 | `service_fee_enabled`, `service_fee_signers` | `false`, empty | offers the optional USD 200 service fee; see [Service fee key](#service-fee-key) |
 | `webhook_dispatcher_enabled` | `false` | see [Scheduled webhook dispatcher](../docs/operator/OPERATIONAL-RUNBOOK.md#scheduled-webhook-dispatcher) |
+| `rate_limit_enabled` | false | a Cloud Armor policy in front of the API: 20 sign-in and 300 other requests a minute per client address, then 429. Before turning it on, a project owner grants `qsb-deploy` Compute security admin and adds `compute.securityPolicies.get` to `qsbPlanRead` ([bootstrap](../ops/github-gcp/README.md)) |
 | `owner_allowlist`, `owner_max_active_jobs`, `owner_max_gpu_seconds` | off | the [per-owner limits](../docs/operator/OPERATIONAL-RUNBOOK.md#per-owner-limits) on the API and coordinator; they add no IAM grant and enable nothing |
 | `max_instances` | `2` | instances per service; `0` freezes the stack |
 | `alert_notification_channels` | empty | existing Cloud Monitoring notification channels; empty creates the alert policies without notifications |
