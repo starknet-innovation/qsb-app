@@ -30,7 +30,7 @@ jobs:
       - run: npm run vendor
       # The grinder comes from upstream pqb at the pinned commit when the worker image builds
       # (worker/gpu/Dockerfile): no CUDA source, a copy of upstream's or any other, lives in this repository.
-      - name: Verify vendoring fetches only generator Python and its license, and no CUDA is tracked
+      - name: Verify vendoring keeps only generator Python and its license, and no CUDA is tracked
         run: |
           python3 - <<'PYTHON'
           import json

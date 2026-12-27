@@ -10,7 +10,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 SOURCES = {
     'qsb': ('avihu28/Quantum-Safe-Bitcoin-Transactions', '2c9172051d5c150ef0a994ca6b988a08a3ef9e85'),
 }
-# Fetch only the generator Python and its license: never download CUDA archives.
+# Vendor only the generator Python and its license (the PQB files are fetched to a temporary
+# directory for comparison only): never download CUDA archives.
 FILES = (
     'LICENSE',
     'config_a/pipeline/bitcoin_tx.py',
