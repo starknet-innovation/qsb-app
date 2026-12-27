@@ -205,7 +205,8 @@ function addRole(s: State, id: number, role: Role): boolean {
   const has = (r: Role['r']) => all.some((x) => x.r === r);
   const nums = new Set(all.filter((x) => x.r === 'num').map((x) => (x as { v: number }).v));
   if (nums.size > 1) return false;
-  if (has('pk') && (has('sig') || has('menusig') || has('hash') || has('secret'))) return false;
+  // a 33- or 65-byte string can be a valid key and strict DER at once, so pk and sig may meet
+  if (has('pk') && (has('menusig') || has('hash') || has('secret'))) return false;
   if (has('num') && (has('sig') || has('menusig') || has('pk') || has('hash') || has('secret'))) return false;
   if (has('empty') && !(nums.size === 0 || nums.has(0))) return false;
   if (has('menusig') && (has('hash') || has('secret'))) return false;
@@ -300,7 +301,7 @@ export function search(inp: SearchInput, opts: {
 
   const fail = (s: State, why: string) => {
     // the failing opcode is the one just stepped over (its token index), or the script's end
-    const key = `${why === 'final stack false' ? 'end' : s.i - 1}:${why}`;
+    const key = `${why === 'final stack false' || why === 'final checkmultisig' ? 'end' : s.i - 1}:${why}`;
     out.failures.set(key, (out.failures.get(key) ?? 0) + 1);
   };
 
