@@ -76,7 +76,7 @@ The vendor step supplies the pinned sources the provenance tests and the browser
 QSB_NETWORK=mainnet VITE_QSB_NETWORK=mainnet npm run dev
 ```
 
-`vendor` downloads the Config A generator Python (three `config_a/pipeline` files) and its license from one pinned upstream commit, for `public/qsb`, then applies the checked-in patch; review `scripts/vendor.py` and `scripts/patch_upstream.py` before running it. It doesn't require wallet secrets. The local API uses an in-memory store. Do not put a real backup, recovery phrase, or passphrase into an issue or pull request.
+`vendor` downloads the Config A generator Python (three `config_a/pipeline` files) and its license from one pinned upstream commit, for `public/qsb`, then applies the checked-in patch. It also fetches each file listed in `src/pqb-core/provenance.json` from that file's upstream commit and fails if the vendored copy differs where no adaptation is listed, so it needs network access on every run. Review `scripts/vendor.py` and `scripts/patch_upstream.py` before running it. It doesn't require wallet secrets. The local API uses an in-memory store. Do not put a real backup, recovery phrase, or passphrase into an issue or pull request.
 
 Unit and browser tests stub the wallet, chain, miner and GPU; they don't run a GPU search. The worker's own tests run upstream's grinder compiled for the CPU ([worker tests](worker/gpu/README.md#tests)). Browser tests also need Playwright's browser installed ([browser safety check](docs/ci/BROWSER-SAFETY.md)).
 
