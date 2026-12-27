@@ -227,6 +227,8 @@ async function accountRoutes() {
   placeholders.set(created.webhook.id, "wh_0123456789abcdef01234567");
   await w.call("listWebhooks", 200, { app: hooks });
   await w.call("deleteWebhook", 200, { app: hooks, params: { id: created.webhook.id } });
+  // Last: it ends the session the other calls use.
+  await w.call("signOut", 200, { body: {} });
 }
 
 it("matches docs/api/examples.json, one accepted exchange per route", async () => {

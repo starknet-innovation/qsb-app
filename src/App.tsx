@@ -30,7 +30,7 @@ import {
   LogOut,
   AlertCircle,
 } from "lucide-react";
-import { api, authenticate, clearSession } from "./lib/api";
+import { api, authenticate, signOut } from "./lib/api";
 import { CONFIG_A_NO_DEPOSIT, CONFIG_A_NO_DEPOSIT_SENT, NO_DEPOSIT, NO_DEPOSIT_SENT, registrationError } from "./lib/vault-registration";
 import TransactionDialog from "./TransactionDialog";
 import WalletCheck from "./WalletCheck";
@@ -482,7 +482,8 @@ export default function App() {
   }
   async function connect() {
     const connectionGeneration = ++generation.current;
-    clearSession();
+    // A new connection ends the previous session on the service too.
+    void signOut().catch(() => {});
     const assertCurrentConnection = () => {
       if (generation.current !== connectionGeneration)
         throw new Error("Wallet connection changed during sign-in.");
@@ -520,7 +521,8 @@ export default function App() {
     setConfirmPass("");
     setEncrypted("");
     setTransaction(undefined);
-    clearSession();
+    // Ends the session on the service too; if that fails, it expires within the hour.
+    void signOut().catch(() => {});
     lockQsb();
     setNotice("Wallet disconnected and local keys locked.");
   }

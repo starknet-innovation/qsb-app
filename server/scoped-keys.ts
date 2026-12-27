@@ -36,7 +36,6 @@ export const apiKeyIdParam = z.string().uuid();
 export const routeScopes: Readonly<Record<string, ApiKeyScope | null>> = {
   "GET /api/vaults": "read",
   "GET /api/vaults/:id/funding": "read",
-  "GET /api/vaults/:id/fund/signed": "read",
   "GET /api/transactions/:id/status": "read",
   "GET /api/jobs": "read",
   "GET /api/jobs/:id/status": "read",
@@ -48,6 +47,9 @@ export const routeScopes: Readonly<Record<string, ApiKeyScope | null>> = {
   "POST /api/vaults/:id/fund": "vaults",
   "POST /api/vaults/:id/fund/submit": "vaults",
   "POST /api/vaults/:id/fund/resubmit": "vaults",
+  // The signed deposit, to submit by hand: what a key that can submit deposits may see. Exporting it also
+  // records that the bytes left the service.
+  "GET /api/vaults/:id/fund/signed": "vaults",
   "POST /api/jobs": "withdrawals",
   "POST /api/jobs/:id/cancel": "withdrawals",
   "POST /api/jobs/:id/pause": "withdrawals",
@@ -62,6 +64,8 @@ export const routeScopes: Readonly<Record<string, ApiKeyScope | null>> = {
   "GET /api/api-keys": null,
   "POST /api/api-keys": null,
   "POST /api/api-keys/:id/revoke": null,
+  // Ends the session that sends it; an API key is revoked instead.
+  "POST /api/auth/sign-out": null,
   // Changing it takes the owner's wallet signature of the change, whoever sends it.
   "GET /api/account/signed-withdrawals": "read",
   "POST /api/account/signed-withdrawals": "withdrawals",

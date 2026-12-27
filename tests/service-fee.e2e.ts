@@ -20,7 +20,7 @@ async function open(page: Page, offered: boolean) {
       contentType: "text/javascript",
       body: `
       export function readSessionEpoch(){return 0;} export function readSessionToken(){return '';}
-      export function clearSession(){} export function authenticate(){}
+      export function clearSession(){} export async function signOut(){} export function authenticate(){}
       export async function api(path,body){
         const f=window.fundingFixture;
         if(path==='/config')return {network:'mainnet',operationsEnabled:true,exactSubmitEnabled:true,serviceFeeAddress:${offered ? JSON.stringify(feeAddress) : "null"}};
