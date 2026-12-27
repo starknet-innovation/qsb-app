@@ -12,6 +12,8 @@ The SDK is not on npm. Install the [GitHub prerelease](https://github.com/starkn
 npm install https://github.com/starknet-innovation/qsb-app/releases/download/sdk-v0.1.0-rc.4/starknet-innovation-qsb-sdk-0.1.0-rc.4.tgz
 ```
 
+Releases after 0.1.0-rc.4 are built from their tag by [a workflow](../.github/workflows/sdk-release.yml), which checks that two builds give the same tarball and records build provenance for it. Check a downloaded tarball against `SHA256SUMS`, and its provenance with `gh attestation verify <tarball> --repo starknet-innovation/qsb-app`, before installing it from the file.
+
 [Run the reference wallet](https://github.com/starknet-innovation/qsb-app/tree/sdk-v0.1.0-rc.4/examples/sdk) from the source checkout. The demo uses disposable local providers. No private-key signer or demo wallet ships inside the SDK package.
 
 [Changes per version](https://github.com/starknet-innovation/qsb-app/blob/sdk-v0.1.0-rc.4/sdk/CHANGELOG.md) · [Report a vulnerability](https://github.com/starknet-innovation/qsb-app/blob/sdk-v0.1.0-rc.4/SECURITY.md)
