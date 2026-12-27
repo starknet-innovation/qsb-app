@@ -384,23 +384,27 @@ The API service has a 120-second request timeout, the budget for a submit's chai
 
 A submitted withdrawal has revealed its one-time material. Until it is mined, its post-quantum margin is lower than before submission ([key custody](../KEY-CUSTODY.md#4-withdraw-sign-and-submit)), and the service never resends it. No alert watches this, so check daily for withdrawals submitted more than 24 hours ago and not confirmed:
 
-1. **List them.** In an [operator session](#operator-session), from the repository root, under your Application Default Credentials. Each submission's intent (`OWNER#<owner>` / `TX#<txid>`) records when it was made, once; the job row's `updatedAt` changes on every status read, so it can't date the submission:
+1. **List them.** In an [operator session](#operator-session), from the repository root, under your Application Default Credentials. Each submission's intent (`OWNER#<owner>` / `TX#<txid>`) records when it was made, once; the job row's `updatedAt` also moves on resume and confirmation. The intent's own status isn't updated when the SDK's job status read sees a confirmation, so the snippet also checks the job:
 
    ```sh
    node --input-type=module -e '
      import { Firestore } from "@google-cloud/firestore";
      const before = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
-     const rows = await new Firestore({ projectId: "qsb-app" }).collection("records")
-       .where("sk", ">=", "TX#").where("sk", "<", "TX$").get();
+     const records = new Firestore({ projectId: "qsb-app" }).collection("records");
+     const rows = await records.where("sk", ">=", "TX#").where("sk", "<", "TX$").get();
      for (const doc of rows.docs) {
        const tx = JSON.parse(doc.get("body"));
-       if (tx.kind === "exact-withdrawal" && tx.createdAt < before && !["confirmed", "conflict"].includes(tx.status))
-         console.log(tx.pk.slice("OWNER#".length), tx.jobId, tx.txid, tx.status, tx.createdAt);
+       if (tx.kind !== "exact-withdrawal" || tx.createdAt >= before || tx.status === "confirmed") continue;
+       const jobs = await records.where("pk", "==", tx.pk).where("sk", "==", "JOB#" + tx.jobId).get();
+       const job = jobs.empty ? undefined : JSON.parse(jobs.docs[0].get("body")).job;
+       if (job?.status === "confirmed") continue;
+       console.log(tx.status === "conflict" ? "CONFLICT" : "unconfirmed",
+         tx.pk.slice("OWNER#".length), tx.jobId, tx.txid, tx.status, tx.createdAt);
      }
    '
    ```
 
-   It reads every intent row and prints public identifiers only, never the signed bytes.
+   It reads every intent row and prints public identifiers only, never the signed bytes. A line marked `CONFLICT` means another transaction spent the input: handle it under step 1 of [Reconcile an uncertain withdrawal](#reconcile-an-uncertain-withdrawal-tx) at once.
 2. For each one, record an observation with `scripts/reconcile-withdrawal.ts OWNER JOB`, as in [the steps above](#reconcile-an-uncertain-withdrawal-tx). Don't resend or accept replacement bytes.
 3. If MARA rejected it or does not show it, raise it with MARA with the txid only. Never forward the signed bytes to anyone else.
 4. Tell the owner the withdrawal is stuck, that its signed transaction must stay private, and what MARA said.
