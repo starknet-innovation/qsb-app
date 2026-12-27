@@ -87,3 +87,30 @@ that changing only the other input amount or script breaks input zero's signatur
 Legacy signatures do not commit other-input amounts: chain/exact-spend binding
 is essential and cannot be replaced by the interpreter. This does not need
 a Bitcoin node, a funded output or private wallet material.
+
+## Selection index check
+
+In a `v1` vault each hash round reads its selection indices from the spender's
+witness, with no bound per selection. `tests/pqb-selection-indices.test.ts`
+checks that no index value lets a withdrawal pass a round without opening a
+distinct table entry. It runs the vault script's own bytes on a symbolic stack,
+where every witness item is the spender's free choice, and tries every value of
+every selection and menu index. The spender it models is stronger than a real
+one: any well-formed signature verifies for any valid key, the puzzles count as
+solved and every table preimage is known. A path counts as passing only if the
+script accepts it. The test covers generated single-signer and native 2-of-3
+vaults and the mainnet `v1` vault in `tests/fixtures/pqb-mainnet-v1.json`, and
+shows that the search finds a double opening in a script whose sentinel under
+the table is planted as a DER signature. `tests/support/selection-search.ts`
+gives the argument for each of the search's shortcuts.
+
+`node consensus/build-eval-trace.mjs OUTPUT_FILE` builds `consensus/eval-trace.cpp`
+against Bitcoin Core 27.2's interpreter, compiled from the `v27.2` tag (the
+commit is checked). It runs `EvalScript` under the mainnet consensus script
+flags, with a signature oracle that accepts any non-empty signature for a valid
+key, and reports the opcode where the script fails. With
+`QSB_TEST_EVAL_TRACE=/absolute/path/eval-trace npm test -- tests/pqb-selection-indices.test.ts`
+the test also replays the honest spend and every value of each selection and
+menu index through it, and requires Core's verdict and failing opcode to match
+the search's. The build needs git, a C++ compiler, autotools, libtool and
+pkg-config. CI does not run this replay.
