@@ -349,17 +349,21 @@ it("reads the vault list a page at a time", async () => {
   const w = world(), manager = await managedProviders(w, wallet(w.chain));
   const client = new QsbClient({ baseUrl: API, fetch: w.fetch, ...manager.providers });
   const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const vault = (n: number) => ({ id: uuid(n), config: "PQB", scriptHex: "51", scriptHash: "ab".repeat(32), publicStateJson: "{}", status: "unfunded" });
   const pages: Record<string, object> = {
-    "/vaults?limit=50": { vaults: [{ id: uuid(1) }], resendable: [uuid(1)], noDeposit: [], strayPayments: [], next: uuid(1) },
-    [`/vaults?limit=50&after=${uuid(1)}`]: { vaults: [{ id: uuid(2) }], resendable: [], noDeposit: [uuid(2)], strayPayments: [], next: null },
+    "/vaults?limit=50": { vaults: [vault(1)], resendable: [uuid(1)], noDeposit: [], strayPayments: [], next: uuid(1) },
+    [`/vaults?limit=50&after=${uuid(1)}`]: { vaults: [vault(2)], resendable: [], noDeposit: [uuid(2)], strayPayments: [], next: null },
   };
   vi.spyOn((client as unknown as { session: { api(path: string): Promise<unknown> } }).session, "api").mockImplementation(async (path) => pages[path]);
   expect(await client.vaults.list()).toEqual({
-    vaults: [{ id: uuid(1) }, { id: uuid(2) }], resendable: [uuid(1)], noDeposit: [uuid(2)], strayPayments: [],
+    vaults: [vault(1), vault(2)], resendable: [uuid(1)], noDeposit: [uuid(2)], strayPayments: [],
   });
   // A server without paging answers with every vault and no cursor.
-  pages["/vaults?limit=50"] = { vaults: [{ id: uuid(1) }, { id: uuid(2) }] };
+  pages["/vaults?limit=50"] = { vaults: [vault(1), vault(2)] };
   expect((await client.vaults.list()).vaults).toHaveLength(2);
+  // An answer the SDK doesn't recognize is refused, not used.
+  pages["/vaults?limit=50"] = { vaults: [{ id: uuid(1) }] };
+  await expect(client.vaults.list()).rejects.toThrow("GET /vaults was not recognized");
   pages["/vaults?limit=50"] = { vaults: [], next: uuid(1) };
   pages[`/vaults?limit=50&after=${uuid(1)}`] = { vaults: [], next: uuid(1) };
   await expect(client.vaults.list()).rejects.toThrow("don't advance");

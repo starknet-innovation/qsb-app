@@ -23,6 +23,21 @@ import {
   type Withdrawal,
 } from "../src/lib/model";
 import {
+  checked,
+  configResponse,
+  fundingResponse,
+  jobResponse,
+  jobsResponse,
+  paymentInputResponse,
+  ratesResponse,
+  resubmitResponse,
+  signedWithdrawalsResponse,
+  submitResponse,
+  utxosResponse,
+  vaultListResponse,
+  vaultResponse,
+} from "./responses";
+import {
   assertVaultPrevious,
   belowMinerFloor,
   fundingFeeForRate,
@@ -298,8 +313,8 @@ function transport(options: Pick<QsbClientOptions, "baseUrl" | "basePath" | "fet
 export function publicApi(options: Pick<QsbClientOptions, "baseUrl" | "basePath" | "fetch" | "timeoutMs">) {
   const session = transport(options);
   return {
-    config: () => session.api<ApiConfig>("/config"),
-    rates: () => session.api<Rates>("/rates"),
+    config: async () => checked(configResponse, await session.api<unknown>("/config"), "GET /config") as ApiConfig,
+    rates: async () => checked(ratesResponse, await session.api<unknown>("/rates"), "GET /rates") as Rates,
     serviceFee: async (): Promise<ServiceFeeQuote> => quoteOnly(await session.api<unknown>("/service-fee")),
   };
 }
@@ -342,11 +357,11 @@ export class QsbClient {
       authorizations: this.authorizations, runtime: this.runtime });
   }
 
-  config(): Promise<ApiConfig> {
-    return this.session.api<ApiConfig>("/config");
+  async config(): Promise<ApiConfig> {
+    return checked(configResponse, await this.session.api<unknown>("/config"), "GET /config") as ApiConfig;
   }
-  rates(): Promise<Rates> {
-    return this.session.api<Rates>("/rates");
+  async rates(): Promise<Rates> {
+    return checked(ratesResponse, await this.session.api<unknown>("/rates"), "GET /rates") as Rates;
   }
   /**
    * The optional service fee: the fixed USD amount in sats at the server's current BTC/USD price,
@@ -370,7 +385,7 @@ export class QsbClient {
   }
   /** Confirmed payment outputs of the signed-in address. */
   async utxos(): Promise<Point[]> {
-    return (await this.session.api<{ utxos: Point[] }>("/payment-utxos")).utxos;
+    return checked(utxosResponse, await this.session.api<unknown>("/payment-utxos"), "GET /payment-utxos").utxos as Point[];
   }
 
   readonly vaults = {
@@ -422,15 +437,15 @@ export class QsbClient {
     cancel: (vaultId: string) => this.cancelWithdrawal(vaultId),
     /** What the withdrawal pays, at least, against the miner's current minimum. Its fee is fixed at creation. */
     feeStatus: (jobId: string) => this.withdrawalFeeStatus(jobId),
-    list: async () => (await this.session.api<{ jobs: Job[] }>("/jobs")).jobs,
-    status: (jobId: string) =>
-      this.session.api<{ job: Job; [field: string]: unknown }>(`/jobs/${id(jobId, "job")}/status`),
-    pause: (jobId: string) =>
-      this.session.api<{ job: Job }>(`/jobs/${id(jobId, "job")}/pause`, {}),
+    list: async () => checked(jobsResponse, await this.session.api<unknown>("/jobs"), "GET /jobs").jobs as Job[],
+    status: async (jobId: string) =>
+      checked(jobResponse, await this.session.api<unknown>(`/jobs/${id(jobId, "job")}/status`), "GET /jobs/{id}/status") as { job: Job; [field: string]: unknown },
+    pause: async (jobId: string) =>
+      checked(jobResponse, await this.session.api<unknown>(`/jobs/${id(jobId, "job")}/pause`, {}), "POST /jobs/{id}/pause") as { job: Job },
     resume: async (jobId: string) => {
       assertOwnerAllowed(await this.config());
       try {
-        return await this.session.api<{ job: Job }>(`/jobs/${id(jobId, "job")}/resume`, {});
+        return checked(jobResponse, await this.session.api<unknown>(`/jobs/${id(jobId, "job")}/resume`, {}), "POST /jobs/{id}/resume") as { job: Job };
       } catch (error) {
         throw ownerRefusal(error) ? refused(error, "to resume the search") : error;
       }
@@ -451,7 +466,7 @@ export class QsbClient {
     const all = { vaults: [] as PublicVault[], resendable: [] as string[], noDeposit: [] as string[], strayPayments: [] as StrayPayments[] };
     let after: string | undefined;
     do {
-      const page: VaultList = await this.session.api(`/vaults?limit=50${after === undefined ? "" : `&after=${after}`}`);
+      const page = checked(vaultListResponse, await this.session.api<unknown>(`/vaults?limit=50${after === undefined ? "" : `&after=${after}`}`), "GET /vaults") as unknown as VaultList;
       all.vaults.push(...page.vaults);
       all.resendable.push(...(page.resendable ?? []));
       all.noDeposit.push(...(page.noDeposit ?? []));
@@ -463,8 +478,8 @@ export class QsbClient {
     return all;
   }
   /** One vault's record and what the API says about it, without reading the others. */
-  private vaultRecord(vaultId: string): Promise<VaultList> {
-    return this.session.api(`/vaults?id=${id(vaultId, "vault")}`);
+  private async vaultRecord(vaultId: string): Promise<VaultList> {
+    return checked(vaultListResponse, await this.session.api<unknown>(`/vaults?id=${id(vaultId, "vault")}`), "GET /vaults") as unknown as VaultList;
   }
   private async vault(vaultId: string): Promise<PublicVault> {
     const vault = (await this.vaultRecord(vaultId)).vaults.find((v) => v.id === vaultId);
@@ -507,10 +522,10 @@ export class QsbClient {
     return (BigInt(manifest.fee) * 1000n) / BigInt(vsize);
   }
   private async fundingInput(point: Point): Promise<FundingInput> {
-    const { previousTxHex } = await this.session.api<{ previousTxHex: string }>(
+    const { previousTxHex } = checked(paymentInputResponse, await this.session.api<unknown>(
       "/payment-input",
       outpoint.parse({ txid: point.txid, vout: point.vout, value: point.value }),
-    );
+    ), "POST /payment-input");
     return {
       txid: point.txid,
       vout: point.vout,
@@ -602,7 +617,7 @@ export class QsbClient {
     await this.signing.confirmRecovery(vault);
     if (sharingSecrets((await this.vaults.list()).vaults, vault.publicStateJson))
       throw new Error("This descriptor reuses another vault's one-time material.");
-    const registered = await this.session.api<{ vault: PublicVault }>("/vaults", vault);
+    const registered = checked(vaultResponse, await this.session.api<unknown>("/vaults", vault), "POST /vaults");
     if (canonical(registered.vault) !== canonical(vault)) throw new Error("Registered vault differs from the approved descriptor.");
     return { vault };
   }
@@ -815,7 +830,7 @@ export class QsbClient {
     const waiting = await this.pending.get(vaultId);
     if (waiting) return this.sendDeposit(vaultId, waiting);
     try {
-      return await this.session.api<Omit<DepositSubmission, "txid">>(`/vaults/${vaultId}/fund/resubmit`, fundResubmitRequest.parse({}));
+      return checked(resubmitResponse, await this.session.api<unknown>(`/vaults/${vaultId}/fund/resubmit`, fundResubmitRequest.parse({})), "POST /vaults/{id}/fund/resubmit") as Omit<DepositSubmission, "txid">;
     } catch (error) {
       if (takesNoDeposit(error))
         throw refused(
@@ -828,13 +843,13 @@ export class QsbClient {
     }
   }
   private async depositStatus(vaultId: string) {
-    const status = await this.session.api<{
+    const status = checked(fundingResponse, await this.session.api<unknown>(`/vaults/${id(vaultId, "vault")}/funding`), "GET /vaults/{id}/funding") as {
       vault: PublicVault;
       status: { confirmed: boolean; confirmations?: number };
       strayPayments?: StrayPayments | null;
       submission?: string;
       previousTxHex: string;
-    }>(`/vaults/${id(vaultId, "vault")}/funding`);
+    };
     const waiting = await this.pending.get(vaultId);
     if (waiting && status.vault.funding?.txid === waiting.txid && status.status.confirmed)
       await this.pending.delete(vaultId);
@@ -929,12 +944,12 @@ export class QsbClient {
     let job: Job;
     try {
       try {
-        ({ job } = await this.session.api<{ job: Job }>("/jobs", manifest));
+        ({ job } = checked(jobResponse, await this.session.api<unknown>("/jobs", manifest), "POST /jobs") as { job: Job });
       } catch (error) {
         // The owner requires their wallet's signature on each new withdrawal: sign this one and send it again.
         if (!(error instanceof ApiRequestError && error.code === "withdrawal_signature_required")) throw error;
-        ({ job } = await this.session.api<{ job: Job }>("/jobs", manifest,
-          { [SIGNED_WITHDRAWAL_HEADER]: await this.signWithdrawalMessage(manifest, error) }));
+        ({ job } = checked(jobResponse, await this.session.api<unknown>("/jobs", manifest,
+          { [SIGNED_WITHDRAWAL_HEADER]: await this.signWithdrawalMessage(manifest, error) }), "POST /jobs") as { job: Job });
       }
     } catch (error) {
       if (error instanceof QsbError) throw error;
@@ -964,13 +979,14 @@ export class QsbClient {
   }
 
   private async signedWithdrawals() {
-    return this.session.api<{ required: boolean; nextChange: number }>("/account/signed-withdrawals");
+    return checked(signedWithdrawalsResponse, await this.session.api<unknown>("/account/signed-withdrawals"), "GET /account/signed-withdrawals");
   }
   private async requireSignedWithdrawals(required: boolean) {
     if (!this.signer.signMessage) throw new Error("The signer can't sign messages, so it can't change this setting or sign withdrawals.");
     const { nextChange } = await this.signedWithdrawals();
     const signature = await this.signer.signMessage(this.wallet.address, settingMessage(this.origin, this.wallet.address, required, nextChange));
-    return this.session.api<{ required: boolean; nextChange: number }>("/account/signed-withdrawals", { required, change: nextChange, signature });
+    return checked(signedWithdrawalsResponse,
+      await this.session.api<unknown>("/account/signed-withdrawals", { required, change: nextChange, signature }), "POST /account/signed-withdrawals");
   }
 
   private async cancelWithdrawal(vaultId: string): Promise<{ cancelled: Withdrawal }> {
@@ -1136,6 +1152,8 @@ export class QsbClient {
         { cause: error },
       );
     }
+    if (!submitResponse.safeParse(response).success)
+      throw new QsbError("submission_uncertain", "Unexpected submission response. Check withdrawals.status; do not submit again.");
     // The funding outpoint was spent by another transaction, so this one can never confirm.
     if (response.txid === signed.txid && response.status === "conflict")
       throw new Error(
