@@ -9,7 +9,8 @@ import {
   stagesFromLock, problemFromPacket, problemTxt, evaluate, solves, parseHit,
   roundSelection, witnessPlan, type Packet, type SolvedStage,
 } from "../pqb-core/grind";
-import { fromHex, hex } from "../pqb-core/primitives";
+import { fromHex, hex, N, powmod } from "../pqb-core/primitives";
+import { menuR } from "../pqb-core/l1gen";
 import { parseScript, serializeTx, type Tx } from "../pqb-core/tx";
 import { pinFields, pinNonceOf } from "../pqb-core/spend";
 import { helperIsFunding, vaultInputIndex, withdrawalInputValue, type Job, type Withdrawal } from "./model";
@@ -73,7 +74,32 @@ function boundTable(text: string) {
   }
   if (candidates.length !== 1 || candidates[0].table.some((sig, i) => sig !== state.round_table[i]))
     throw new Error("PQB round table does not match the ordered table in its locking script.");
+  assertMenuConstants(state);
   return { state, commitments: candidates[0].commitments };
+}
+
+/**
+ * Each stage's menu r is a construction constant wherever the construction fixes it (every
+ * stage of v1, the round stages of v0), so its inverse must be exactly that constant's. The v0
+ * pinning stage's r comes from the seed; there it must at least be a valid scalar.
+ */
+const fixedRinv = new Map<true | "r1", bigint>();
+/** r⁻¹ mod n for a construction's fixed menu r, computed once. */
+function fixedMenuRinv(smallR: true | "r1") {
+  let rinv = fixedRinv.get(smallR);
+  if (rinv === undefined) fixedRinv.set(smallR, rinv = powmod(menuR(smallR), N - 2n, N));
+  return rinv;
+}
+
+function assertMenuConstants(state: z.infer<typeof pqbPublicStateSchema>) {
+  const p = versionParams(pqbConstructionOf(state));
+  const m = (i: number) => p.m_list?.[i] ?? p.m;
+  for (const [i, stage] of state.stages.entries()) {
+    const smallR = i === 0 && p.pin_r1 ? "r1" : [4, 12].includes(m(i));
+    const rinv = BigInt(stage.menu.r_inv);
+    const valid = smallR ? rinv === fixedMenuRinv(smallR) : rinv > 0n && rinv < N;
+    if (!valid) throw new Error("PQB menu does not use its construction's constant.");
+  }
 }
 
 /**

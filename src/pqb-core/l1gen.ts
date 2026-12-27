@@ -167,13 +167,8 @@ export interface Menu {
   sigs: Bytes[]; comm: Bytes[]; r: bigint; s: bigint[]; hashname: string; hashop: number;
 }
 
-/** `smallR`: false for a 32-byte r; true for the smallest 4-recovery-point r outside the dummy
- *  pool (m = 4 or 12); 'r1' for r = 1, which has two recovery points (x = 1 is on the curve and
- *  1 + n is not) and a 1-byte DER integer: the pinning menu from construction v1 on. */
-export function makeMenu(tag: string, K: number, hashname: string, smallR: boolean | 'r1',
-  masterSeed: Bytes | null): Menu {
-  if (hashname !== 'sha1') throw new Error('only the default SHA-1 menu commitment is ported');
-  const seed = secret(masterSeed, 'r2f-menu-' + tag);
+/** The menu's r: a construction constant when `smallR` is set, otherwise derived from the menu seed. */
+export function menuR(smallR: boolean | 'r1', seed: Bytes | null = null): bigint {
   let r: bigint | null = null;
   if (smallR === 'r1') {
     if (liftX(1n) === null || (1n + N < P && liftX(1n + N) !== null))
@@ -190,6 +185,7 @@ export function makeMenu(tag: string, K: number, hashname: string, smallR: boole
       break;
     }
   } else {
+    if (!seed) throw new Error('a seed-derived menu r needs its seed');
     const base = toInt(sha256(concat(utf8('r-'), seed))) & ((1n << 255n) - 1n);
     for (let d = 0n; d < 1n << 18n; d++) {
       const cand = (base + d) % (1n << 255n);
@@ -200,6 +196,17 @@ export function makeMenu(tag: string, K: number, hashname: string, smallR: boole
     }
   }
   if (r === null) throw new Error('no menu r');
+  return r;
+}
+
+/** `smallR`: false for a 32-byte r; true for the smallest 4-recovery-point r outside the dummy
+ *  pool (m = 4 or 12); 'r1' for r = 1, which has two recovery points (x = 1 is on the curve and
+ *  1 + n is not) and a 1-byte DER integer: the pinning menu from construction v1 on. */
+export function makeMenu(tag: string, K: number, hashname: string, smallR: boolean | 'r1',
+  masterSeed: Bytes | null): Menu {
+  if (hashname !== 'sha1') throw new Error('only the default SHA-1 menu commitment is ported');
+  const seed = secret(masterSeed, 'r2f-menu-' + tag);
+  const r = menuR(smallR, seed);
   // independent menu scalars
   const iseed = secret(masterSeed, 'r5close-indep-menu-' + tag);
   const sigs: Bytes[] = [];

@@ -98,6 +98,19 @@ describe("recorded construction", () => {
     expect(() => validatePqbPublicState(JSON.stringify(swapped))).toThrow("round table");
   });
 
+  it("refuses a menu whose r isn't its construction's constant", () => {
+    const n = "115792089237316195423570985008687907852837564279074904382605163141518161494337";
+    const altered = (g: ReturnType<typeof adoptPqb>, stage: number, rinv: string) => {
+      const s = JSON.parse(g.publicStateJson);
+      s.stages[stage].menu.r_inv = rinv;
+      return JSON.stringify(s);
+    };
+    const g0 = adoptPqb(state(v0.seed)), g1 = adoptPqb(state(v1.seed, "v1"));
+    for (const stage of [0, 1, 2]) expect(() => validatePqbPublicState(altered(g1, stage, "2"))).toThrow("construction's constant");
+    for (const stage of [1, 2]) expect(() => validatePqbPublicState(altered(g0, stage, "2"))).toThrow("construction's constant");
+    // v0's pinning r comes from the seed, so only its range is fixed.
+    expect(() => validatePqbPublicState(altered(g0, 0, n))).toThrow("construction's constant");
+  });
   it("gives each vault its own construction's generator commit", () => {
     expect(vaultConfiguration(vaultOf(adoptPqb(state(v0.seed)))).generatorCommit).toBe(PQB_CONSTRUCTION_COMMITS.v0);
     expect(vaultConfiguration(vaultOf(adoptPqb(state(v1.seed, "v1")))).generatorCommit).toBe(PQB_CONSTRUCTION_COMMITS.v1);
