@@ -1,0 +1,116 @@
+name: Build an SDK release
+# Runs when a maintainer pushes a tag sdk-v<version> on a commit of main whose sdk/package.json has that
+# version. It builds the npm tarball twice from the tag and requires the same bytes both times, checks the
+# package as a consumer would get it, records build provenance for the tarball, and uploads it with
+# SHA256SUMS to a draft prerelease. A maintainer writes the notes and publishes the draft. It never
+# replaces an asset of an existing release.
+on:
+  push:
+    tags:
+      - "sdk-v*"
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    outputs:
+      tarball: ${{ steps.pack.outputs.tarball }}
+      sha256: ${{ steps.pack.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22.23.2
+      - name: Check the tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="$(jq -er '.version' sdk/package.json)"
+          [[ "$TAG" == "sdk-v$version" ]] || { echo "Tag $TAG doesn't match sdk/package.json version $version." >&2; exit 1; }
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD || { echo "$TAG is not on main." >&2; exit 1; }
+      - run: npm ci --ignore-scripts
+      - run: npm audit --omit=dev --audit-level=high
+      # Two builds from a clean dist must give the same tarball, so anyone can rebuild it from the tag.
+      - name: Build twice and compare
+        id: pack
+        run: |
+          out="$RUNNER_TEMP/release"
+          mkdir -p "$out" "$RUNNER_TEMP/again"
+          npm run build -w @starknet-innovation/qsb-sdk
+          node sdk/check-package.mjs "$out"
+          rm -rf sdk/dist
+          npm run build -w @starknet-innovation/qsb-sdk
+          node sdk/check-package.mjs "$RUNNER_TEMP/again"
+          tarball="$(cd "$out" && ls -1 *.tgz)"
+          [[ "$(ls -1 "$out" | wc -l)" == 1 && "$tarball" == "starknet-innovation-qsb-sdk-$(jq -er '.version' sdk/package.json).tgz" ]]
+          cmp "$out/$tarball" "$RUNNER_TEMP/again/$tarball" || { echo "The two builds differ." >&2; exit 1; }
+          (cd "$out" && sha256sum "$tarball" > SHA256SUMS && cat SHA256SUMS)
+          echo "tarball=$tarball" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(cut -d' ' -f1 "$out/SHA256SUMS")" >> "$GITHUB_OUTPUT"
+      - run: npm run demo:sdk
+      - name: Fail if the build changed the tree
+        run: |
+          git status --porcelain
+          test -z "$(git status --porcelain)"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: sdk-release
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: sdk-release
+          path: release
+      - name: Check the downloaded files
+        env:
+          TARBALL: ${{ needs.build.outputs.tarball }}
+          SHA256: ${{ needs.build.outputs.sha256 }}
+        run: |
+          cd release
+          [[ "$(ls -1 | sort | tr '\n' ' ')" == "SHA256SUMS $TARBALL " ]]
+          echo "$SHA256  $TARBALL" | sha256sum --check
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-path: release/${{ needs.build.outputs.tarball }}
+      # A new draft prerelease, or an existing draft. A published release is left alone, and an asset that
+      # is already there is never replaced (no --clobber).
+      - name: Upload to a draft prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          TARBALL: ${{ needs.build.outputs.tarball }}
+          SHA256: ${{ needs.build.outputs.sha256 }}
+        run: |
+          if draft="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null)"; then
+            [[ "$draft" == true ]] || { echo "$TAG is already published; nothing uploaded." >&2; exit 1; }
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --prerelease \
+              --title "QSB SDK ${TAG#sdk-v}" --notes "Built by run $GITHUB_RUN_ID from $GITHUB_SHA. SHA-256 of $TARBALL: $SHA256. Write the notes before publishing."
+          fi
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" "release/$TARBALL" release/SHA256SUMS
+          {
+            echo "Uploaded $TARBALL to the draft release $TAG."
+            echo
+            echo "SHA-256: \`$SHA256\`"
+            echo
+            echo "Check it: \`gh attestation verify $TARBALL --repo $GITHUB_REPOSITORY\`"
+          } >> "$GITHUB_STEP_SUMMARY"
