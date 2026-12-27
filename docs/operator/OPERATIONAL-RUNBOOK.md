@@ -382,7 +382,7 @@ The API service has a 120-second request timeout, the budget for a submit's chai
 
 ### Signed withdrawals that stay unconfirmed
 
-A submitted withdrawal has revealed its one-time material. Until it is mined, its post-quantum margin is lower than before submission ([key custody](../KEY-CUSTODY.md#4-withdraw-sign-and-submit)), and the service never resends it. No alert watches this yet, so check daily for withdrawals in `submitted` for more than 24 hours:
+A submitted withdrawal has revealed its one-time material. Until it is mined, its post-quantum margin is lower than before submission ([key custody](../KEY-CUSTODY.md#4-withdraw-sign-and-submit)), and the service never resends it. No alert watches this, so check daily for withdrawals in `submitted` for more than 24 hours:
 
 1. For each one, read `GET /api/transactions/:originalTxid/status` and follow the steps above to record an observation. Don't resend or accept replacement bytes.
 2. If MARA rejected it or does not show it, raise it with MARA with the txid only. Never forward the signed bytes to anyone else.
