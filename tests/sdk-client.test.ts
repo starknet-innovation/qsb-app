@@ -133,17 +133,16 @@ describe("external custody boundary", () => {
     expect(s.w.requests.filter(r => r.method === "POST" && r.url.endsWith("/jobs"))).toHaveLength(1);
   }, 60000);
 
-  it("blocks a second assembly before asking the external signer", async () => {
+  it("asks the external signer only for the kept assembly, whatever solution the service serves later", async () => {
     const s = await solved(passphrase);
     const authorize = vi.spyOn(s.providers.custody, "authorizeWithdrawal");
-    await s.client.withdrawals.assemble(s.job.id);
-    const calls = authorize.mock.calls.length;
+    const first = await s.client.withdrawals.assemble(s.job.id);
     const row = (await s.w.store.get(`OWNER#${s.owner.address}`, `JOB#${s.job.id}`))!;
     const changed = structuredClone(row);
     (changed.job as { solution: { sequence: number } }).solution.sequence++;
     await s.w.store.put({ ...changed, version: row.version + 1 }, row.version);
-    await expect(s.client.withdrawals.assemble(s.job.id)).rejects.toThrow("Conflicting one-time");
-    expect(authorize).toHaveBeenCalledTimes(calls);
+    expect((await s.client.withdrawals.assemble(s.job.id)).rawTxHex).toBe(first.rawTxHex);
+    for (const [request] of authorize.mock.calls) expect(request.solved).toEqual(authorize.mock.calls[0][0].solved);
   }, 60000);
 
   it("refuses redirected external authorizations before helper signing", async () => {

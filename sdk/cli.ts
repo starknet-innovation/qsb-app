@@ -47,13 +47,18 @@ Without the service (no API, sign-in or network call; you run the GPU search and
              Resumes the agent's saved intent. The second line is only for when it has none; --deposit is
              the vault's one deposit from your own records, never another payment to its script. It can be
              left out when the agent's store records the deposit.
-             A new intent is claimed for good once you approve the deposit, payout and fee it shows.
+             A new intent is claimed once you approve the deposit, payout and fee it shows. It is final once a
+             transaction starts to be assembled; before that, exit release can release it.
   exit problem --state <exit file> --out <problem .txt file> [--queue <queue file>]
   exit hits --state <exit file> --hits <grinder hits file> --out <next exit file>
              Reads complete lines only: a last line without a newline is ignored.
   exit restart --state <exit file> --out <next exit file>
              After a round searched to its end without a solution.
   exit assemble --state <exit file> --out <signed result JSON>
+  exit release --state <exit file> [--approve-payout <sats>]
+             Releases the journal's saved intent without the service, so exit start can claim new terms.
+             Refused once the vault's one transaction has started to be assembled. A hosted withdrawal for the
+             released intent keeps the deposit reserved there: finish the vault through the exit route.
 
   --api <url>          Or QSB_API_URL
   --base-path <path>   /v1 (default) or /api
@@ -127,8 +132,20 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     };
     if (group === "exit") {
       arity(2);
-      if (!["start", "problem", "hits", "restart", "assemble"].includes(action)) throw new UsageError("Unknown command. See --help.");
-      const exit = new QsbExit(providers), file = out();
+      if (!["start", "problem", "hits", "restart", "assemble", "release"].includes(action)) throw new UsageError("Unknown command. See --help.");
+      const exit = new QsbExit(providers);
+      if (action === "release") {
+        const state = exitWithdrawalSchema.parse(JSON.parse(await readTextFile(io, need(v.state, "--state"))));
+        const { released } = await exit.release(state, async (m) => {
+          io.stderr.write(terminalSafe(`Release this saved intent for good\nDeposit: ${m.funding.txid}:${m.funding.vout}\nDestination: ${m.destination}\nPayout: ${m.outputValue} sats\nFee: ${m.fee} sats\n`));
+          const approved = v["approve-payout"] ?? (io.interactive ? await prompts.line("Type the exact payout in sats to release this intent: ") : undefined);
+          if (approved?.trim() !== m.outputValue)
+            throw new UsageError("Nothing was released. After checking this intent, approve with --approve-payout and its exact payout in sats.");
+          return m.outputValue;
+        });
+        print({ released: released.idempotencyKey, next: "start" }); return 0;
+      }
+      const file = out();
       const save = (value: unknown) => writePublicFile(io, file, JSON.stringify(value, null, 2) + "\n");
       const text = async (name: string | undefined, label: string) => (await readTextFile(io, need(name, label))).trim();
       if (action === "start") {

@@ -266,7 +266,7 @@ describe("one-time material", () => {
     const { job } = await s.client.withdrawals.create({ vaultId: s.vault.id, helper: { txid: s.owner.fundingTxid, vout: 1 },
       destination: s.destination, feeRate: "4", costAccepted: true });
     await solve(s.w.store, s.owner.address, job.id);
-    await expect(s.client.withdrawals.assemble(job.id)).rejects.toThrow("Conflicting one-time authorization");
+    await expect(s.client.withdrawals.assemble(job.id)).rejects.toThrow("binds this vault's one assembly to another solution");
     expect(authorize).toHaveBeenCalledOnce();
   }, 60000);
 
